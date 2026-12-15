@@ -49,8 +49,8 @@ async function updatePortrait() {
   const controller = animation = new AbortController()
   try {
     await portrait.decode()
-    const { animateHair } = await import('./hair.ts')
-    if (!controller.signal.aborted) animateHair(portrait, film, controller.signal)
+    const { animateParticles } = await import('./hair.ts')
+    if (!controller.signal.aborted) animateParticles(portrait, film, controller.signal)
   } catch {
     // A blocked module or unavailable graphics device leaves the original intact.
   }

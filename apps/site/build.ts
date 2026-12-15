@@ -31,10 +31,16 @@ export async function buildSite() {
   }
   await rm(output, { force: true, recursive: true })
   await copyAssets(join(root, 'public'), output)
-  await copyFile(join(root, 'index.html'), join(output, 'index.html'))
   await copyFile(join(root, 'src/style.css'), join(output, 'style.css'))
   for (const file of bundle.outputs) await Bun.write(join(output, file.path), file)
   await copyFile(join(Bun.resolveSync('three', root), '../../LICENSE'), join(output, 'three-LICENSE.txt'))
+  let html = await Bun.file(join(root, 'index.html')).text()
+  for (const file of ['app.js', 'style.css']) {
+    const bytes = await Bun.file(join(output, file)).arrayBuffer()
+    const version = new Bun.CryptoHasher('sha256').update(bytes).digest('hex').slice(0, 12)
+    html = html.replace('./' + file, './' + file + '?v=' + version)
+  }
+  await Bun.write(join(output, 'index.html'), html)
   console.log('Built Zweb site at ' + output)
 }
 

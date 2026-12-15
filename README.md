@@ -1,7 +1,22 @@
 # Zweb · Governed work across people, agents and systems
 
-**Implementation specification 1.4 · 14 December 2026**  
-Zweb is the working release name. Name clearance, licensing and publication remain open.
+[Visit Zweb](https://dmidnight.github.io/zweb/) · [Wallet](apps/console/src/) · [Rust services](backend/src/) · [Cryptography and discovery](crates/) · [Consumer site](apps/site/) · [Architecture](docs/)
+
+## Run the wallet
+
+From the repository root with Docker Compose installed, run
+
+```sh
+docker compose up --build
+```
+
+Open <http://localhost:4180/> and create a passkey. A new installation starts empty. For local development with Bun and Rust, see the startup options below. The [public site](https://dmidnight.github.io/zweb/) runs independently of your wallet.
+
+**Experimental software.** This repository has not undergone an independent security audit. Use disposable data for evaluation. Keep real funds out of experimental custody software.
+
+## How Zweb works
+
+**Specification 1.4 · 14 December 2026**
 
 An organization defines the outcomes it wants, the actions that may advance them, who may act, and what evidence counts. The system coordinates execution and preserves enough history for an independent party to explain a decision, challenge it and verify what changed. A replacement model, employee or application can pick up the work without inheriting unbounded authority.
 
@@ -16,8 +31,6 @@ An organization defines the outcomes it wants, the actions that may advance them
 ## Explore Zweb
 
 Visit the [Zweb site](https://dmidnight.github.io/zweb/) or use `bun run site` for a local preview. See [site development and deployment](apps/site/README.md).
-
-**Experimental software.** This repository has not undergone an independent security audit. Use disposable data for evaluation. Keep real funds out of experimental custody software.
 
 ## Provider treasuries
 

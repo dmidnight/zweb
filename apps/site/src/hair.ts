@@ -2,6 +2,7 @@ import {
   AdditiveBlending, BufferGeometry, Float32BufferAttribute, OrthographicCamera,
   Points, Scene, ShaderMaterial, WebGLRenderer
 } from 'three'
+import { fallback } from './hair-fallback.ts'
 
 // Only the trailing half of the portrait needs a drawing buffer.
 const width = 768, height = 1024
@@ -27,8 +28,7 @@ function particles(image: HTMLImageElement) {
         dy += pixels[k+1] * (j >> 1)
       }
       if (g < 22) continue
-      const strand = y + 45 * Math.sin(x / 140 + y / 86)
-      const depth = Math.sin(strand * .046) + .36 * Math.sin(strand * .127)
+      const depth = ((x * 73856093 ^ y * 19349663) >>> 0) / 4294967296
       positions.push(x + dx/g + .5, y + dy/g + .5, depth)
       colors.push(r/1020, g/1020, b/1020)
     }
@@ -39,10 +39,7 @@ function particles(image: HTMLImageElement) {
   return geometry
 }
 
-export function animateHair(image: HTMLImageElement, film: HTMLDialogElement, signal: AbortSignal) {
-  const canvas = document.createElement('canvas')
-  const context = canvas.getContext('webgl2', { alpha: false, antialias: false, powerPreference: 'low-power' })
-  if (!context) return
+function gpu(canvas: HTMLCanvasElement, image: HTMLImageElement, context: WebGL2RenderingContext, strokes: Float32Array) {
   const renderer = new WebGLRenderer({ canvas, context, alpha: false })
   renderer.setSize(width, height, false)
   const scene = new Scene()
@@ -50,25 +47,42 @@ export function animateHair(image: HTMLImageElement, film: HTMLDialogElement, si
   camera.position.z = 10
   const time = { value: 0 }
   const material = new ShaderMaterial({
-    uniforms: { time }, transparent: true, blending: AdditiveBlending, depthWrite: false,
+    uniforms: { time, strokes: { value: strokes } }, transparent: true, blending: AdditiveBlending, depthWrite: false,
     vertexShader: `
       uniform float time;
+      uniform vec4 strokes[12];
       attribute vec3 tint;
       varying vec3 light;
       void main() {
         vec3 p = position;
-        // Anchor the ear and neck. Travelling waves reach the outer strands last.
-        float root = 178. + 44. * exp(-pow(abs(p.y - 438.) / 119., 2.));
-        float freeEnd = smoothstep(root, 645., p.x);
-        float wind = time * 1.46 - p.x * .012 + p.y * .005;
-        float flutter = time * 2.1 - p.x * .019 + p.y * .024 + p.z;
-        float lift = 37. * sin(wind) + 11. * sin(flutter) + 9. * p.z * cos(wind * .7);
-        p.y += freeEnd * lift;
-        p.x += freeEnd * (10. * cos(wind) + 6. * sin(flutter));
-        p.z += freeEnd * sin(flutter);
-        light = tint * (1. + freeEnd * (.12 * p.z + .13 * sin(wind * 2.)));
+        // Independent lifetimes keep the outline solid and the debris granular.
+        float root = 157. + 67. * exp(-pow(abs(p.y - 438.) / 119., 2.));
+        float free = smoothstep(root, 378., p.x);
+        float seed = fract(p.z * 137.51);
+        float life = fract(time * (.27 + .42 * seed) + p.z * 24.73);
+        float flash = pow(max(0., 1. - abs(life - .64) * 13.), 3.);
+        float fade = smoothstep(0., .18, life) * (1. - smoothstep(.65, 1., life));
+        float spread = free * life * life;
+        p.x += spread * (58. + 180. * seed);
+        p.y += spread * ((fract(seed * 17.) - .5) * 246. - 44.);
+        p.z += spread * 2.;
+        vec2 pull = vec2(0.);
+        for (int i = 0; i < 12; ++i) {
+          vec2 delta = p.xy - strokes[i].xy;
+          float weight = max(0., 1. - dot(delta,delta) / 38025.);
+          pull += weight * weight * strokes[i].zw;
+        }
+        pull *= 93. / (93. + length(pull));
+        float grip = smoothstep(root, root + 125., position.x);
+        float angle = seed * 6.283185;
+        p.xy += grip * (.85 * pull + vec2(cos(angle), sin(angle)) * length(pull));
+        float gleam = grip * min(1., length(pull) / 58.);
+        float sparkle = free * flash * (.55 + gleam * .7);
+        light = tint * mix(1., fade * (1.2 + seed), free) * (1. + gleam);
+        light += vec3(.95, 1., .55) * sparkle * 1.7;
+        light *= 1. - smoothstep(370., 700., p.x);
         gl_Position = projectionMatrix * modelViewMatrix * vec4(p.x, 1024. - p.y, p.z, 1.);
-        gl_PointSize = 4.;
+        gl_PointSize = 4. + sparkle * 5. + gleam;
       }`,
     fragmentShader: `
       varying vec3 light;
@@ -79,19 +93,87 @@ export function animateHair(image: HTMLImageElement, film: HTMLDialogElement, si
   })
   const geometry = particles(image)
   scene.add(new Points(geometry, material))
-  let visible = false, frame = 0, last = 0
-  function draw(now: number) {
-    if (now - last >= 32) {
-      time.value += Math.min(now - last, 60) / 1000
-      last = now
+  return {
+    draw(seconds: number) {
+      time.value = seconds
       renderer.render(scene, camera)
+    },
+    dispose() {
+      geometry.dispose()
+      material.dispose()
+      renderer.dispose()
+    }
+  }
+}
+
+// Store motion in portrait coordinates so the brush follows the same strands
+// at every zoom level. Sample distance, not raw device event frequency.
+function brush(canvas: HTMLCanvasElement, signal: AbortSignal) {
+  const strokes = new Float32Array(12 * 4)
+  let cursor = 0
+  const pointers = new Map<number, {x: number, y: number, time: number}>()
+  function move(event: PointerEvent) {
+    const rect = canvas.getBoundingClientRect()
+    if (!rect.width || !rect.height) return
+    const x = (event.clientX - rect.left) * width / rect.width
+    const y = (event.clientY - rect.top) * height / rect.height
+    const prev = pointers.get(event.pointerId)
+    pointers.set(event.pointerId, {x, y, time: event.timeStamp})
+    if (!prev || event.timeStamp - prev.time > 200) {
+      strokes.set([x, y, 0, -42], cursor)
+      cursor = (cursor + 4) % strokes.length
+      return
+    }
+    const dx = x - prev.x, dy = y - prev.y
+    const steps = Math.min(12, Math.ceil(Math.hypot(dx, dy) / 44))
+    for (let step = 1; step <= steps; step++) {
+      strokes.set([prev.x + dx * step / steps, prev.y + dy * step / steps,
+        dx * 1.75 / steps, dy * 1.75 / steps], cursor)
+      cursor = (cursor + 4) % strokes.length
+    }
+  }
+  canvas.addEventListener('pointerdown', event => {
+    canvas.setPointerCapture(event.pointerId)
+    move(event)
+  }, { signal })
+  canvas.addEventListener('pointermove', move, { signal })
+  for (const name of ['pointerup', 'pointercancel', 'pointerleave'] as const) {
+    canvas.addEventListener(name, event => pointers.delete(event.pointerId), { signal })
+  }
+  return { strokes, decay(dt: number) {
+    const damping = Math.exp(-3.3 * dt)
+    for (let i = 0; i < strokes.length; i += 4) {
+      strokes[i+2] *= damping
+      strokes[i+3] *= damping
+    }
+  }}
+}
+
+export function animateParticles(image: HTMLImageElement, film: HTMLDialogElement, signal: AbortSignal) {
+  const canvas = document.createElement('canvas')
+  canvas.className = 'flow'
+  canvas.width = width
+  canvas.height = height
+  const { strokes, decay } = brush(canvas, signal)
+  const context = canvas.getContext('webgl2', { alpha: false, antialias: false, powerPreference: 'low-power' })
+  const renderer = context ? gpu(canvas, image, context, strokes) : null
+  const paint = renderer ? null : fallback(canvas, image)
+  let visible = false, frame = 0, last = 0, seconds = 0
+  function draw(now: number) {
+    if (now - last >= (renderer ? 15 : 32)) {
+      const dt = Math.min(now - last, 60) / 1000
+      seconds += dt
+      last = now
+      if (renderer) renderer.draw(seconds)
+      else paint?.(seconds, strokes)
+      decay(dt)
       if (!canvas.isConnected) image.after(canvas)
     }
     frame = requestAnimationFrame(draw)
   }
   function sync() {
     cancelAnimationFrame(frame)
-    if (visible && !document.hidden && !film.open && !context!.isContextLost()) {
+    if (visible && !document.hidden && !film.open && !context?.isContextLost()) {
       frame = requestAnimationFrame(draw)
     }
   }
@@ -110,8 +192,6 @@ export function animateHair(image: HTMLImageElement, film: HTMLDialogElement, si
     viewport.disconnect()
     dialog.disconnect()
     canvas.remove()
-    geometry.dispose()
-    material.dispose()
-    renderer.dispose()
+    renderer?.dispose()
   }, { once: true })
 }

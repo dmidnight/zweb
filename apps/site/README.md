@@ -6,7 +6,7 @@ Run `bun run build:site` for the static output in `apps/site/dist`. The build us
 
 ## Portrait animation
 
-The original portrait is the fallback for reduced motion and devices without WebGL 2. Bun splits Three.js into a separate module. The particle sampling coordinates in `src/hair.ts` are specific to this 1536 × 1024 portrait. With the preview running and Playwright Chromium installed, run `bun apps/site/hair-check.ts` to compare desktop and mobile frames. Set `ZWEB_SITE_URL` to test a deployed build.
+Move the mouse or swipe across the trailing edge of the digital head to scatter the sparks. Reduced motion keeps the original portrait. Devices without WebGL 2 use Canvas 2D. Bun splits Three.js into a separate module. The particle sampling coordinates in `src/hair.ts` are specific to this 1536 × 1024 portrait. With the preview running and Playwright Chromium installed, run `bun apps/site/hair-check.ts` to compare desktop and mobile frames. Set `NO_WEBGL=1` to test the Canvas 2D fallback. Set `ZWEB_SITE_URL` to test a deployed build.
 
 ## Publishing
 
