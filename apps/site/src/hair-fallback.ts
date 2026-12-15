@@ -40,12 +40,12 @@ export function fallback(canvas: HTMLCanvasElement, image: HTMLImageElement) {
     for (let i = 0; i < points.length; i += 4) {
       const x = points[i], y = points[i+1], free = points[i+2]
       const seed = seeds[i / 4]
-      const life = (seconds * (.27 + .42 * seed) + seed * 31.7) % 1
-      const flash = Math.max(0, 1 - Math.abs(life - .64) * 13) ** 3
+      const life = (seconds * (.072 + .096 * seed) + seed * 31.7) % 1
       const fade = Math.min(1, life / .18, (1 - life) / .35)
       const spread = free * life * life
-      const px = x + spread * (29 + 90 * seed)
-      const py = y + spread * (((seed * 17) % 1 - .5) * 123 - 22)
+      const vx = 35 + 59.5 * seed, vy = ((seed * 17) % 1 - .5) * 52 - 6
+      const px = x + spread * vx
+      const py = y + spread * vy
       let dx = 0, dy = 0
       for (let k = 0; k < n; k += 4) {
         const a = px - active[k], b = py - active[k+1]
@@ -53,20 +53,23 @@ export function fallback(canvas: HTMLCanvasElement, image: HTMLImageElement) {
         dx += weight * weight * active[k+2]
         dy += weight * weight * active[k+3]
       }
-      const pull = free / Math.sqrt(1 + (dx*dx + dy*dy) / 3600)
-      const scatter = Math.hypot(dx, dy) * pull
-      const u = px + dx * pull + scatter * Math.sin(seed * 37)
-      const v = py + dy * pull + scatter * Math.cos(seed * 37)
+      const pull = free / Math.sqrt(1 + (dx*dx + dy*dy) / 784)
+      const scatter = Math.hypot(dx, dy) * pull * .37
+      const u = px + .72 * dx * pull + scatter * Math.sin(seed * 37)
+      const v = py + .72 * dy * pull + scatter * Math.cos(seed * 37)
       if (u < 0 || v < 0 || u >= w - 1 || v >= h - 1) continue
       const j = Math.floor(v) * w + Math.floor(u)
-      const a = u - Math.floor(u), b = v - Math.floor(v), light = points[i+3] * (1 - free + free * fade * 1.6)
-      if (flash > .1 && free > .1 && j > w && j < glow.length - w - 1) {
-        const spark = flash * free * (240 + scatter * 9)
-        glow[j] += spark * 2
-        glow[j-1] += spark
-        glow[j+1] += spark
-        glow[j-w] += spark
-        glow[j+w] += spark
+      const a = u - Math.floor(u), b = v - Math.floor(v), light = points[i+3] * (1 - free + free * fade * (.48 + .34 * seed))
+      const earlier = Math.max(0, life - .5 * (.072 + .096 * seed))
+      const elapsed = spread - free * earlier * earlier
+      const tx = elapsed * vx + .14 * dx * pull, ty = elapsed * vy + .14 * dy * pull
+      const length = Math.ceil(Math.hypot(tx, ty))
+      for (let k = 1; k < length; k++) {
+        const age = k / length
+        const col = Math.floor(u - tx * age), row = Math.floor(v - ty * age)
+        if (col >= 0 && col < w && row >= 0 && row < h) {
+          glow[row*w + col] += .16 * light * (1 - age)
+        }
       }
       glow[j] += light * (1-a) * (1-b)
       glow[j+1] += light * a * (1-b)

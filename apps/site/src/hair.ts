@@ -53,18 +53,22 @@ function gpu(canvas: HTMLCanvasElement, image: HTMLImageElement, context: WebGL2
       uniform vec4 strokes[12];
       attribute vec3 tint;
       varying vec3 light;
+      varying vec2 trail;
+      varying float size;
       void main() {
         vec3 p = position;
         // Independent lifetimes keep the outline solid and the debris granular.
         float root = 157. + 67. * exp(-pow(abs(p.y - 438.) / 119., 2.));
         float free = smoothstep(root, 378., p.x);
         float seed = fract(p.z * 137.51);
-        float life = fract(time * (.27 + .42 * seed) + p.z * 24.73);
-        float flash = pow(max(0., 1. - abs(life - .64) * 13.), 3.);
+        float life = fract(time * (.072 + .096 * seed) + p.z * 24.73);
         float fade = smoothstep(0., .18, life) * (1. - smoothstep(.65, 1., life));
+        // Trace the path covered in the previous half-second, in portrait pixels.
+        vec2 path = vec2(70. + 119. * seed, (fract(seed * 17.) - .5) * 104. - 12.);
         float spread = free * life * life;
-        p.x += spread * (58. + 180. * seed);
-        p.y += spread * ((fract(seed * 17.) - .5) * 246. - 44.);
+        float earlier = max(0., life - .5 * (.072 + .096 * seed));
+        trail = path * free * (life * life - earlier * earlier);
+        p.xy += spread * path;
         p.z += spread * 2.;
         vec2 pull = vec2(0.);
         for (int i = 0; i < 12; ++i) {
@@ -72,23 +76,31 @@ function gpu(canvas: HTMLCanvasElement, image: HTMLImageElement, context: WebGL2
           float weight = max(0., 1. - dot(delta,delta) / 38025.);
           pull += weight * weight * strokes[i].zw;
         }
-        pull *= 93. / (93. + length(pull));
+        pull *= 56. / (56. + length(pull));
         float grip = smoothstep(root, root + 125., position.x);
         float angle = seed * 6.283185;
-        p.xy += grip * (.85 * pull + vec2(cos(angle), sin(angle)) * length(pull));
-        float gleam = grip * min(1., length(pull) / 58.);
-        float sparkle = free * flash * (.55 + gleam * .7);
-        light = tint * mix(1., fade * (1.2 + seed), free) * (1. + gleam);
-        light += vec3(.95, 1., .55) * sparkle * 1.7;
+        p.xy += grip * (.72 * pull + vec2(cos(angle), sin(angle)) * length(pull) * .37);
+        float touch = grip * min(1., length(pull) / 42.);
+        trail += .14 * grip * pull;
+        light = tint * mix(1., fade * (.48 + .34 * seed), free) * (1. + .15 * touch);
+        // Shift the sprite so its luminous tip stays at the current position.
+        p.xy -= trail * .5;
         light *= 1. - smoothstep(370., 700., p.x);
         gl_Position = projectionMatrix * modelViewMatrix * vec4(p.x, 1024. - p.y, p.z, 1.);
-        gl_PointSize = 4. + sparkle * 5. + gleam;
+        size = 4. + max(abs(trail.x), abs(trail.y));
+        gl_PointSize = size;
       }`,
     fragmentShader: `
       varying vec3 light;
+      varying vec2 trail;
+      varying float size;
       void main() {
-        vec2 d = gl_PointCoord - .5;
-        gl_FragColor = vec4(light, 1.31 * exp(-16. * dot(d,d)));
+        vec2 d = (gl_PointCoord - .5) * size - .5 * trail;
+        float age = clamp(-dot(d, trail) / max(.001, dot(trail, trail)), 0., 1.);
+        vec2 offset = d + age * trail;
+        float tip = exp(-dot(d,d));
+        float tail = .21 * exp(-1.8 * dot(offset, offset)) * (1. - age);
+        gl_FragColor = vec4(light, 1.31 * max(tip, tail));
       }`
   })
   const geometry = particles(image)
@@ -106,7 +118,7 @@ function gpu(canvas: HTMLCanvasElement, image: HTMLImageElement, context: WebGL2
   }
 }
 
-// Store motion in portrait coordinates so the brush follows the same strands
+// Store motion in portrait coordinates so the brush follows the same particles
 // at every zoom level. Sample distance, not raw device event frequency.
 function brush(canvas: HTMLCanvasElement, signal: AbortSignal) {
   const strokes = new Float32Array(12 * 4)
@@ -120,7 +132,7 @@ function brush(canvas: HTMLCanvasElement, signal: AbortSignal) {
     const prev = pointers.get(event.pointerId)
     pointers.set(event.pointerId, {x, y, time: event.timeStamp})
     if (!prev || event.timeStamp - prev.time > 200) {
-      strokes.set([x, y, 0, -42], cursor)
+      strokes.set([x, y, 0, -13], cursor)
       cursor = (cursor + 4) % strokes.length
       return
     }
@@ -128,7 +140,7 @@ function brush(canvas: HTMLCanvasElement, signal: AbortSignal) {
     const steps = Math.min(12, Math.ceil(Math.hypot(dx, dy) / 44))
     for (let step = 1; step <= steps; step++) {
       strokes.set([prev.x + dx * step / steps, prev.y + dy * step / steps,
-        dx * 1.75 / steps, dy * 1.75 / steps], cursor)
+        dx * .7 / steps, dy * .7 / steps], cursor)
       cursor = (cursor + 4) % strokes.length
     }
   }
@@ -141,7 +153,7 @@ function brush(canvas: HTMLCanvasElement, signal: AbortSignal) {
     canvas.addEventListener(name, event => pointers.delete(event.pointerId), { signal })
   }
   return { strokes, decay(dt: number) {
-    const damping = Math.exp(-3.3 * dt)
+    const damping = Math.exp(-1.85 * dt)
     for (let i = 0; i < strokes.length; i += 4) {
       strokes[i+2] *= damping
       strokes[i+3] *= damping

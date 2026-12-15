@@ -60,15 +60,28 @@ async function sample(width: number, stroke: boolean) {
   }
   assert.equal(await canvas.count(), 1, 'Expected portrait canvas')
   // Let the newly attached layers composite before measuring the first frame.
-  await step()
-  await page.waitForTimeout(100)
+  for (let i = 0; i < 8; i++) {
+    await step()
+    await page.waitForTimeout(40)
+  }
   const bounds = (await page.locator('.head').boundingBox())!
-  const region = (start: number, end: number) => page.screenshot({clip: {
-    x: bounds.x + start * bounds.width, y: bounds.y + bounds.height * .2,
-    width: (end - start) * bounds.width, height: bounds.height * .4
-  }})
-  const face = await region(.2, .48)
-  const before = await region(.66, .80)
+  // Crop a single full frame so fractional mobile clip origins cannot
+  // change the browser's sampling of the high-frequency portrait texture.
+  async function capture() {
+    const data = (await page.screenshot()).toString('base64')
+    const crops = await page.evaluate(async ({data, rect}) => {
+      const bitmap = await createImageBitmap(await (await fetch('data:image/png;base64,' + data)).blob())
+      return [[.2,.48],[.66,.80]].map(([start,end]) => {
+        const crop = document.createElement('canvas')
+        crop.width = Math.floor((end-start)*rect.width)
+        crop.height = Math.floor(.4*rect.height)
+        crop.getContext('2d')!.drawImage(bitmap, -Math.round(rect.x + start*rect.width), -Math.round(rect.y + .2*rect.height))
+        return crop.toDataURL().split(',')[1]
+      })
+    }, {data, rect: bounds})
+    return crops.map(c => Buffer.from(c, 'base64'))
+  }
+  const [face, before] = await capture()
   const client = await page.context().newCDPSession(page)
   for (let i = 0; i <= 8; i++) {
     if (stroke) {
@@ -84,8 +97,8 @@ async function sample(width: number, stroke: boolean) {
   }
   if (touch && stroke) await client.send('Input.dispatchTouchEvent', {type: 'touchEnd', touchPoints: []})
   await step()
-  const after = await region(.66, .80)
-  const drift = await difference(await region(.2, .48), face)
+  const [endFace, after] = await capture()
+  const drift = await difference(endFace, face)
   assert(drift < .1, 'Face should remain stationary, pixel delta ' + drift)
   if (stroke && Bun.env.PREVIEW_DIR) await page.screenshot({path: Bun.env.PREVIEW_DIR + '/hair-' + width + '.jpg'})
   await page.emulateMedia({ reducedMotion: 'reduce' })
