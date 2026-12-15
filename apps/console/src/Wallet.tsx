@@ -1,3 +1,4 @@
+import {EnrollKit,RestoreKit} from './WalletRecovery'
 import {useState} from 'react'
 import {ArrowRight, Fingerprint, KeyRound, LockKeyhole, LogOut, Plus, ShieldCheck} from 'lucide-react'
 import './wallet.css'
@@ -87,12 +88,13 @@ function WalletArt(){
 
 export default function Welcome({enroll,login}:{enroll:(name:string)=>Promise<void>,login:()=>Promise<void>}){
   const [name,setName]=useState('')
+  const [restoring,toggle]=useState(false)
   const {run,busy,error}=useAction()
   const supported=window.isSecureContext && !!window.PublicKeyCredential
   return <main className="wl-welcome">
     <section>
       <div className="wl-logo"><img src="/mark.svg" width="35" height="35" alt=""/> {process.env.ZWEB_BRAND}</div>
-      <form onSubmit={e=>{e.preventDefault();if(name.trim())run('create',()=>enroll(name.trim()))}}>
+      {restoring?<RestoreKit cancel={()=>toggle(false)}/>:<form onSubmit={e=>{e.preventDefault();if(name.trim())run('create',()=>enroll(name.trim()))}}>
         <h1>Create your wallet</h1>
         <p>Use a passkey to sign in, collect credentials and approve work across organizations.</p>
         <label htmlFor="wl-name">Display name</label>
@@ -102,8 +104,9 @@ export default function Welcome({enroll,login}:{enroll:(name:string)=>Promise<vo
         <button className="btn primary" disabled={!supported||!name.trim()||!!busy}>{busy==='create'?'Confirm on your device':'Create wallet'}<ArrowRight size={18}/></button>
         <div className="wl-line">Already have a wallet?</div>
         <button className="btn" type="button" disabled={!supported||!!busy} onClick={()=>run('login',login)}><Fingerprint size={21}/>{busy==='login'?'Waiting for your passkey…':'Sign in with passkey'}</button>
+        <button type="button" className="btn" disabled={!!busy} onClick={()=>toggle(true)}>Recover with wallet kit</button>
         <div className="wl-info"><LockKeyhole size={16}/><span>Your passkey stays with your device or passkey provider. The wallet service can read credentials stored in your encrypted vault.</span></div>
-      </form>
+      </form>}
     </section>
     <aside>
       <WalletArt/>
@@ -156,5 +159,6 @@ export function Security({user,addPasskey,removePasskey,logout}:SecurityProps){
         </div>
       </div>)}
     </section>
+    <EnrollKit key={user.id} wallet={user.id}/>
   </div>
 }

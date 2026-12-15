@@ -234,17 +234,99 @@ fn remove(db: &mut V, r: &Request) -> Result<()> {
         .as_array_mut()
         .unwrap()
         .retain(|c| c["id"] != target);
+    revoke_user(a, &id);
+    Ok(())
+}
+fn revoke_user(a: &mut V, id: &V) {
     for key in ["sessions", "requests", "approvals"] {
         a[key].as_array_mut().unwrap().retain(|v| {
             if key == "approvals" {
-                v["proof"]["userId"] != id
+                &v["proof"]["userId"] != id
             } else {
-                v["userId"] != id
+                &v["userId"] != id
             }
         });
     }
-    Ok(())
 }
+// A recovery authority is local to this RP. Portable identity, organizational
+// quorum and possession of a server vault key never imply account recovery.
+fn recovery_status(user: &V) -> V {
+    let mut result =
+        json!({"enabled":!user["recovery"].is_null(),"revision":user["recoveryRevision"]});
+    if result["enabled"] == true {
+        result["fingerprint"] = json!(hash(&user["recovery"]["key"]));
+    }
+    result
+}
+
+fn set_recovery(db: &mut V, r: &Request) -> Result<V> {
+    let mut body = r.input.clone();
+    body.as_object_mut()
+        .ok_or_else(denied)?
+        .remove("approvalId");
+    let action = hash(&json!(["web5.command.v1", "/api/auth/recovery/set", body]));
+    consume_for(db, r, &action, approval_id(r))?;
+    let id = member(db, r)?["id"].clone();
+    let user = db["auth"]["users"]
+        .as_array_mut()
+        .ok_or_else(denied)?
+        .iter_mut()
+        .find(|v| v["id"] == id)
+        .ok_or_else(denied)?;
+    let key = body.get("publicKey").ok_or_else(denied)?;
+    ensure(body.get("revision") == Some(&user["recoveryRevision"]))?;
+    if key.is_null() {
+        ensure(!user["recovery"].is_null())?;
+        user["recovery"] = V::Null;
+    } else {
+        ensure(key == &public_jwk(key))?;
+        let message = json!([
+            "zweb.recovery.enroll.v1",
+            r.origin,
+            id,
+            body["revision"],
+            key
+        ]);
+        ensure(verify_es256(
+            key,
+            canonical(&message).as_bytes(),
+            text(&body["proof"]),
+        ))?;
+        let fingerprint = json!(hash(key));
+        ensure(!arr(&user["usedAuthorities"]).contains(&fingerprint))?;
+        if user["usedAuthorities"].is_null() {
+            user["usedAuthorities"] = json!([]);
+        }
+        push(&mut user["usedAuthorities"], fingerprint);
+        user["recovery"] = json!({"key":key,"origin":r.origin,"enrolledAt":now()});
+    }
+    user["recoveryRevision"] = json!(token(32));
+    Ok(recovery_status(user))
+}
+
+fn authorize_rebind(db: &V, r: &Request, ticket: &V) -> Result<()> {
+    let user = find(&db["auth"]["users"], "id", text(&ticket["userId"])).ok_or_else(denied)?;
+    ensure(
+        user["recovery"]["origin"] == r.origin && user["recoveryRevision"] == ticket["revision"],
+    )?;
+    let message = json!([
+        "zweb.recovery.replace.v1",
+        r.origin,
+        ticket["userId"],
+        ticket["revision"],
+        ticket["id"],
+        ticket["challenge"],
+        ticket["confirmation"],
+        r.input["response"],
+        r.input["assertion"]
+    ]);
+    ensure(verify_es256(
+        &user["recovery"]["key"],
+        canonical(&message).as_bytes(),
+        text(&r.input["signature"]),
+    ))
+}
+
 fn options(r: &Request, kind: &str, rp: &str) -> Result<V> {
     let nonce = token(32);
     let mut ticket = json!({"id":token(32),"kind":kind,"origin":r.origin,"nonce":nonce,"challenge":nonce,"expires":millis()+180000});
@@ -265,6 +347,39 @@ fn options(r: &Request, kind: &str, rp: &str) -> Result<V> {
             )?;
             ticket["name"] = json!(name);
             ticket["userId"] = json!(token(32));
+        } else if kind == "recover" {
+            ensure(current(db, r).is_none())?;
+            let requests = db["auth"]["requests"].as_array_mut().ok_or_else(denied)?;
+            let idx = requests
+                .iter()
+                .position(|ticket| {
+                    ticket["kind"] == "recover-start"
+                        && ticket["id"] == r.input["start"]
+                        && ticket["origin"] == r.origin
+                })
+                .ok_or_else(denied)?;
+            requests.remove(idx);
+            let user =
+                find(&db["auth"]["users"], "id", text(&r.input["userId"])).ok_or_else(denied)?;
+            let start = &r.input["start"];
+            let message = json!(["zweb.recovery.start.v1", r.origin, user["id"], start]);
+            ensure(
+                user["recovery"]["origin"] == r.origin
+                    && verify_es256(
+                        &user["recovery"]["key"],
+                        canonical(&message).as_bytes(),
+                        text(&r.input["proof"]),
+                    ),
+            )?;
+            ticket["userId"] = user["id"].clone();
+            ticket["name"] = json!("Recovered wallet");
+            ticket["revision"] = user["recoveryRevision"].clone();
+            ticket["confirmation"] = json!(token(32));
+            ticket["expires"] = json!(millis() + 240000);
+            descriptors = arr(&user["credentials"])
+                .iter()
+                .map(|c| json!({"id":c["id"],"type":"public-key"}))
+                .collect();
         } else if kind != "login" {
             let user = member(db, r)?;
             ticket["userId"] = user["id"].clone();
@@ -305,7 +420,7 @@ fn options(r: &Request, kind: &str, rp: &str) -> Result<V> {
         push(&mut db["auth"]["requests"], ticket.clone());
         Ok(())
     })?;
-    let opts = if kind == "register" || kind == "add" {
+    let opts = if matches!(kind, "register" | "add" | "recover") {
         json!({"rp":{"id":rp,"name":"Zweb"},"user":{"name":format!("{} · {}",text(&ticket["name"]),text(&ticket["userId"]).chars().take(8).collect::<String>()),"displayName":ticket["name"],"id":ticket["userId"]},
  "pubKeyCredParams":[{"type":"public-key","alg":-7},{"type":"public-key","alg":-257},{"type":"public-key","alg":-8}],
  "challenge":ticket["challenge"],"timeout":120000,"attestation":"none","excludeCredentials":descriptors,
@@ -313,7 +428,12 @@ fn options(r: &Request, kind: &str, rp: &str) -> Result<V> {
     } else {
         json!({"rpId":rp,"challenge":ticket["challenge"],"timeout":120000,"allowCredentials":descriptors,"userVerification":"required"})
     };
-    Ok(json!({"requestId":ticket["id"],"options":opts}))
+    let mut result = json!({"requestId":ticket["id"],"options":opts});
+    if kind == "recover" {
+        result["revision"] = ticket["revision"].clone();
+        result["confirmation"] = ticket["confirmation"].clone();
+    }
+    Ok(result)
 }
 
 fn parse_cbor(bytes: &mut &[u8]) -> Result<Cbor> {
@@ -510,7 +630,7 @@ fn verify(r: &mut Request, kind: &str, rp: &str) -> Result<V> {
     })?;
     let response = &r.input["response"];
     let data = &response["response"];
-    let create = matches!(kind, "register" | "add");
+    let create = matches!(kind, "register" | "add" | "recover");
     let mut user_id = ticket["userId"].clone();
     let previous = if create {
         None
@@ -527,6 +647,20 @@ fn verify(r: &mut Request, kind: &str, rp: &str) -> Result<V> {
         Some(cred.clone())
     };
     let verified = credential(response, &ticket, rp, previous.as_ref())?;
+    // A "none" attestation alone is not proof of possession. Require the
+    // freshly generated credential to sign a separate user-verified challenge.
+    let verified = if kind == "recover" {
+        let assertion = &r.input["assertion"];
+        let handle = &assertion["response"]["userHandle"];
+        ensure(
+            assertion["id"] == verified["id"]
+                && (handle.is_null() || handle == "" || handle == &user_id),
+        )?;
+        let confirm = json!({"origin":ticket["origin"],"challenge":ticket["confirmation"]});
+        credential(assertion, &confirm, rp, Some(&verified))?
+    } else {
+        verified
+    };
     let secret = token(32);
     let commit = |db: &mut V| -> Result<V> {
         clean(db);
@@ -536,6 +670,11 @@ fn verify(r: &mut Request, kind: &str, rp: &str) -> Result<V> {
                 ticket["session"] == session_key(r)
                     && current(db, r).is_some_and(|u| u["id"] == user_id),
             )?;
+        }
+        if kind == "recover" {
+            ensure(current(db, r).is_none())?;
+            authorize_rebind(db, r, &ticket)?;
+            revoke_user(&mut db["auth"], &user_id);
         }
         let a = &mut db["auth"];
         let users = a["users"].as_array_mut().ok_or_else(denied)?;
@@ -558,6 +697,17 @@ fn verify(r: &mut Request, kind: &str, rp: &str) -> Result<V> {
             .iter_mut()
             .find(|u| u["id"] == user_id)
             .ok_or_else(denied)?;
+        if kind == "recover" {
+            ensure(
+                !arr(&user["credentials"])
+                    .iter()
+                    .any(|c| fp(c) == fp(&verified)),
+            )?;
+            user["credentials"] = json!([]);
+            user["recovery"] = V::Null;
+            user["recoveryRevision"] = json!(token(32));
+            user["lastRecoveryAt"] = json!(now());
+        }
         let creds = user["credentials"].as_array_mut().ok_or_else(denied)?;
         if let Some(old) = previous.as_ref() {
             let saved = creds.iter_mut().find(|c| **c == *old).ok_or_else(denied)?;
@@ -619,6 +769,21 @@ pub fn handle(r: &mut Request) -> Result<V> {
     )?;
     let path = r.path.clone();
     match path.strip_prefix("/api/auth/").unwrap_or("") {
+        // Issue the same random challenge before looking up any account. The
+        // start proof cannot be reused to enumerate devices or request options.
+        "recover/start" => r.store.update(|db| {
+            clean(db);
+            ensure(current(db,r).is_none())?;
+            throttle(&mut db["auth"], &client_ip(r)?)?;
+            let start=token(32);
+            push(&mut db["auth"]["requests"],json!({"id":start,"kind":"recover-start","origin":r.origin,"expires":millis()+60000}));
+            Ok(json!({"start":start}))
+        }),
+        "recovery/status" => Ok(recovery_status(member(&r.store.read()?, r)?)),
+        "recovery/set" => r.store.update(|db| {
+            clean(db);
+            set_recovery(db, r)
+        }),
         "remove" | "logout" => {
             r.store.update(|db| {
                 clean(db);
@@ -635,7 +800,9 @@ pub fn handle(r: &mut Request) -> Result<V> {
         other => {
             let (kind, op) = other
                 .split_once('/')
-                .filter(|(kind, _)| matches!(*kind, "register" | "login" | "add" | "approve"))
+                .filter(|(kind, _)| {
+                    matches!(*kind, "register" | "login" | "add" | "approve" | "recover")
+                })
                 .ok_or_else(|| err(404, "Unknown passkey endpoint."))?;
             match op {
                 "options" => options(r, kind, rp),
@@ -834,5 +1001,148 @@ mod tests {
         let db = r.store.read().unwrap();
         assert!(session(&db, &r).is_null());
         assert_eq!(arr(&db["auth"]["users"][0]["credentials"]).len(), 1);
+    }
+
+    fn set_authority(r: &mut Request, key: &SigningKey, authority: Option<&V>) -> Result<V> {
+        let db = r.store.read()?;
+        let user = member(&db, r)?;
+        let revision = &user["recoveryRevision"];
+        let mut body = json!({"revision":revision,"publicKey":null});
+        if let Some(sk) = authority {
+            let public = public_jwk(sk);
+            let msg = json!([
+                "zweb.recovery.enroll.v1",
+                r.origin,
+                user["id"],
+                revision,
+                public
+            ]);
+            body["proof"] = json!(sign_es256(sk, canonical(&msg).as_bytes())?);
+            body["publicKey"] = public;
+        }
+        let digest = hash(&json!(["web5.command.v1", "/api/auth/recovery/set", body]));
+        body["approvalId"] =
+            ceremony(r, key, "approve", json!({"digest":digest}))?["approvalId"].clone();
+        r.path = "/api/auth/recovery/set".into();
+        r.input = body;
+        handle(r)
+    }
+    fn replacement(r: &mut Request, uid: &V, sk: &V, device: &SigningKey) -> Result<V> {
+        r.path = "/api/auth/recover/start".into();
+        let start = handle(r)?["start"].clone();
+        r.path = "/api/auth/recover/options".into();
+        let proof = sign_es256(
+            sk,
+            canonical(&json!(["zweb.recovery.start.v1", r.origin, uid, start])).as_bytes(),
+        )?;
+        r.input = json!({"userId":uid,"proof":proof,"start":start});
+        let opts = handle(r)?;
+        assert!(handle(r).is_err());
+        let challenge = &opts["options"]["challenge"];
+        let response = assertion_at(device, true, 5, 0, text(challenge));
+        let assertion = assertion_at(device, false, 5, 1, text(&opts["confirmation"]));
+        let message = json!([
+            "zweb.recovery.replace.v1",
+            r.origin,
+            uid,
+            opts["revision"],
+            opts["requestId"],
+            challenge,
+            opts["confirmation"],
+            response,
+            assertion
+        ]);
+        let signature = sign_es256(sk, canonical(&message).as_bytes())?;
+        Ok(
+            json!({"requestId":opts["requestId"],"response":response,"assertion":assertion,"signature":signature}),
+        )
+    }
+
+    #[test]
+    fn recovery_requires_pre_enrollment_and_invalidates_prior_authority() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("data");
+        let mut r = Request {
+            store: Store::open(&path, "", "").unwrap(),
+            data_dir: path,
+            path: String::new(),
+            input: V::Null,
+            user: V::Null,
+            origin: "https://example.org".into(),
+            headers: Default::default(),
+            ip: "127.0.0.1".into(),
+            approval_id: String::new(),
+            digest: String::new(),
+            status: 200,
+            response_headers: Default::default(),
+        };
+        r.headers.insert("host", "example.org".parse().unwrap());
+        r.headers
+            .insert("origin", "https://example.org".parse().unwrap());
+        let first = SigningKey::random(&mut rand::rngs::OsRng);
+        let new = SigningKey::random(&mut rand::rngs::OsRng);
+        let uid = ceremony(&mut r, &first, "register", json!({"name":"Recover"})).unwrap()["user"]
+            ["id"]
+            .clone();
+        let cookie = r.headers.remove("cookie").unwrap();
+        let old = gen_jwk();
+        let sk = gen_jwk();
+        assert!(replacement(&mut r, &uid, &sk, &new).is_err());
+        r.headers.insert("cookie", cookie.clone());
+        assert_eq!(
+            set_authority(&mut r, &first, Some(&old)).unwrap()["enabled"],
+            true
+        );
+        assert!(handle(&mut r).is_err()); // one-use enrollment approval
+        r.headers.remove("cookie");
+        let obsolete = replacement(&mut r, &uid, &old, &new).unwrap();
+        r.headers.insert("cookie", cookie.clone());
+        assert_eq!(
+            set_authority(&mut r, &first, None).unwrap()["enabled"],
+            false
+        );
+        assert!(set_authority(&mut r, &first, Some(&old)).is_err());
+        set_authority(&mut r, &first, Some(&sk)).unwrap();
+        ceremony(
+            &mut r,
+            &first,
+            "approve",
+            json!({"digest":hash(&json!("pending"))}),
+        )
+        .unwrap();
+        r.headers.remove("cookie");
+        r.path = "/api/auth/recover/verify".into();
+        r.input = obsolete;
+        assert!(handle(&mut r).is_err());
+        assert!(replacement(&mut r, &uid, &old, &new).is_err());
+        let valid = replacement(&mut r, &uid, &sk, &new).unwrap();
+        let concurrent = replacement(&mut r, &uid, &sk, &new).unwrap();
+        let tampered = replacement(&mut r, &uid, &sk, &new).unwrap();
+        r.path = "/api/auth/recover/verify".into();
+        r.input = tampered.clone();
+        r.input["signature"] = json!("invalid");
+        assert!(handle(&mut r).is_err());
+        r.input = tampered;
+        assert!(handle(&mut r).is_err()); // even failed attempts consume challenge
+        r.input = valid;
+        let restored = handle(&mut r).unwrap();
+        assert_eq!(restored["user"]["id"], uid);
+        assert_eq!(restored["user"]["passkeys"], 1);
+        assert!(handle(&mut r).is_err());
+        r.input = concurrent;
+        assert!(handle(&mut r).is_err());
+        assert!(replacement(&mut r, &uid, &sk, &new).is_err());
+        r.headers.insert("cookie", cookie);
+        let db = r.store.read().unwrap();
+        assert!(session(&db, &r).is_null());
+        assert!(arr(&db["auth"]["approvals"]).is_empty());
+        assert_eq!(arr(&db["auth"]["sessions"]).len(), 1);
+        let user = &db["auth"]["users"][0];
+        assert_eq!(
+            user["credentials"][0]["id"],
+            assertion(&new, true, 5, 0)["id"]
+        );
+        assert_eq!(recovery_status(user)["enabled"], false);
+        assert!(!db.to_string().contains(text(&sk["d"])));
     }
 }

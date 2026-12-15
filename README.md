@@ -14,6 +14,15 @@ Open <http://localhost:4180/> and create a passkey. A new installation starts em
 
 **Experimental software.** This repository has not undergone an independent security audit. Use disposable data for evaluation. Keep real funds out of experimental custody software.
 
+## Production readiness
+
+Run `bun run readiness` to see which [acceptance gates](docs/production-readiness.md) have automated evidence for this checkout and which require independent review. `bun run check:production` exits unsuccessfully until the full release has the required signatures and operational measurements.
+
+- [Recover a wallet and encrypted records](docs/wallet-recovery.md)
+- [Migrate storage between providers](docs/dwn-replication.md) and [separate signing and witness custody](docs/independent-custody.md)
+- [Verify funded settlement without spending](docs/settlement.md)
+- [Operate the software factory](docs/software-factory.md)
+
 ## How Zweb works
 
 **Specification 1.4 · 14 December 2026**

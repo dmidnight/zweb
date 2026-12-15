@@ -1,0 +1,44 @@
+# Production readiness
+
+The target is the full reference deployment. The [acceptance contract](acceptance.md) defines A01 through A32. [Coverage](local-coverage.md) describes each exercise and what remains for an independent reviewer. The generated matrix adds seven cross-cutting reviews and keeps automated outcomes separate from approvals.
+
+## Run and interpret
+
+Use the toolchain and isolated Docker host in [release operations](release-operations.md). With dependencies installed, run from a clean checkout.
+
+```sh
+bun run check:release --release
+bun run readiness
+bun run check:production
+```
+
+The first command uses disposable realms, synthetic payment evidence and test passkeys. It cannot spend or issue a production approval. The second writes Markdown and JSON under `.local/qualification/`. The third recalculates everything and exits nonzero until the evidence requirements are met. The Wallet acceptance workflow publishes a summary on every run and retains unsigned evidence on success. A successful workflow is compatible with a blocked production decision.
+
+- **Automated** denotes named supporting checks from this checkout. A suite can cover part of an exercise. It does not establish all pass conditions.
+- **Independent** requires an accepted review from a separately pinned key. Reviewers must inspect the full condition, including protected raw evidence. No private evidence goes to Actions.
+- Missing reports, changed source, partial runs, dirty checkouts, stale signatures and unsupported evidence all block production. A source inventory covers tracked and nonignored untracked files at both ends of qualification. Rebuild the fingerprint with `bun run build` and commit reviewed changes before qualification.
+- The release verifier checks the files in the release workspace and the supplied image digest. Compare that digest to the installed image independently. Key separation alone cannot prove different people, independent operation, honest measurements or absence of other incidents.
+
+## Required field reviews
+
+| Review | Required evidence |
+| --- | --- |
+| identity | [Recover a lost device](wallet-recovery.md) with distinct custodians and real passkeys. Check the [account authority](account-recovery.md), separate portable identity, encrypted files and credential reissuance. Exercise provider loss with retained ciphertext. |
+| independence | [Route discovery](node.md) across independent operators, remove the initial nodes and verify a rotation. Complete [DWN migration](dwn-replication.md) and [remote custody failures](independent-custody.md) on separately managed infrastructure. |
+| settlement | Verify [actual settlement](settlement.md), delivery, retries, reorganization and [successor treasury custody](provider-vaults.md) independently. Never send money as part of CI. |
+| factory | Reproduce a [factory task](software-factory.md) with separate operators and review channels. Inspect the approved process, encrypted candidate digests, reviewer evidence and the loss of authority after revocation. |
+| privacy | Review the client, issuer, [age proof and status policy](private-proofs.md), key backup, server-visible vault contents, metadata and data lifecycle. |
+| operations | Use the private [availability export](availability.md) for the exact deployment, including zone and whole-site recovery. |
+| security | Require independent security and cryptographic review with remediation evidence, checked WASM rebuild, distribution signing and release provenance. |
+
+## Signing and independent verification
+
+Use the [release signing procedure](release-operations.md) on the same qualified, clean machine. Include the deployed image ID when signing. Use `WEB5_RELEASE_DIR` for the private release directory (default `.local/release`). A release owner pins an Ed25519 public key as `release.pem` and a separate reviewer public key per gate as `A01.pem` through `A32.pem` and `identity.pem`, `independence.pem`, `settlement.pem`, `factory.pem`, `privacy.pem`, `operations.pem`, `security.pem` in an independently protected directory. Export its absolute path in `ZWEB_REVIEW_PINS`. Use SPKI PEM files and authenticate fingerprints outside the repository. Do not take pins from the submitted evidence.
+
+Run `bun run readiness --json` and inspect the `binding` object. Each reviewer independently verifies the release manifest and the exact report before signing. For each gate G put three private files in the release directory under `reviews/`:
+
+- `G.evidence` holds the reviewed evidence or a signed inventory of retained evidence. For `operations` use the original JSON collector export. For `settlement` use the redacted mainnet recheck JSON for this runtime, at most 24 hours old. Retain the other supporting records privately.
+- `G.json` is a flat JSON object. Copy the exact four binding fields (`commit`, `image`, `manifest`, `report`) and add `profile` equal to `zweb.review/1`, `gate` equal to G, `decision` equal to `approved`, `evidence` equal to the lowercase SHA-256 hex of G.evidence, and integer Unix seconds `issued` and `expires`. The maximum interval is 30 days. Shorter observation windows still apply.
+- `G.sig` holds a raw detached Ed25519 signature over the exact bytes of G.json. Reviewers sign only after checking the full requirements. Invalid or absent signatures leave the row open. Rotate or remove a compromised pin immediately.
+
+Refresh the matrix before each release. Keep it private until reviewed. The checker evaluates the specified evidence, not the legal or operational authority of its signers. It never deploys software or initiates a transfer.

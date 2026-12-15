@@ -2,6 +2,7 @@
 // belong in distributable reports. Full logs remain local.
 import {mkdirSync,writeFileSync,readFileSync} from 'node:fs'
 import {resolve} from 'node:path'
+import {source,crates,mandatory,type Check} from './qualification.ts'
 
 const release=Bun.argv.includes('--release')
 const root=resolve(import.meta.dir,'..')
@@ -10,10 +11,8 @@ for(const key in env)if(/^(ZWEB_|WEB5_|X402_|PG|DATABASE_URL|DATA_DIR|OLLAMA_|CO
 const out=resolve(root,'.local/qualification')
 mkdirSync(out,{mode:0o700,recursive:true})
 const sha=(bytes:Uint8Array|string)=>new Bun.CryptoHasher('sha256').update(bytes).digest('hex')
-const crates=['backend','apps/orchard','apps/audit','crates/treasury-wallet','crates/treasury','crates/treasury-observer']
 const locks=['bun.lock','crates/identity/Cargo.lock','crates/discovery/Cargo.lock','crates/proofs/Cargo.lock',...crates.map(dir=>dir+'/Cargo.lock')]
-type Check={name:string,exit:number,durationMs:number,logDigest:string}
-const report={release,started:new Date(),platform:process.platform,bun:Bun.version,
+const report={source:source(),release,started:new Date(),platform:process.platform,bun:Bun.version,
  locks:locks.map(name=>({name,sha256:sha(readFileSync(resolve(root,name)))})),checks:[] as Check[],passed:false}
 const save=()=>writeFileSync(resolve(out,'report.json'),JSON.stringify(report,null,2)+'\n',{mode:0o600})
 function run(name:string,...cmd:string[]){
@@ -46,9 +45,11 @@ bun('audit-vectors','run','test:audit')
 bun('runtime','scripts/fingerprint.ts','--check')
 bun('constraints','run','check:formal')
 bun('wallet','scripts/e2e.ts')
-run('mesh','cargo','+1.96.0','test','--locked','--manifest-path','crates/discovery/Cargo.toml')
+run('mesh','cargo','+1.96.0','test','--locked','--manifest-path','crates/discovery/Cargo.toml','--all-targets')
 bun('portable','scripts/portable-e2e.ts')
+bun('recovery-wallet','scripts/recovery-wallet.ts')
 bun('storage','scripts/storage-e2e.ts')
+bun('dwn-replication','scripts/dwn-replication.ts')
 bun('lease','scripts/lease-e2e.ts')
 bun('marketplace','scripts/market-e2e.ts')
 bun('market-age','scripts/market-age-e2e.ts')
@@ -60,9 +61,13 @@ bun('database-role','scripts/db-role-test.ts')
 bun('three-domains','scripts/decisive.ts','--race','--reserve',...(release?['--optimized']:[]))
 bun('fourth-domain','scripts/fourth-catalog.ts')
 bun('founding','scripts/founding-e2e.ts','--compose')
+bun('custody-drill','scripts/custody-drill.ts',...(release?['--optimized']:[]))
+bun('factory','scripts/factory.ts',...(release?['--optimized']:[]))
 bun('failover','scripts/ha.ts')
 bun('restore','scripts/recovery-pg-test.ts')
 if(release)bun('manifest','scripts/attest.ts','build')
+if (report.source.digest !== source().digest) throw Error('Source changed during qualification. Rebuild and requalify.')
+if (release && JSON.stringify(report.checks.map(c => c.name)) !== JSON.stringify(mandatory)) throw Error('Incomplete qualification plan')
 report.passed=true
 save()
 console.log('Qualification passed. Retain private logs at',out)

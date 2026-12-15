@@ -32,14 +32,41 @@ async fn rpc(State(wire): State<Wire>, headers: HeaderMap, Json(req): Json<V>) -
     }
     let params = &req["params"];
     let count = wire.quoted.load(Ordering::SeqCst);
-    let h = HEIGHT + 10 * count as i64;
+    // Simulate a mined outgoing rollover only after the test exported it.
+    let mined = count == 2 && std::path::Path::new("sweep.confirmed").is_file();
+    let h = HEIGHT + 10 * count as i64 + if mined { 10 } else { 0 };
+    let sweep = mined
+        && (params[0] == "bc".repeat(32)
+            || params[0] == "cc".repeat(32)
+            || params[0] == HEIGHT + 21);
     let second = count > 1
         && (params[0] == "bb".repeat(32)
             || params[0] == "cb".repeat(32)
             || params[0] == HEIGHT + 11);
-    let tx = if second { "bb" } else { "ba" }.repeat(32);
-    let block = if second { "cb" } else { "ca" }.repeat(32);
-    let height = HEIGHT + if second { 11 } else { 1 };
+    let tx = if sweep {
+        "bc"
+    } else if second {
+        "bb"
+    } else {
+        "ba"
+    }
+    .repeat(32);
+    let block = if sweep {
+        "cc"
+    } else if second {
+        "cb"
+    } else {
+        "ca"
+    }
+    .repeat(32);
+    let height = HEIGHT
+        + if sweep {
+            21
+        } else if second {
+            11
+        } else {
+            1
+        };
     let depth = h - height + 1;
     let tip = "aa".repeat(32);
     let result = match req["method"].as_str().unwrap_or("") {

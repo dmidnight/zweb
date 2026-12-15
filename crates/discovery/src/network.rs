@@ -4,7 +4,7 @@ use libp2p::{
     autonat, connection_limits as limits, identify, identity, kad, mdns,
     multiaddr::Protocol,
     noise, request_response as rr,
-    swarm::{behaviour::toggle::Toggle, NetworkBehaviour, SwarmEvent},
+    swarm::{behaviour::toggle::Toggle, ConnectionId, NetworkBehaviour, SwarmEvent},
     tcp, yamux, Multiaddr, PeerId, StreamProtocol, Swarm, SwarmBuilder,
 };
 use std::{
@@ -72,13 +72,97 @@ struct Lookup {
     requests: HashSet<rr::OutboundRequestId>,
     bundles: Vec<Value>,
 }
+
+// The last 32 introductions, least recent first. A peer must Identify on this
+// overlay before we persist its address. A successful dial is better evidence
+// than an inbound peer's untested list of listeners.
+#[derive(Default)]
+struct PeerBook {
+    entries: Vec<(PeerId, Multiaddr)>,
+    dirty: bool,
+    write_failed: bool,
+}
+fn usable(addr: &Multiaddr) -> bool {
+    let mut parts = addr.iter();
+    let unicast = match parts.next() {
+        Some(Protocol::Ip4(ip)) => !ip.is_unspecified() && !ip.is_multicast() && !ip.is_broadcast(),
+        Some(Protocol::Ip6(ip)) => !ip.is_unspecified() && !ip.is_multicast(),
+        _ => false,
+    };
+    unicast
+        && match parts.next() {
+            Some(Protocol::Tcp(port)) => port != 0 && parts.next().is_none(),
+            Some(Protocol::Udp(port)) => {
+                port != 0
+                    && matches!(parts.next(), Some(Protocol::QuicV1))
+                    && parts.next().is_none()
+            }
+            _ => false,
+        }
+}
+impl PeerBook {
+    fn remember(&mut self, peer: PeerId, address: Multiaddr) {
+        if self.entries.last() == Some(&(peer, address.clone())) {
+            return;
+        }
+        self.entries.retain(|(p, _)| *p != peer);
+        if self.entries.len() == 32 {
+            self.entries.remove(0);
+        }
+        self.entries.push((peer, address));
+        self.dirty = true;
+    }
+    fn load(path: &std::path::Path, me: PeerId) -> std::io::Result<Self> {
+        let saved = match fs::read_to_string(path) {
+            Ok(data) => data,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(e),
+        };
+        let mut book = Self::default();
+        for row in saved.lines().take(32) {
+            let Ok(mut address) = row.parse::<Multiaddr>() else {
+                continue;
+            };
+            let Some(Protocol::P2p(peer)) = address.pop() else {
+                continue;
+            };
+            if peer != me && usable(&address) {
+                book.remember(peer, address);
+            }
+        }
+        book.dirty = false;
+        Ok(book)
+    }
+    fn save(&mut self, path: &std::path::Path) {
+        if !self.dirty {
+            return;
+        }
+        let tmp = path.with_extension("tmp");
+        let write = || -> std::io::Result<()> {
+            let mut out = fs::File::create(&tmp)?;
+            for (peer, address) in &self.entries {
+                writeln!(out, "{}", address.clone().with(Protocol::P2p(*peer)))?;
+            }
+            out.sync_all()?;
+            fs::rename(&tmp, path)?;
+            if let Some(dir) = path.parent() {
+                fs::File::open(dir)?.sync_all()?;
+            }
+            Ok(())
+        };
+        self.write_failed = write().is_err();
+        self.dirty = self.write_failed;
+    }
+}
 pub(super) struct Node {
     cfg: Config,
     swarm: Swarm<Mesh>,
     cache: Cache,
     dir: PathBuf,
     seeds: HashMap<PeerId, Multiaddr>,
-    known: HashMap<PeerId, Multiaddr>,
+    known: PeerBook,
+    dialed: HashMap<ConnectionId, Multiaddr>,
+    introduced: bool,
     catalog: catalog::Catalog,
     advertised: HashSet<Topic>,
     pending: HashMap<kad::QueryId, Lookup>,
@@ -180,12 +264,11 @@ impl Node {
         }
         let mut seeds = HashMap::new();
         let file = dir.join(format!("peers-{}", cfg.overlay));
-        let saved = fs::read_to_string(&file).unwrap_or_default();
-        for s in saved
-            .lines()
-            .take(32)
-            .chain(cfg.bootstrap.iter().map(String::as_str))
-        {
+        let known = PeerBook::load(&file, id)?;
+        for (peer, address) in &known.entries {
+            swarm.behaviour_mut().kad.add_address(peer, address.clone());
+        }
+        for s in &cfg.bootstrap {
             let mut a: Multiaddr = s.parse()?;
             let Some(Protocol::P2p(p)) = a.pop() else {
                 return Err("expected /p2p/<id> in bootstrap address".into());
@@ -209,7 +292,9 @@ impl Node {
             cfg,
             dir: file,
             seeds,
-            known: HashMap::new(),
+            known,
+            dialed: HashMap::new(),
+            introduced: false,
             pending: HashMap::new(),
             requests: HashMap::new(),
             catalog: catalog::Catalog::default(),
@@ -320,7 +405,7 @@ impl Node {
                     Some(autonat::NatStatus::Private) => "private",
                     _ => "unknown",
                 };
-                let _=tx.send(Ok(json!({"knownPeers":self.known.len(),"reachability":reachability,"peerId":id.to_string(),"mode":mode,"addresses":addresses,"connections":self.swarm.connected_peers().count(),"providing":self.advertised.iter().filter(|t|!t.market()).count(),"marketTopics":self.advertised.iter().filter(|t|t.market()).count(),"replicas":self.cache.replicas().len(),"overlay":self.cfg.overlay})));
+                let _=tx.send(Ok(json!({"knownPeers":self.known.entries.len(),"peerStoreHealthy":!self.known.write_failed,"reachability":reachability,"peerId":id.to_string(),"mode":mode,"addresses":addresses,"connections":self.swarm.connected_peers().count(),"providing":self.advertised.iter().filter(|t|!t.market()).count(),"marketTopics":self.advertised.iter().filter(|t|t.market()).count(),"replicas":self.cache.replicas().len(),"overlay":self.cfg.overlay})));
             }
             Command::Sync(bundles, tx) => {
                 let result = self.cache.sync(bundles);
@@ -361,35 +446,52 @@ impl Node {
                     self.swarm.behaviour_mut().kad.remove_address(&p, &a);
                 }
             }
+            SwarmEvent::ConnectionEstablished {
+                connection_id,
+                endpoint: libp2p::core::ConnectedPoint::Dialer { mut address, .. },
+                ..
+            } => {
+                if matches!(address.iter().last(), Some(Protocol::P2p(_))) {
+                    address.pop();
+                }
+                if usable(&address) {
+                    self.dialed.insert(connection_id, address);
+                }
+            }
+            SwarmEvent::ConnectionClosed { connection_id, .. } => {
+                self.dialed.remove(&connection_id);
+                if self.swarm.connected_peers().next().is_none() {
+                    self.introduced = false;
+                }
+            }
             SwarmEvent::Behaviour(MeshEvent::Identify(identify::Event::Received {
                 peer_id,
+                connection_id,
                 info,
-                ..
             })) => {
                 if info.protocol_version != format!("/zweb/{}/id/1.0.0", self.cfg.overlay) {
                     return;
                 }
-                let first = self.known.is_empty() || self.swarm.connected_peers().count() == 1;
-                for addr in info.listen_addrs.into_iter().take(8) {
-                    if !matches!(
-                        addr.iter().next(),
-                        Some(Protocol::Ip4(_) | Protocol::Ip6(_))
-                    ) || addr.iter().any(|p| matches!(p, Protocol::P2p(_)))
-                    {
-                        continue;
-                    }
+                let mut preferred = self.dialed.get(&connection_id).cloned();
+                for addr in info.listen_addrs.into_iter().take(8).filter(usable) {
                     self.swarm
                         .behaviour_mut()
                         .kad
                         .add_address(&peer_id, addr.clone());
-                    if self.known.len() < 32 {
-                        self.known.entry(peer_id).or_insert(addr);
-                    }
+                    preferred.get_or_insert(addr);
                 }
-                if first && !self.known.is_empty() {
-                    let _ = self.swarm.behaviour_mut().kad.bootstrap();
-                    self.advertised.clear();
-                    self.advertise();
+                if let Some(address) = preferred {
+                    self.swarm
+                        .behaviour_mut()
+                        .kad
+                        .add_address(&peer_id, address.clone());
+                    self.known.remember(peer_id, address);
+                    if !self.introduced {
+                        self.introduced = true;
+                        let _ = self.swarm.behaviour_mut().kad.bootstrap();
+                        self.advertised.clear();
+                        self.advertise();
+                    }
                 }
             }
             SwarmEvent::Behaviour(MeshEvent::Kad(kad::Event::OutboundQueryProgressed {
@@ -492,29 +594,17 @@ impl Node {
             _ => {}
         }
     }
-    fn persist(&self) {
-        let saved = self
-            .known
-            .iter()
-            .map(|(p, a)| a.clone().with(Protocol::P2p(*p)).to_string())
-            .collect::<Vec<_>>()
-            .join("\n");
-        if !saved.is_empty() {
-            let tmp = self.dir.with_extension("tmp");
-            if fs::write(&tmp, saved).is_ok() {
-                let _ = fs::rename(tmp, &self.dir);
-            }
-        }
-    }
     pub(super) async fn run(mut self, mut rx: mpsc::Receiver<Command>) {
         let mut tick = tokio::time::interval(Duration::from_millis(250));
         let mut maintenance = Instant::now();
         let mut persist = Instant::now();
+        let mut retry = Duration::from_secs(10);
+        let mut last_attempt = Instant::now();
         let mut refresh = Instant::now();
         let mut cursor = 0;
         loop {
             tokio::select! {
-              cmd=rx.recv()=>match cmd{Some(c)=>self.command(c),None=>{self.persist();return}},
+              cmd=rx.recv()=>match cmd{Some(c)=>self.command(c),None=>{self.known.save(&self.dir);return}},
               event=self.swarm.select_next_some()=>self.event(event),
               _=tick.tick()=>{
                 if maintenance.elapsed()>=Duration::from_secs(60){
@@ -522,16 +612,22 @@ impl Node {
                   self.requests.clear();
                   maintenance=Instant::now();
                 }
-                if persist.elapsed()>=Duration::from_secs(10){
-                  self.persist();
-                  if self.swarm.connected_peers().next().is_none(){
-                    // The next successful introduction must trigger a fresh
-                    // announcement even if publication began while isolated.
-                    self.advertised.clear();
-                    for(p,a)in &self.seeds{self.swarm.behaviour_mut().kad.add_address(p,a.clone());}
-                    let _=self.swarm.behaviour_mut().kad.bootstrap();
-                  }
+                if persist.elapsed()>=Duration::from_secs(2){
+                  self.known.save(&self.dir);
                   persist=Instant::now();
+                }
+                if self.introduced {
+                    retry=Duration::from_secs(10);
+                    last_attempt=Instant::now();
+                } else if last_attempt.elapsed()>=retry {
+                    // Restore routes learned since startup. Do not reinsert a
+                    // stale startup snapshot after a peer has moved.
+                    for (p,a) in self.known.entries.iter().map(|(p,a)| (p,a)).chain(&self.seeds) {
+                        self.swarm.behaviour_mut().kad.add_address(p,a.clone());
+                    }
+                    let _ = self.swarm.behaviour_mut().kad.bootstrap();
+                    last_attempt=Instant::now();
+                    retry=(retry*2).min(Duration::from_secs(300));
                 }
                 if refresh.elapsed()>=Duration::from_secs(self.cfg.refresh_secs){
                   let replicas=self.cache.replicas();
@@ -545,6 +641,59 @@ impl Node {
               }
             }
             self.finish();
+        }
+    }
+}
+
+#[cfg(test)]
+mod peer_tests {
+    use super::*;
+
+    #[test]
+    fn restarts_preserve_absent_peers_and_replace_moved_addresses() {
+        let me = PeerId::random();
+        let other = PeerId::random();
+        let moved = PeerId::random();
+        let dir = std::env::temp_dir().join(format!("zweb-peer-cache-{me}"));
+        let path = dir.join("peers-test");
+        let first: Multiaddr = "/ip4/127.0.0.1/tcp/4010".parse().unwrap();
+        let fresh: Multiaddr = "/ip6/::1/udp/4030/quic-v1".parse().unwrap();
+        let mut book = PeerBook::default();
+        book.remember(moved, first.clone());
+        book.remember(other, first.clone());
+        book.save(&path);
+        assert!(book.write_failed && book.dirty);
+        fs::create_dir(&dir).unwrap();
+        book.save(&path);
+        assert!(!book.write_failed && !book.dirty);
+        let mut book = PeerBook::load(&path, me).unwrap();
+        book.remember(moved, fresh.clone());
+        book.save(&path);
+        let book = PeerBook::load(&path, me).unwrap();
+        assert_eq!(book.entries, vec![(other, first), (moved, fresh)]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn only_retain_recent_peers_and_supported_addresses() {
+        let mut book = PeerBook::default();
+        let addr: Multiaddr = "/ip4/127.0.0.1/tcp/4010".parse().unwrap();
+        let peers: Vec<_> = (0..33).map(|_| PeerId::random()).collect();
+        for peer in &peers[..32] {
+            book.remember(*peer, addr.clone());
+        }
+        book.remember(peers[0], addr.clone());
+        book.remember(peers[32], addr.clone());
+        assert_eq!(book.entries.len(), 32);
+        assert!(!book.entries.iter().any(|(peer, _)| peer == &peers[1]));
+        assert!(usable(&addr));
+        for invalid in [
+            "/ip4/0.0.0.0/tcp/4050",
+            "/ip4/127.0.0.1/tcp/0",
+            "/ip6/::1/udp/8080",
+            "/ip4/127.0.0.1/tcp/4001/ws",
+        ] {
+            assert!(!usable(&invalid.parse().unwrap()));
         }
     }
 }

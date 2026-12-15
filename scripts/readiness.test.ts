@@ -1,0 +1,54 @@
+import {test,expect} from 'bun:test'
+import {generateKeyPairSync,sign} from 'node:crypto'
+import {assess,verifyReview} from './readiness.ts'
+import {mandatory,sha,gateChecks} from './qualification.ts'
+
+const source = {digest:sha('source'),commit:'c'.repeat(40),dirty:false}
+const report = {passed:true,release:true,source,checks:mandatory.map(name=>({name,exit:0,durationMs:1,logDigest:sha(name)}))}
+test('qualification is complete, unique, ordered and source-specific',()=>{
+  expect(assess(source,report).state).toBe('passed')
+  expect(assess({...source,digest:sha('new')},report).state).toBe('stale')
+  expect(assess({...source,dirty:true},report).state).toBe('dirty')
+  expect(assess(source,{...report,release:false}).state).toBe('development')
+  expect(assess(source,{...report,checks:report.checks.slice(0,-1)}).state).toBe('incomplete')
+  expect(assess(source,{...report,checks:[...report.checks,...report.checks]}).state).toBe('invalid')
+  expect(assess(source,{...report,checks:[{...report.checks[0],exit:1}]}).state).toBe('failed')
+  expect(new Set(mandatory).size).toBe(mandatory.length)
+  for(let i=1;i<=32;i++) expect(gateChecks['A'+String(i).padStart(2,'0')].length).toBeGreaterThan(0)
+})
+test('review evidence binds gate, release, image, report, separate signer and deadline',()=>{
+  const pair = () => generateKeyPairSync('ed25519',{publicKeyEncoding:{type:'spki',format:'pem'},privateKeyEncoding:{type:'pkcs8',format:'pem'}})
+  const author=pair(), reviewer=pair()
+  const binding={commit:source.commit,manifest:sha('manifest'),image:'sha256:'+sha('image'),report:sha('report')}
+  const evidence=Buffer.from('field report')
+  const bytes=Buffer.from(JSON.stringify({...binding,profile:'zweb.review/1',gate:'A09',issued:100,expires:200,decision:'approved',evidence:sha(evidence)}))
+  const signature=sign(null,bytes,reviewer.privateKey)
+  const check=(now=150,release=author.publicKey,gate='A09',b=binding,e=evidence)=>verifyReview(gate,b,release,reviewer.publicKey,bytes,signature,e,now)
+  expect(check()).toBe(true)
+  expect(check(200)).toBe(false)
+  expect(check(99)).toBe(false)
+  expect(check(150,reviewer.publicKey)).toBe(false)
+  expect(check(150,author.publicKey,'A08')).toBe(false)
+  for (const key of Object.keys(binding)) expect(check(150,author.publicKey,'A09',{...binding,[key]:'changed'})).toBe(false)
+  expect(check(150,author.publicKey,'A09',binding,Buffer.from('tampered'))).toBe(false)
+  signature[0]^=1
+  expect(check()).toBe(false)
+})
+
+test('settlement review also needs a recent matching runtime and canonical readbacks',()=>{
+  const keys = () => generateKeyPairSync('ed25519',{publicKeyEncoding:{type:'spki',format:'pem'},privateKeyEncoding:{type:'pkcs8',format:'pem'}})
+  const publisher=keys(), reviewer=keys()
+  const binding={commit:source.commit,manifest:sha('manifest'),image:'sha256:'+sha('image'),report:sha('report')}
+  const now=1800000000
+  const runtime=require('node:fs').readFileSync(import.meta.dir+'/../backend/runtime.digest','utf8').trim()
+  const check=(change:Record<string,unknown>)=>{
+    const evidence=Buffer.from(JSON.stringify({profile:'zweb.settlement-recheck/1',network:'zcash:mainnet',runtime,ok:true,
+      checkedAt:new Date(now*1000).toISOString(),receipts:4,passes:2,matchingRetries:4,consecutiveLeasePeriods:2,...change}))
+    const statement=Buffer.from(JSON.stringify({...binding,profile:'zweb.review/1',gate:'settlement',issued:now,expires:now+60,decision:'approved',evidence:sha(evidence)}))
+    return verifyReview('settlement',binding,publisher.publicKey,reviewer.publicKey,statement,sign(null,statement,reviewer.privateKey),evidence,now)
+  }
+  expect(check({})).toBe(true)
+  expect(check({runtime:'different'})).toBe(false)
+  expect(check({receipts:3})).toBe(false)
+  expect(check({checkedAt:new Date((now-86401)*1000).toISOString()})).toBe(false)
+})

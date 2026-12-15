@@ -2,6 +2,8 @@
 
 This inventory compares the [acceptance contract](acceptance.md) with the code, executable tests and operator procedures in this checkout. Each row identifies a check or implementation path and the limits of the evidence. Confirm the actual result against the logs for the specific build. A test of a pure evaluator omits authentication and storage. A virtual authenticator produces real signatures but one test operator can control multiple wallets. Neither a source link nor a passing isolated test certifies a deployment.
 
+See the [generated readiness matrix and review instructions](production-readiness.md) for current qualification and independent review.
+
 ## Reproducing the evidence
 
 - Start with `bun install --frozen-lockfile`, install Chromium and WebKit with `bunx --bun playwright install chromium webkit`, then run `bun run build`, `bun run typecheck`, `bun run test` and `bun run e2e`. Use Bun 1.4, Rust 1.96, OpenSSL, Z3, Unix sockets and local networking. The browser test uses a disposable database and passkey test authenticators.
@@ -48,6 +50,6 @@ This inventory compares the [acceptance contract](acceptance.md) with the code, 
 
 ## Wallet and payment boundaries
 
-The [wallet](../backend/src/auth.rs) requires user verification. A passkey signs challenges bound to reviewed commands. The service can read vaulted data, and a host administrator controls the software [signer](../packages/storage/CUSTODY.md) and witness volumes on a single machine. A journal export contains plaintext operational history. Protect it separately.
+The [wallet](../backend/src/auth.rs) requires user verification. A passkey signs challenges bound to reviewed commands. The service can read organizational vault data. The [personal vault](wallet-recovery.md) encrypts content locally. In the default Compose deployment, a host administrator controls the software [signer](../packages/storage/CUSTODY.md) and witness volumes on a single machine. A journal export contains plaintext operational history. Protect it separately.
 
 The [x402 issuer](../apps/api/X402.md) and [payment agent](../apps/api/PAY-AGENT.md) use separate spending authorization. Test the payment verifier separately from browser registration. [Ironwood receiver](../apps/orchard/src/main.rs) tests exercise real encrypted notes with synthetic transaction proofs. [Zebra checks](../apps/api/CHAIN.md) verify canonical membership against controlled RPC responses. These tests involve no actual spending or independently mined payment. The application stores transaction IDs and the amount. The issuer can correlate a payment to the account. No test establishes anonymity or guaranteed inclusion.

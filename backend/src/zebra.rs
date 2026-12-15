@@ -1,7 +1,9 @@
 //! Mainnet-only DCX issuer. This process cannot submit transactions and has
 //! no viewing or spending key. It only checks submitted transaction IDs.
 pub use crate::orchard::address;
+mod acceptance;
 use crate::{common::*, orchard};
+pub use acceptance::settlement_check;
 use reqwest::{blocking::Client, redirect::Policy, Url};
 use std::{env, fs, io::Read, time::Duration};
 
@@ -248,7 +250,9 @@ fn verify(
     transaction: &str,
     verify_note: impl FnOnce(&V) -> Result<bool>,
 ) -> Result<V> {
-    verified(digest(transaction) && arr(&required["accepts"]).len() == 1)?;
+    verified(
+        digest(transaction) && required["x402Version"] == 2 && arr(&required["accepts"]).len() == 1,
+    )?;
     let terms = &required["accepts"][0];
     let extra = &terms["extra"];
     let nonce = text(&extra["dcxNonce"]);
@@ -257,7 +261,8 @@ fn verify(
     let min = extra["minHeight"].as_i64().unwrap_or(0);
     let depth = extra["confirmations"].as_i64().unwrap_or(0);
     verified(
-        terms["network"] == "zcash:mainnet"
+        !(extra.get("market").is_some() && extra.get("lease").is_some())
+            && terms["network"] == "zcash:mainnet"
             && terms["asset"] == "ZEC"
             && terms["scheme"] == "exact-zec"
             && zats(amount)
@@ -329,7 +334,7 @@ fn confirmed(
     let block_hash = text(&tx["blockhash"]);
     verified(
         tx["txid"] == transaction
-            && tx["in_active_chain"] != false
+            && tx.get("in_active_chain").is_none_or(|v| v == true)
             && digest(block_hash)
             && (min..=top).contains(&height),
     )?;
@@ -349,6 +354,10 @@ fn confirmed(
             && raw == tx["hex"],
     )?;
     inspect(&raw)?;
+    // A reorg can preserve the payment block but roll back its descendants
+    // during note decryption. Recheck depth as well as canonical membership.
+    let confirmations = confirmations.min(tip(node)? - height + 1);
+    verified(confirmations >= depth)?;
     let block = node.call("getblock", json!([block_hash, 1]))?;
     verified(
         block["hash"] == block_hash
@@ -396,7 +405,7 @@ mod tests {
             "getblock":{"hash":block,"height":height,"confirmations":10,"tx":[best,txid]},
             "getblockhash":block,"raw":"05000080"
         }));
-        let required = json!({"accepts":[{"scheme":"exact-zec","network":"zcash:mainnet","asset":"ZEC","amount":"54","payTo":"u1fixture",
+        let required = json!({"x402Version":2,"accepts":[{"scheme":"exact-zec","network":"zcash:mainnet","asset":"ZEC","amount":"54","payTo":"u1fixture",
             "extra":{"minHeight":height,"confirmations":10,"dcxNonce":"d".repeat(64)}}]});
         (node, required, txid)
     }
@@ -430,6 +439,35 @@ mod tests {
         assert!(confirmed(&chain, &txid, IRONWOOD, 11, |_| Ok(())).is_err());
         chain.0["getblockhash"] = json!("e".repeat(64));
         assert!(confirmed(&chain, &txid, IRONWOOD, 10, |_| Ok(())).is_err());
+    }
+    #[test]
+    fn descendant_rollback_during_note_verification_rejects_payment() {
+        use std::cell::Cell;
+        struct Rewind(Chain, Cell<bool>);
+        impl Rpc for Rewind {
+            fn call(&self, method: &str, params: V) -> Result<V> {
+                let mut value = self.0.call(method, params)?;
+                if self.1.get() {
+                    match method {
+                        "getblockchaininfo" => {
+                            value["blocks"] = json!(NU7 + 99);
+                            value["headers"] = value["blocks"].clone();
+                        }
+                        "getblockheader" => value["height"] = json!(NU7 + 99),
+                        _ => (),
+                    }
+                }
+                Ok(value)
+            }
+        }
+        let (chain, required, txid) = fixture(NU7 + 100);
+        let rewind = Rewind(chain, Cell::new(false));
+        assert!(verify(&rewind, &required, &txid, |_| {
+            rewind.1.set(true);
+            Ok(true)
+        })
+        .is_err());
+        assert!(rewind.1.get());
     }
     #[test]
     fn nu7_branch_transition() {

@@ -78,7 +78,18 @@ impl Cache {
                     return Err("Invalid fork evidence".into());
                 }
                 this.conflicts.insert(did);
-            } else if this.copies.len() < max {
+            } else if max > 0
+                && !file
+                    .path()
+                    .with_extension("owned")
+                    .try_exists()
+                    .map_err(io)?
+            {
+                // Ownership supersedes a replica even after a crash between
+                // writing the ownership marker and deleting the old copy.
+                if this.copies.len() >= max {
+                    return Err("Stored replicas exceed ZWEB_MAX_REPLICAS; review before lowering the limit".into());
+                }
                 this.copies.insert(did, rows.pop().unwrap());
             }
         }
@@ -150,6 +161,7 @@ impl Cache {
             if !marker.try_exists().map_err(io)? {
                 File::create_new(marker)
                     .and_then(|file| file.sync_all())
+                    .and_then(|_| File::open(&self.dir)?.sync_all())
                     .map_err(io)?;
             }
             if path.try_exists().map_err(io)? {
@@ -190,12 +202,12 @@ impl Cache {
             return Err("conflicted".into());
         }
         let mut best = self.get(did).cloned();
-        let mut providers = 0;
+        let mut versions = Vec::new();
         for candidate in candidates {
             if candidate["did"] != did || web5_identity::verify(&candidate).is_err() {
                 continue;
             }
-            providers += 1;
+            versions.push(events(&candidate).len());
             if let Some(prior) = &best {
                 if !compatible(prior, &candidate) {
                     self.quarantine(did, prior, &candidate)?;
@@ -225,10 +237,13 @@ impl Cache {
             self.copies.insert(did.into(), bundle.clone());
         }
         let version = events(&bundle).len();
+        // All candidates have been verified and checked for compatible prefixes.
+        // A reply with a shorter prefix is not evidence of hosting this head.
+        let matches = versions.iter().filter(|&&v| v == version).count();
         let event: Value =
             serde_json::from_str(events(&bundle)[version - 1]["raw"].as_str().unwrap()).unwrap();
         Ok(
-            json!({"bundle":bundle,"providers":providers,"head":event["d"],"version":version,"status":"self-certified","freshness":"unknown"}),
+            json!({"bundle":bundle,"providers":versions.len(),"headProviders":matches,"head":event["d"],"version":version,"status":"self-certified","freshness":"unknown"}),
         )
     }
 }
@@ -274,11 +289,12 @@ mod tests {
             .unwrap();
         assert_eq!(result["providers"], 2);
         assert_eq!(result["version"], 2);
+        assert_eq!(result["headProviders"], 1);
         let mut cache = Cache::open(dir.clone(), 1).unwrap();
-        assert_eq!(
-            cache.select(&did, vec![first], None, true).unwrap()["bundle"],
-            second
-        );
+        let answer = cache.select(&did, vec![first], None, true).unwrap();
+        assert_eq!(answer["bundle"], second);
+        assert_eq!(answer["providers"], 1);
+        assert_eq!(answer["headProviders"], 0);
         cache.sync(vec![second.clone()]).unwrap();
         assert!(cache.replicas().is_empty());
         assert!(cache.sync(vec![Value::Null]).is_err());
@@ -288,6 +304,24 @@ mod tests {
         let mut cache = Cache::open(dir.clone(), 1).unwrap();
         cache.select(&did, vec![second], None, true).unwrap();
         assert!(cache.dids().is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn ownership_marker_blocks_resurrection_after_interrupted_transfer() {
+        let dir = temp();
+        let (did, first, second) = fixture();
+        let mut cache = Cache::open(dir.clone(), 1).unwrap();
+        cache.select(&did, vec![first], None, true).unwrap();
+        File::create(cache.path(&did).with_extension("owned")).unwrap();
+        let mut cache = Cache::open(dir.clone(), 1).unwrap();
+        assert!(cache.dids().is_empty());
+        cache
+            .select(&did, vec![second.clone()], None, true)
+            .unwrap();
+        assert!(cache.dids().is_empty());
+        cache.sync(vec![second]).unwrap();
+        assert_eq!(cache.dids(), vec![did]);
         fs::remove_dir_all(dir).unwrap();
     }
 

@@ -148,7 +148,7 @@ function Active({item,start}:{item:Item,start:(m:Mode)=>void}){
         <button className="btn" onClick={()=>start('mirror')}>{published?'Stop publishing':'Publish mirror'}</button>
       </div>
       {published&&<Announcement did={did} head={head}/>}
-      <p>Share the public history for offline verification. Rotation requires two separate shares from the latest recovery kit.</p>
+      <p>Share the public history for offline verification. Rotation requires two separate shares from the latest recovery kit. To include these shares in your <a href="#/security">wallet backup</a>, enroll or replace that kit after every rotation.</p>
     </section>
     <Document bundle={bundle}/>
   </>

@@ -8,7 +8,7 @@ import {bytes,hash} from '../packages/kernel/index.ts'
 import {launchLocal,type LocalService} from './local.ts'
 import {checkDiscovery} from './discover-e2e.ts'
 import {authorize,receiptCommitment,type Issuer,type ResolveGrant} from '../packages/marketplace/index.ts'
-type Vault={id:string,digest:string,receiver:string,address:string,approvals:string[],status:string}
+type Vault={id:string,digest:string,receiver:string,address:string,approvals:string[],status:string,migrationReady?:boolean,closureStatement?:{sweeps:string[]},closureDigest?:string,closureBlock?:string}
 type Treasury={organizations:{realm:string,members:{id:string,name:string}[]}[],vaults:Vault[],revenues:{vault:string,invoice:string,amount:string,transaction:string}[]}
 type Offer={id:string,credentialType:string,origin:string,signature:string,key:JsonWebKey,ratingCount:number,ratingSum:number,beneficiary:{id:string,receiver:string}}
 type Status={listingZats:string|null,organizations:{realm:string}[],applications:{id:string,status:string,subject:string}[],credentials:{id:string,jwt:string,revoked:boolean}[]}
@@ -81,6 +81,11 @@ try{
   const dist=join(dir,'console')
   const adapter=join(dir,'deliver.ts')
   const sink=join(dir,'message.json')
+  const observer=join(dir,'observer.json')
+  const keys=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify'])
+  const {kty,crv,x,y}=await crypto.subtle.exportKey('jwk',keys.publicKey)
+  await writeFile(observer,JSON.stringify({kty,crv,x,y}),{mode:0o600})
+  const sign=async(value:unknown)=>Buffer.from(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},keys.privateKey,bytes(value))).toString('base64url')
   const registry=join(dir,'registry.json')
   await writeFile(registry,'{}',{mode:0o600})
   await writeFile(adapter,`#!${process.execPath}
@@ -88,7 +93,7 @@ await Bun.write(${JSON.stringify(sink)},await Bun.stdin.text())
 `,{mode:0o700})
   const env={PATH:process.env.PATH,HOME:dir,TMPDIR:dir,WEB5_STATIC_DIR:dist,ZWEB_NETWORK:'1',ZWEB_MODE:'server'}
   service=await launchLocal({port:0,build:!prebuilt,dataDir:join(dir,'wallet'),reuse:false,
-    env:{...env,ZWEB_VAULT_REGISTRY_FILE:registry,WEB5_ZEBRA_RPC_URL:rpc,WEB5_ZEBRA_COOKIE_FILE:join(dir,'rpc.cookie'),
+    env:{...env,ZWEB_OBSERVER_JWK_FILE:observer,ZWEB_VAULT_REGISTRY_FILE:registry,WEB5_ZEBRA_RPC_URL:rpc,WEB5_ZEBRA_COOKIE_FILE:join(dir,'rpc.cookie'),
       WEB5_ORCHARD_SOCKET:join(dir,'orchard.sock'),ZWEB_LISTING_ZATS:'10000',ZWEB_CONTACT_ADAPTER:adapter}})
   assert.ok(service.owned)
   await cp(join(root,'apps/console/dist'),dist,{recursive:true})
@@ -354,7 +359,41 @@ await Bun.write(${JSON.stringify(sink)},await Bun.stdin.text())
   const next=binding(replacementVault)
   for(const signer of [owner,officer])assert.equal((await act(signer,'approve',next)).status,'pending')
   assert.equal((await act(owner,'succeed',next)).status,'pending')
-  assert.equal((await act(officer,'succeed',next)).status,'active')
+  const waiting=await act(officer,'succeed',next)
+  assert.equal(waiting.status,'pending')
+  assert.equal(waiting.migrationReady,true)
+  const replacementStatus=async()=>(await treasury(owner)).vaults.find(v=>v.id===replacementVault.id)!
+  assert.match((await replacementStatus()).closureBlock!,/Sweep remaining/)
+  const spendPath='/api/treasury/spend/'
+  const sweep={realm,vaultId:vault.id,recipient:replacementVault.address,amount:'9000',maxFee:'1000',reason:'Custody migration',
+    expiresAt:new Date(Date.now()+600000).toISOString(),expiryHeight:3544100}
+  assert.ok(!(await approved(owner,spendPath+'propose',{...sweep,recipient:vault.address})).ok())
+  const request=await approved(owner,spendPath+'propose',sweep)
+  assert.ok(request.ok(),'Migration proposal rejected')
+  const {spend}=await request.json() as {spend:{id:string,digest:string,migration:string}}
+  assert.equal(spend.migration,replacementVault.id)
+  const item={realm,vaultId:vault.id,id:spend.id,digest:spend.digest}
+  assert.ok((await approved(officer,spendPath+'approve',item)).ok())
+  assert.ok((await approved(owner,spendPath+'handoff',item)).ok())
+  assert.equal((await replacementStatus()).closureStatement,undefined)
+  const receipt={transaction:'bc'.repeat(32),fee:'1000'}
+  const observerSignature=await sign({profile:'zweb.vault.settlement/1',digest:item.digest,...receipt})
+  assert.ok(!(await approved(owner,spendPath+'reconcile',{...item,...receipt,signature:observerSignature})).ok(),'Accepted unmined sweep')
+  await writeFile(join(dir,'sweep.confirmed'),'fixture')
+  assert.ok((await approved(owner,spendPath+'reconcile',{...item,...receipt,signature:observerSignature})).ok())
+  const authorization=await replacementStatus()
+  const statement=authorization.closureStatement!
+  assert.deepEqual(statement.sweeps,[receipt.transaction])
+  assert.equal(hash(statement),authorization.closureDigest)
+  const closure={...next,statement,signature:await sign(statement)}
+  const close='/api/treasury/close'
+  assert.ok(!(await approved(officer,close,closure)).ok())
+  assert.ok(!(await approved(owner,close,{...closure,signature:observerSignature})).ok())
+  const forged={...statement,sweeps:[]}
+  assert.ok(!(await approved(owner,close,{...next,statement:forged,signature:await sign(forged)})).ok())
+  assert.equal((await act(owner,'close',closure)).status,'active')
+  assert.ok(!(await approved(owner,close,closure)).ok(),'Replayed closure')
+
   const after=await treasury(owner)
   assert.equal(after.vaults.find(v=>v.id===vault.id)?.status,'retired')
   assert.deepEqual(after.revenues,income)

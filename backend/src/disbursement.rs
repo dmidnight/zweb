@@ -52,7 +52,7 @@ use crate::{governance::actors_at, treasury};
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 
-fn observer() -> Option<V> {
+pub(crate) fn observer() -> Option<V> {
     let file = PathBuf::from(std::env::var_os("ZWEB_OBSERVER_JWK_FILE")?);
     let m = std::fs::symlink_metadata(&file).ok()?;
     if !file.is_absolute() || !m.is_file() || m.permissions().mode() & 0o022 != 0 || m.len() > 2048
@@ -187,12 +187,18 @@ fn matched<'a>(db: &'a V, v: &V, f: &V) -> Result<&'a V> {
     )?;
     Ok(s)
 }
-fn eligible(db: &V, v: &V, user: &str) -> Result<()> {
+fn eligible(db: &V, v: &V, user: &str, s: &V) -> Result<()> {
     check(
-        treasury::active(db, v) && treasury::is_signer(db, v, user),
+        treasury::is_signer(db, v, user),
         403,
-        "Current active vault signer required.",
-    )
+        "Current vault signer required.",
+    )?;
+    if s["migration"].is_string() {
+        let next = treasury::sweep_target(db, v, &s["package"]["recipient"])?;
+        check(s["migration"] == next["id"], 409, "Replacement changed.")
+    } else {
+        check(treasury::active(db, v), 403, "Active vault required.")
+    }
 }
 fn quorum(db: &V, v: &V, s: &V) -> Result<bool> {
     let ids = arr(&s["approvals"]);
@@ -200,7 +206,7 @@ fn quorum(db: &V, v: &V, s: &V) -> Result<bool> {
     let book = find(&db["organizations"], "realm", text(&v["realm"])).ok_or_else(missing)?;
     let people = actors_at(&book["state"]["governance"], &now());
     for a in ids {
-        eligible(db, v, text(a))?;
+        eligible(db, v, text(a), s)?;
         let person = find(&people, "id", text(a)).ok_or_else(missing)?;
         let control = text(&person["controller"]);
         check(
@@ -212,7 +218,7 @@ fn quorum(db: &V, v: &V, s: &V) -> Result<bool> {
     Ok(num(&v["threshold"]) >= 2 && ids.len() as i64 >= num(&v["threshold"]))
 }
 
-fn evidence(s: &V, f: &V) -> Result<V> {
+pub(crate) fn evidence(s: &V, f: &V) -> Result<V> {
     let tx = text(&f["transaction"]);
     require(
         identifier(tx) && amount(&f["fee"])? <= amount(&s["package"]["maxFee"])?,
@@ -299,7 +305,7 @@ pub fn handle(r: &Request, op: &str) -> Result<V> {
         check(officer(&db, v, user), 403, "Officer required.")?;
         let s = matched(&db, v, f)?;
         if op == "handoff" {
-            eligible(&db, v, user)?;
+            eligible(&db, v, user, s)?;
             check(
                 s["status"] == "approved" && live(s, millis()) && quorum(&db, v, s)?,
                 409,
@@ -326,10 +332,19 @@ fn commit(db: &mut V, user: &str, op: &str, f: &V, proof: V, chain: &V) -> Resul
     let v = treasury::vault(db, realm, id)?;
     check(officer(db, v, user), 403, "Officer required.")?;
     let s = if op == "propose" {
-        eligible(db, v, user)?;
+        check(
+            treasury::is_signer(db, v, user),
+            403,
+            "Current signer required.",
+        )?;
         let p = proposal(v, f, time)?;
         budget(db, v, &p, time)?;
-        json!({"id":p["id"],"package":p,"digest":hash(&p),"createdAt":iso(time),"proposer":user,"status":"pending","approvals":[user],"proofs":[proof]})
+        let mut row = json!({"id":p["id"],"package":p,"digest":hash(&p),"createdAt":iso(time),"proposer":user,"status":"pending","approvals":[user],"proofs":[proof]});
+        if !treasury::active(db, v) {
+            let next = treasury::sweep_target(db, v, &p["recipient"])?;
+            row["migration"] = next["id"].clone();
+        }
+        row
     } else {
         let mut s = matched(db, v, f)?.clone();
         match op {
@@ -344,7 +359,7 @@ fn commit(db: &mut V, user: &str, op: &str, f: &V, proof: V, chain: &V) -> Resul
                 s["cancelProof"] = proof;
             }
             "approve" | "handoff" => {
-                eligible(db, v, user)?;
+                eligible(db, v, user, &s)?;
                 check(live(&s, time), 409, "Instruction expired or closed.")?;
                 budget(db, v, &s["package"], time)?;
                 if op == "approve" {
@@ -371,6 +386,14 @@ fn commit(db: &mut V, user: &str, op: &str, f: &V, proof: V, chain: &V) -> Resul
                         409,
                         "Choose a block expiry within 1440 blocks of the current tip.",
                     )?;
+                    if s["migration"].is_string() {
+                        let next = treasury::sweep_target(db, v, &s["package"]["recipient"])?;
+                        check(
+                            next["closureObserver"] == chain["observer"],
+                            409,
+                            "Review changed observer.",
+                        )?;
+                    }
                     s["status"] = json!("exported");
                     s["observer"] = chain["observer"].clone();
                     s["handoffHeight"] = chain["tip"].clone();

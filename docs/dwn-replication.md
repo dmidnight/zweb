@@ -1,0 +1,37 @@
+# Recovering and migrating encrypted records
+
+Use [the replication SDK](../packages/dwn/replication.ts) in a trusted client with separate authenticated sessions per [storage provider](dwn.md). Keep an independent, integrity-protected inventory of live record IDs, provider origins, owner account IDs and public key pins. Keep the decryption key separate. An authenticated provider session is required for a read. The immutable object ID and upload grant alone cannot retrieve a record.
+
+1. Obtain each provider's signing key from an independently authenticated channel. Match the fingerprint against the configured pin. Supply the matching public key, canonical HTTPS origin and local owner account in each `Reader`. Implement `read(id, signal)` with that provider's own session and the JSON response from `POST /api/dwn/read`. Disable redirects, bound response sizes, honor cancellation and never share cookies between providers. The drill uses isolated browser contexts for this reason.
+2. Choose a read threshold before an outage. Call `recoverReplicas(id, readers, required)`. Each counted response must have a valid signature from its own provider over the exact account, origin, byte count and immutable ID. The SDK recalculates the digest of the downloaded ciphertext and excludes unreadable, substituted and deleted objects. Call `decryptFile` locally to authenticate the envelope and confirm usability.
+3. For an intended copy, sign in to a new provider and approve `POST /api/dwn/grant` with the same immutable ID and ciphertext length. Give the resulting grant and the separately pinned target reader to `migrateReplicas`. The grant is sensitive. Keep it in memory, outside logs and command arguments.
+4. Inspect the returned `met`, `failed`, `unavailable` and `receipts`. A confirmed destination needs both an authenticated delivery acknowledgment and a session read returning the matching version and ciphertext. Reissue expired grants and retry the same object. A partial failure may have left valid copies on some nodes. No source is removed. Before retiring a provider, recheck the required count against your inventory, exercise independent restore and obtain a separate explicit deletion approval.
+
+```ts
+import {recoverReplicas, migrateReplicas} from '../packages/dwn/replication.ts'
+import {decryptFile} from '../packages/dwn/index.ts'
+
+const result = await migrateReplicas(id, originalReaders, approvedDestinations,
+  {sources: 1, targets: 2, timeoutMs: 10000})
+if (!result.met) throw Error('Keep all existing replicas and review failures.')
+const recovered = await recoverReplicas(id, newReaders, 2)
+const file = await decryptFile(id, recovered.ciphertext, localSecret)
+```
+
+Approval applies to one explicitly selected live object. Do not use this as an automatic mirroring loop. A local tombstone does not propagate across providers. Immutable signed receipts do not prove freshness against a malicious operator replaying old state. Exclude retired IDs from the owner inventory before initiating deletion. Replicas of identical ciphertext are correlatable.
+
+## Local acceptance
+
+With Bun, Rust 1.96 and Playwright Chromium installed, run from the checkout root.
+
+```sh
+bun install --frozen-lockfile
+bun run build
+bun run build:backend
+bun test packages/dwn
+bun scripts/dwn-replication.ts
+```
+
+The drill creates three independent loopback Rust service stacks with distinct databases, custody processes, witnesses, provider keys, wallet accounts and virtual passkeys. It encrypts random bytes once, uploads to two providers, stops the primary and verifies a strict two-source migration fails without writing. It then explicitly selects a one-source policy, migrates the verified mirror to a third provider, retries with a new grant and checks quota. Both remaining stacks stop before the replacement restarts from its own disk. Only the replacement serves the final authenticated decryption. The test then deletes that copy and checks it no longer reads.
+
+This demonstrates process isolation and loss of local providers under one operator. Geographic independence, off-host backups, durable external pins, physical passkeys, sustained availability and third-party implementations still require separate deployment evidence.

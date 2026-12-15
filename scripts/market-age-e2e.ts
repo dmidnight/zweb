@@ -79,12 +79,21 @@ try{
   issuer('init','issuer')
   issuer('offer','offer')
   const {pin}=await Bun.file(path('issuer')).json()
+  const signer=join(root,'status-key')
+  function snapshot(op:string){
+    const cmd=Bun.spawnSync([process.execPath,'scripts/age-status.ts',op,signer,...(op==='init'?[]:[path('issuer'),path('snapshot')])])
+    assert.equal(cmd.exitCode,0,cmd.stderr.toString())
+    return cmd.stdout.toString().trim()
+  }
+  const statusPin=snapshot('init')
+  snapshot('active')
   const dist=join(dir,'console')
   await cp(join(import.meta.dir,'../apps/console/dist'),dist,{recursive:true})
   service=await launchLocal({port:0,build:false,dataDir:join(dir,'wallet'),reuse:false,
     env:{PATH:process.env.PATH,HOME:dir,TMPDIR:dir,WEB5_STATIC_DIR:dist,
       WEB5_ZEBRA_RPC_URL:rpc,WEB5_ZEBRA_COOKIE_FILE:join(dir,'rpc.cookie'),
       WEB5_ORCHARD_SOCKET:join(dir,'orchard.sock'),ZWEB_LISTING_ZATS:'10000',
+      ZWEB_AGE_REVOCATION:'issuer',ZWEB_AGE_STATUS_FILE:path('snapshot'),ZWEB_AGE_STATUS_PIN:statusPin,
       ZWEB_PROOF_BIN:join(import.meta.dir,'../crates/proofs/target/release/zweb-proofs'),ZWEB_AGE_ISSUER_FILE:path('issuer')}})
   assert.ok(service.owned)
   const {url}=service
@@ -155,6 +164,11 @@ try{
   const {presentation}=proof.postDataJSON()
   assert.ok(presentation)
   await rejected(h,'age/confirm',{applicationId,presentation})
+  snapshot('suspend')
+  await rejected(h,'claim',{applicationId})
+  await rm(path('snapshot'))
+  await rejected(h,'claim',{applicationId})
+  snapshot('active')
   const {credential}=await run(h,'claim','Claim credential')
   assert.equal(credential.credentialType,'AgeAtLeast18')
   const claim=JSON.parse(Buffer.from(credential.jwt.split('.')[1],'base64url').toString())

@@ -325,3 +325,103 @@ async fn typed_offer_search_via_router_and_withdrawal() {
     assert!(reader.offers("").await.unwrap().is_empty());
     assert_eq!(publisher.status().await["providing"], 1);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn rotated_history_survives_publisher_router_and_replica_restart() {
+    let mesh = Mesh::new();
+    let router = mesh.peer("seed", "", false).await;
+    let bootstrap = address(&router).await;
+    let publisher = mesh.peer("origin", &bootstrap, false).await;
+    let (initial, rotated) = histories();
+    let did = initial["did"].as_str().unwrap().to_owned();
+    let new_head = verify(&rotated).unwrap()["head"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    publisher.sync(vec![initial.clone()]).await.unwrap();
+    let replica = mesh.peer("replica", &bootstrap, true).await;
+    let replica_id = replica.status().await["peerId"].clone();
+    expect_public(&replica, &initial, None).await;
+    publisher.sync(vec![rotated.clone()]).await.unwrap();
+
+    // No explicit lookup may drive this update. Verify the background refresh
+    // made the rotation durable before taking away both original routes.
+    let files = mesh.0.join("replica/history-main/kel-replicas");
+    timeout(LIMIT, async {
+        loop {
+            let persisted = fs::read_dir(&files)
+                .unwrap()
+                .flatten()
+                .map(|e| e.path())
+                .find(|p| p.extension().is_some_and(|e| e == "json"))
+                .and_then(|p| fs::read(p).ok())
+                .and_then(|data| serde_json::from_slice::<Vec<Value>>(&data).ok());
+            if persisted.as_deref() == Some(std::slice::from_ref(&rotated)) {
+                break;
+            }
+            sleep(PAUSE).await;
+        }
+    })
+    .await
+    .expect("automatic rotation refresh");
+    stop(publisher).await;
+    stop(router).await;
+    stop(replica).await;
+
+    let restored = mesh.peer("replica", "", true).await;
+    let status = restored.status().await;
+    assert_eq!(status["peerId"], replica_id);
+    assert_eq!(status["replicas"], 1);
+    let relay = mesh
+        .peer("new-router", &address(&restored).await, false)
+        .await;
+    let reader = mesh
+        .peer("empty-reader", &address(&relay).await, false)
+        .await;
+    expect_public(&reader, &rotated, None).await;
+    let result = reader.resolve(did, Some(new_head)).await.unwrap();
+    assert_eq!(result["bundle"], rotated);
+    assert_eq!(result["providers"], 1);
+    assert_eq!(result["headProviders"], 1);
+    assert_eq!(result["freshness"], "unknown");
+    assert_eq!(relay.status().await["replicas"], 0);
+    assert_eq!(reader.status().await["replicas"], 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn distinguishes_current_providers_from_stale_peers_and_cache() {
+    let mesh = Mesh::new();
+    let router = mesh.peer("router", "", false).await;
+    let seed = address(&router).await;
+    let (initial, rotated) = histories();
+    let did = initial["did"].as_str().unwrap().to_owned();
+    let old = mesh.peer("stale", &seed, false).await;
+    let current = mesh.peer("current", &seed, false).await;
+    old.sync(vec![initial]).await.unwrap();
+    current.sync(vec![rotated.clone()]).await.unwrap();
+    let reader = mesh.peer("reader", &seed, true).await;
+    timeout(LIMIT, async {
+        loop {
+            if let Ok(reply) = reader.resolve(did.clone(), None).await {
+                if reply["providers"] == 2 {
+                    assert_eq!(reply["headProviders"], 1);
+                    assert_eq!(reply["bundle"], rotated);
+                    break;
+                }
+            }
+            sleep(PAUSE).await;
+        }
+    })
+    .await
+    .expect("both provider replies");
+    stop(current).await;
+    let reply = reader.resolve(did.clone(), None).await.unwrap();
+    assert_eq!(reply["bundle"], rotated);
+    assert_eq!(reply["providers"], 1);
+    assert_eq!(reply["headProviders"], 0);
+    stop(old).await;
+    let reply = reader.resolve(did, None).await.unwrap();
+    assert_eq!(reply["bundle"], rotated);
+    assert_eq!(reply["providers"], 0);
+    assert_eq!(reply["headProviders"], 0);
+}

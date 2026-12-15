@@ -98,7 +98,7 @@ fn pinned(p: &V, expected: &str, fvk: &[u8; 96], pczt: &[u8]) -> R<V> {
         json!({"profile":"zweb.vault.settlement/1","digest":expected,"transaction":hex::encode(id),"fee":plan.fee.to_string()}),
     )
 }
-fn confirm(mut call: impl FnMut(&str, V) -> R<V>, tx: &str, expiry: u64) -> R<()> {
+fn tip(mut call: impl FnMut(&str, V) -> R<V>) -> R<u64> {
     let info = call("getblockchaininfo", json!([]))?;
     let h = info["blocks"].as_u64().ok_or("Unknown height")?;
     ensure(
@@ -110,6 +110,10 @@ fn confirm(mut call: impl FnMut(&str, V) -> R<V>, tx: &str, expiry: u64) -> R<()
                 .as_u64()
                 .is_some_and(|e| (h..=h + 10).contains(&e)),
     )?;
+    Ok(h)
+}
+fn confirm(mut call: impl FnMut(&str, V) -> R<V>, tx: &str, expiry: u64) -> R<()> {
+    let h = tip(&mut call)?;
     let t = call("getrawtransaction", json!([tx, 1]))?;
     let height = t["height"].as_u64().ok_or("Not mined")?;
     let block = t["blockhash"].as_str().ok_or("Missing block")?;
@@ -135,7 +139,7 @@ fn confirm(mut call: impl FnMut(&str, V) -> R<V>, tx: &str, expiry: u64) -> R<()
             && call("getblockhash", json!([height]))? == block,
     )
 }
-fn zebra(tx: &str, expiry: u64, cookie: &Path) -> R<()> {
+fn rpc(cookie: &Path) -> R<impl FnMut(&str, V) -> R<V>> {
     let raw = read(cookie, 256)?;
     let password = std::str::from_utf8(&raw)
         .ok()
@@ -148,28 +152,25 @@ fn zebra(tx: &str, expiry: u64, cookie: &Path) -> R<()> {
         .timeout(Duration::from_secs(15))
         .build()
         .map_err(|_| "No RPC")?;
-    confirm(
-        |method, params| {
-            let id = hex::encode(rand::random::<[u8; 16]>());
-            let response = client
-                .post("http://127.0.0.1:8232/")
-                .basic_auth("__cookie__", Some(password))
-                .json(&json!({"jsonrpc":"2.0","method":method,"params":params,"id":id}))
-                .send()
-                .map_err(|_| "Zebra unavailable")?;
-            ensure(response.status().is_success())?;
-            let mut data = Vec::new();
-            response
-                .take(32 * 1024 * 1024)
-                .read_to_end(&mut data)
-                .map_err(|_| "RPC read error")?;
-            let mut doc: V = serde_json::from_slice(&data).map_err(|_| "Invalid Zebra result")?;
-            ensure(doc["id"] == id && doc["error"].is_null() && !doc["result"].is_null())?;
-            Ok(doc["result"].take())
-        },
-        tx,
-        expiry,
-    )
+    let password = Zeroizing::new(password.to_owned());
+    Ok(move |method: &str, params: V| {
+        let id = hex::encode(rand::random::<[u8; 16]>());
+        let response = client
+            .post("http://127.0.0.1:8232/")
+            .basic_auth("__cookie__", Some(password.as_str()))
+            .json(&json!({"jsonrpc":"2.0","method":method,"params":params,"id":id}))
+            .send()
+            .map_err(|_| "Zebra unavailable")?;
+        ensure(response.status().is_success())?;
+        let mut data = Vec::new();
+        response
+            .take(32 * 1024 * 1024)
+            .read_to_end(&mut data)
+            .map_err(|_| "RPC read error")?;
+        let mut doc: V = serde_json::from_slice(&data).map_err(|_| "Invalid Zebra result")?;
+        ensure(doc["id"] == id && doc["error"].is_null() && !doc["result"].is_null())?;
+        Ok(doc["result"].take())
+    })
 }
 fn attest(dir: &Path, p: &V, evidence: &V) -> R<V> {
     let key = SigningKey::from_slice(&read(&dir.join("secret"), 32)?)
@@ -195,6 +196,70 @@ fn attest(dir: &Path, p: &V, evidence: &V) -> R<V> {
     out.as_object_mut().unwrap().remove("profile");
     Ok(out)
 }
+fn private_dir(dir: &str) -> R<&Path> {
+    let dir = Path::new(dir);
+    let meta = dir
+        .symlink_metadata()
+        .map_err(|_| "Unknown observer directory")?;
+    ensure(meta.is_dir() && meta.mode() & 0o077 == 0 && meta.uid() == unsafe { libc::geteuid() })?;
+    Ok(dir)
+}
+fn id(v: &V) -> bool {
+    let s = v.as_str().unwrap_or_default();
+    s.len() == 36
+        && s.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_digit() || matches!(b, b'a'..=b'f'),
+        })
+}
+fn fingerprint(v: &V) -> bool {
+    v.as_str()
+        .and_then(|s| s.strip_prefix("sha256:"))
+        .is_some_and(valid)
+}
+// Zebra can confirm a transaction, but only the operator's independent
+// full-wallet scan can establish the absence of unspent shielded notes.
+fn close(dir: &Path, statement: &V, pin: &str, mut call: impl FnMut(&str, V) -> R<V>) -> R<V> {
+    let height = statement["height"].as_u64().ok_or("Missing scan height")?;
+    let sweeps = statement["sweeps"].as_array().ok_or("Missing sweep list")?;
+    ensure(
+        digest(statement) == pin
+            && statement.as_object().is_some_and(|m| m.len() == 10)
+            && statement["profile"] == "zweb.vault.closure/1"
+            && statement["realm"]
+                .as_str()
+                .is_some_and(|r| !r.trim().is_empty() && !r.chars().any(char::is_control))
+            && id(&statement["predecessor"])
+            && id(&statement["successor"])
+            && statement["predecessor"] != statement["successor"]
+            && fingerprint(&statement["oldDigest"])
+            && fingerprint(&statement["newDigest"])
+            && statement["oldDigest"] != statement["newDigest"]
+            && fingerprint(&statement["ledgerDigest"])
+            && statement["remaining"] == "0",
+    )?;
+    ensure(tip(&mut call)? == height)?;
+    let mut seen = std::collections::HashSet::new();
+    for sweep in sweeps {
+        let tx = sweep.as_str().ok_or("Invalid sweep")?;
+        ensure(valid(tx) && seen.insert(tx))?;
+        let binding = read(&dir.join(tx), 128)?;
+        let hex_digest = std::str::from_utf8(&binding)
+            .ok()
+            .and_then(|s| s.strip_prefix("sha256:"))
+            .filter(|s| valid(s))
+            .ok_or("Missing payment record")?;
+        ensure(read(&dir.join(hex_digest), 128)?.as_slice() == tx.as_bytes())?;
+        confirm(&mut call, tx, height)?;
+    }
+    ensure(tip(&mut call)? == height)?;
+    let key = SigningKey::from_slice(&read(&dir.join("secret"), 32)?)
+        .map_err(|_| "Invalid observer key")?;
+    let sig: Signature = key.sign(statement.to_string().as_bytes());
+    Ok(
+        json!({"statement":statement,"signature":BASE.encode(sig.normalize_s().unwrap_or(sig).to_bytes())}),
+    )
+}
 fn run(args: &[String]) -> R<V> {
     match args {
         [op, dir] if op == "init" => {
@@ -210,15 +275,7 @@ fn run(args: &[String]) -> R<V> {
             Ok(jwk)
         }
         [op, dir, pkg, pin, pczt, fvk, cookie] if op == "observe" => {
-            let dir = Path::new(dir);
-            let meta = dir
-                .symlink_metadata()
-                .map_err(|_| "Unknown observer directory")?;
-            ensure(
-                meta.is_dir()
-                    && meta.mode() & 0o077 == 0
-                    && meta.uid() == unsafe { libc::geteuid() },
-            )?;
+            let dir = private_dir(dir)?;
             let p: V = serde_json::from_slice(&read(Path::new(pkg), 16384)?)
                 .map_err(|_| "Invalid package")?;
             let bytes = read(Path::new(fvk), 96)?;
@@ -231,14 +288,19 @@ fn run(args: &[String]) -> R<V> {
                     .map_err(|_| "Expected raw FVK")?,
                 &read(Path::new(pczt), 4_000_000)?,
             )?;
-            zebra(
+            confirm(
+                rpc(Path::new(cookie))?,
                 evidence["transaction"].as_str().unwrap(),
                 p["expiryHeight"].as_u64().unwrap(),
-                Path::new(cookie),
             )?;
             attest(dir, &p, &evidence)
         }
-        _ => Err("Expected init NEW_DIR or observe DIR PACKAGE PIN PCZT RAW_FVK ZEBRA_COOKIE"),
+        [op, dir, file, pin, cookie, flag] if op=="close" && flag=="--confirm-zero-balance" => {
+            let dir=private_dir(dir)?;
+            let statement:V=serde_json::from_slice(&read(Path::new(file), 1_048_576)?).map_err(|_|"Invalid closure statement")?;
+            close(dir,&statement,pin,rpc(Path::new(cookie))?)
+        }
+        _ => Err("Expected init NEW_DIR, observe DIR PACKAGE PIN PCZT RAW_FVK ZEBRA_COOKIE or close DIR STATEMENT PIN ZEBRA_COOKIE --confirm-zero-balance"),
     }
 }
 fn main() -> R<()> {
@@ -277,6 +339,72 @@ mod tests {
             bad[field] = json!("1");
             assert!(pinned(&bad, &digest(&bad), &f, &raw).is_err());
         }
+    }
+    #[test]
+    fn closure_requires_review_journal_and_independent_tip() {
+        let dir = env::temp_dir().join(hex::encode(rand::random::<[u8; 16]>()));
+        run(&["init".into(), dir.to_str().unwrap().into()]).unwrap();
+        let tx = "ab".repeat(32);
+        let block = "cd".repeat(32);
+        let statement = json!({
+            "profile":"zweb.vault.closure/1","realm":"provider",
+            "predecessor":"aabbccdd-1234-4012-8123-012345678901",
+            "successor":"aabbccdd-1234-4012-8123-012345678902",
+            "oldDigest":digest(&json!(1)), "newDigest":digest(&json!(2)), "ledgerDigest":digest(&json!(3)),
+            "height":3600020,"remaining":"0","sweeps":[tx]});
+        let rpc = |method: &str, _: V| {
+            Ok(match method {
+                "getblockchaininfo" => {
+                    json!({"chain":"main","blocks":3600020,"headers":3600020,"estimatedheight":3600020})
+                }
+                "getrawtransaction" => {
+                    json!({"height":3600000,"txid":tx,"blockhash":block,"confirmations":21,"vin":[],"vout":[]})
+                }
+                "getblock" => {
+                    json!({"height":3600000,"hash":block,"confirmations":21,"tx":["coinbase",tx]})
+                }
+                "getblockhash" => json!(block),
+                _ => V::Null,
+            })
+        };
+        let pin = digest(&statement);
+        assert!(close(&dir, &statement, &pin, rpc).is_err());
+        let package = json!({"realm":"provider","vault":statement["predecessor"],"id":"payment"});
+        let receipt = json!({"profile":"zweb.vault.settlement/1","transaction":tx,"fee":"32","digest":digest(&package)});
+        attest(&dir, &package, &receipt).unwrap();
+        let signed = close(&dir, &statement, &pin, rpc).unwrap();
+        assert_eq!(signed["statement"], statement);
+        let key = SigningKey::from_slice(&read(&dir.join("secret"), 32).unwrap()).unwrap();
+        let sig =
+            Signature::from_slice(&BASE.decode(signed["signature"].as_str().unwrap()).unwrap())
+                .unwrap();
+        key.verifying_key()
+            .verify(statement.to_string().as_bytes(), &sig)
+            .unwrap();
+        assert!(close(&dir, &statement, "wrong", rpc).is_err());
+        for (field, value) in [
+            ("sweeps", json!([tx, tx])),
+            ("height", json!(3600021)),
+            ("unexpected", json!(1)),
+            ("remaining", json!("1")),
+            ("newDigest", statement["oldDigest"].clone()),
+            ("successor", statement["predecessor"].clone()),
+            ("ledgerDigest", json!("bad")),
+        ] {
+            let mut bad = statement.clone();
+            bad[field] = value;
+            assert!(close(&dir, &bad, &digest(&bad), rpc).is_err(), "{field}");
+        }
+        let mut tips = 0;
+        assert!(close(&dir,&statement,&pin,|method,params|{
+            if method=="getblockchaininfo" {tips+=1;}
+            if tips==3 {return Ok(json!({"chain":"main","blocks":3600021,"headers":3600021,"estimatedheight":3600021}));}
+            rpc(method,params)
+        }).is_err());
+        let mut empty = statement.clone();
+        empty["sweeps"] = json!([]);
+        close(&dir, &empty, &digest(&empty), rpc).unwrap();
+        fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn chain_and_observer() {

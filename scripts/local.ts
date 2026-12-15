@@ -70,6 +70,13 @@ export async function launchLocal(options: LocalOptions = {}): Promise<LocalServ
   const root = resolve(options.root ?? join(import.meta.dir, '..'))
   const env: Env = Object.fromEntries(Object.entries(options.env ?? process.env)
     .filter(([key]) => /^(ZWEB_|WEB5_|OLLAMA_|DATABASE_URL$|DATA_DIR$|PORT$|PATH$|HOME$|TMPDIR$|SSL_CERT_)/.test(key)))
+  // Managed installations must never auto-enroll developer keys or attach
+  // to an unrelated local server when a required transport is missing.
+  const managed = env.WEB5_PRODUCTION==='1' || env.WEB5_REQUIRE_CUSTODY==='1'
+  if (managed && (!env.WEB5_WITNESS_SOCKET ||
+      !(env.WEB5_CUSTODY_SOCKET || (env.WEB5_CUSTODY_URL && env.WEB5_CUSTODY_PIN_FILE)))) {
+    throw Error('Managed mode requires explicit custody and witness transports.')
+  }
   const requested = options.port ?? Number(env.PORT || 4180)
   if (!Number.isInteger(requested) || requested<0 || requested>65535) throw Error('Invalid PORT')
   const port = requested || await ephemeralPort()
@@ -82,7 +89,7 @@ export async function launchLocal(options: LocalOptions = {}): Promise<LocalServ
   if (requested) {
     const existing = await probe(local, '/api/health', 'profile', 'web5-wallet/1')
     if (existing !== null) {
-      if (!existing || options.reuse===false) throw Error('Port ' + port + ' is already in use.')
+      if (managed || !existing || options.reuse===false) throw Error('Port ' + port + ' is already in use.')
       if (!await probe(local, '/api/ready', 'ready', true)) throw Error('The existing Zweb service is unavailable.')
       return { url, owned:false, close:async()=>{}, exited:Promise.resolve() }
     }

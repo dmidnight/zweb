@@ -55,3 +55,26 @@ Use absolute paths to regular files with no group or world write permission. Ins
 In the marketplace, start an application and select **Request age proof**. Check the audience, threshold and purpose against the application. Enter the independently received issuer fingerprint, unlock the encrypted credential in the browser and choose **Submit age proof**. Approve each command with your passkey. A new request supersedes the previous challenge for this application. Challenges expire in at most five minutes and at UTC midnight.
 
 The service binds the challenge to the applicant, application, issuer, threshold and origin. It submits only the verify operation to a dedicated local process with a five-second deadline, a 96 KiB input limit and two simultaneous verifier slots. Configure external resource limits as well. A successful verification rechecks the current session, offer, issuer and challenge, consumes that challenge and records eligibility together. The eligibility evidence contains the method, threshold, issuer fingerprint and verification time. The source proof, holder secret and birth date are excluded from this record. The authenticated marketplace knows the application account. This is a private attribute check within an identified transaction. Meeting the age condition does not itself pay an invoice or authorize issuance.
+
+### Issuer suspension and freshness
+
+Marketplace eligibility lasts for five minutes from successful verification, ending sooner at UTC midnight. The marketplace checks the pinned issuer again before creating a purchase order and issuing a credential. Refresh Applications and prove again if the window closes. If a paid order settles after the window or during a suspension, its payment and provider credit are recorded once. The application returns to proof collection. After verification, claim the credential without a second payment, even if the listing expired. If the issuer cannot return, the provider must reconcile the paid application with the holder. There is no automatic refund.
+
+For issuer-wide suspension use an independently pinned P-256 status signer. The issuer creates a dedicated key once on a private host and publishes a short-lived signed snapshot for the entire age key. Use a fresh path for the key. Never distribute it to the marketplace.
+
+```sh
+bun scripts/age-status.ts init /private/status-key
+bun scripts/age-status.ts active /private/status-key /private/public.json /publish/status.json
+```
+
+Deliver the printed status signer fingerprint independently. Refresh the signed status every minute while authorized. Disable the refresh job before publishing a suspension using `suspend` in place of `active`. The operator mirrors only the signed snapshot into a trusted directory, replacing it atomically. When using containers mount the directory read-only so file replacements are visible. Set all three variables on the wallet process.
+
+```sh
+export ZWEB_AGE_REVOCATION=issuer
+export ZWEB_AGE_STATUS_PIN='sha256:REPLACE_WITH_THE_STATUS_SIGNER_FINGERPRINT'
+export ZWEB_AGE_STATUS_FILE=/run/age-status/status.json
+```
+
+Snapshots cover the CL key fingerprint and the issuer's active decision with issuance and expiry times. They contain no applicant, credential, verifier or application identifiers. The verifier uses its local clock and accepts at most five minutes of validity. An earlier active snapshot can be replayed until its expiration. Protect the clock and mirror. Invalid, missing, suspended, future or expired snapshots block the issuer when configured. Omitting all three variables keeps the expiry-only CL policy. Any incomplete configuration fails closed.
+
+This switch covers a whole issuer key. It cannot revoke a specific hidden source credential or retroactively invalidate issued marketplace credentials. Set `ZWEB_AGE_REVOCATION=individual` to block the unsupported CL profile when individual nonrevocation is mandatory. That policy needs a new issuer schema, witness updates, and compatible native and browser provers. Use the separate marketplace status endpoint to check an already issued derived credential.

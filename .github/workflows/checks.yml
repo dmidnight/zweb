@@ -33,8 +33,14 @@ jobs:
           docker compose restart web
           curl -fsS --retry 8 --retry-all-errors --retry-delay 2 http://localhost:4180/api/ready
           bun scripts/attest.ts build "$(docker inspect --format '{{.Image}}' "$(docker compose ps -q web)")"
+      - name: Publish readiness matrix
+        if: always()
+        run: |
+          bun run readiness --require-qualification >> "$GITHUB_STEP_SUMMARY"
+      - name: Collect qualification and build evidence
+        run: |
           mkdir release-evidence
-          cp .local/release/{manifest.json,sbom.cdx.json} .local/qualification/report.json release-evidence/
+          cp .local/release/{manifest.json,sbom.cdx.json} .local/qualification/{report.json,readiness.json,readiness.md} release-evidence/
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: unsigned-build-evidence

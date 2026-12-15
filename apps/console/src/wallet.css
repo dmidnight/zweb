@@ -42,3 +42,11 @@
  .wl-welcome aside{display:none}
  .wl-welcome form{padding-top:32px}
 }
+.wl-welcome .btn+.btn{margin-top:10px}
+.recovery-kit{overflow-wrap:anywhere;min-width:0}
+.recovery-kit label,.recovery-kit details{display:block;min-width:0}
+.recovery-kit input:not([type=checkbox]),.recovery-kit select{display:block;max-width:100%;width:100%;font-size:16px;margin-top:6px}
+.recovery-kit .row{flex-wrap:wrap}
+.recovery-kit summary{cursor:pointer;color:#07584b;font-weight:600;padding:8px 0}
+.recovery-kit [role=alert]{color:#922f29}
+.wl-welcome .recovery-kit p{margin:0}

@@ -32,3 +32,21 @@ The [wallet verifier](../treasury-wallet/) checks an Ironwood-only transaction p
 Pass the resulting transaction ID, fee and ES256 signature to the authorized officer for reconciliation. The signed statement uses profile `zweb.vault.settlement/1` with digest, transaction and fee. The CLI records both transaction-to-instruction and instruction-to-transaction bindings before returning the signature. Repeating the same observation is safe. Conflicting bindings fail closed. If evidence is missing, contradictory, or a reorganization occurred, reconcile the original payment independently. Never authorize a second transfer based only on a failed observation.
 
 The tests use a real offline PCZT fixture and controlled chain responses. They do not exercise mainnet or prove a node's honesty. This component requires independent cryptographic review before use with funds.
+
+## Close a predecessor vault
+
+Use the original observer and its complete journal. Obtain the successor closure statement and the reviewed digest through independently authenticated channels. Confirm both policy digests, the realm, both vault IDs, the ledger digest, and every sweep transaction against independently retained payment authorizations. For each sweep, use the observation procedure above to verify its approved amount and destination. Check that the destination belongs to the replacement custody group.
+
+The signed statement uses profile `zweb.vault.closure/1` and exactly these additional fields: `realm`, `predecessor`, `successor`, `oldDigest`, `newDigest`, `ledgerDigest`, `height`, `remaining` (the string `"0"`), and `sweeps` (an array of distinct lowercase transaction IDs). The review pin is `sha256:` followed by the lowercase SHA-256 hex digest of compact UTF-8 JSON with lexically sorted keys. Keep the array order intact.
+
+Before signing, independently rescan the full predecessor wallet through the indicated height. Include all receiving addresses and change, check pending receipts and outstanding spending instructions, and confirm that no unspent funds remain. Do not sign if any source is stale or missing. The final flag is the operator's explicit attestation of this review.
+
+```sh
+target/release/zweb-treasury-observer close /private/observer \
+  /private/closure.json "$REVIEWED_CLOSURE_DIGEST" /private/zebra.cookie \
+  --confirm-zero-balance
+```
+
+The observer checks the exact mainnet tip before and after the sweep checks. Each listed transaction must have a matching bidirectional record in its prior payment journal and at least ten confirmations on the active chain. If the tip moves, refresh the statement and repeat the review. Submit the returned `{statement,signature}` to the wallet promptly. An empty sweep list still requires the full balance review and tip checks.
+
+The chain checks cannot establish the completeness of a shielded wallet scan or exclude later deposits. Zero balance is a trusted observer assertion at a specific height. Keep monitoring old receivers after retirement. The old signing quorum can still spend any funds subsequently sent there.

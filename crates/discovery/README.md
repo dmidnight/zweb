@@ -35,3 +35,22 @@ Use `node.sync_offers(public_signed_offers).await?` to replace the local public 
 A search calls `node.offers("EmailReceipt").await?` or `node.offers("").await?` to browse. Each credentialType is a case-sensitive ASCII token of 1–96 letters, digits, dots, underscores, hyphens or colons. The Kademlia provider key is SHA-256 of the UTF-8 bytes of `zweb.market.offers.v1`, one zero byte and the search token. The separate `/zweb/{overlay}/market/1.0.0` CBOR request-response stream carries that token as a string and returns a JSON array encoded as a string. Searches can reveal interest in a credential type. Never put personal details, payment secrets, challenges or private applications in a query or a public offer.
 
 Each local catalog accepts up to 256 objects of at most 16 KiB each. Each response rotates through up to 64 matching offers within 64 KiB. One lookup includes one local page and queries up to eight remote providers. This is best-effort discovery. An empty result cannot establish that no issuer exists. Providers can censor results, replay stale data or return duplicates. Discovery only checks bounds and type matching. The consuming verifier must check the signed content, publisher authority, payment policy, expiration and revocation, deduplicate offers and enforce its own issuer trust requirements before use. Never automatically fetch or pay a URL supplied by a peer.
+
+## Operator drill for an exact published head
+
+Obtain a public DID and its exact current KERI event digest from a separately authenticated controller or witness. Arrange at least two distinct bootstrap peers on the same overlay and ensure their operators agree to the drill. Seed addresses use IP literals with TCP or QUIC and a terminal `/p2p/PEER_ID`. Supply two to eight addresses. Never provide private histories or recovery material. Requests expose the DID and client network address. The output includes the public DID, digest, overlay, bootstrap peer IDs and counts, so keep the record private if those associations are sensitive.
+
+```sh
+cargo +1.96.0 run --locked --manifest-path crates/discovery/Cargo.toml \
+  --example verify_peer -- "$OVERLAY" "$DID" "$EXACT_HEAD" "$SEED_A" "$SEED_B"
+```
+
+Each route gets a new temporary peer key, empty storage, one seed, no mDNS and no replication. The tool ignores wallet configuration and saved peer lists. It verifies the returned chain locally and requires a remote answer for the exact head. A newer valid extension also fails this snapshot test. Confirm any rotation separately before changing the pin. An unavailable route retries within a 30-second bound. A timeout, conflict, pin mismatch or duplicate seed identity exits nonzero. Successful JSON reports `matchingReplies` per route.
+
+Run once while the publisher is available. Have operators retain the verified history on their own serving replicas. Repeat after withdrawing the original publisher from the network and restarting those replicas. Rotate the test identity, publish and repeat against the new independently checked digest. If a seed goes offline, repeat with two remaining seeds. Record operator, host, times and outage evidence separately. Distinct seed routes can lead to the same answering provider. This check alone cannot establish independent administration, global freshness or continuing availability.
+
+The isolated loopback test requires no external peers.
+
+```sh
+cargo +1.96.0 test --locked --offline --manifest-path crates/discovery/Cargo.toml --example verify_peer
+```

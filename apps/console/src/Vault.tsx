@@ -154,6 +154,7 @@ function Collection({workspace,user,api,command}:VaultProps){
       <div><h1>Evidence vault</h1><p className="muted">{workspace.name} · Results reflect your current roles</p></div>
       {data?.canManage&&!creating&&<button className="btn primary" disabled={busy} onClick={()=>setCreating(true)}><Plus size={16}/>Add evidence</button>}
     </div>
+    <p className="muted">The service can read organization evidence. For personal notes and credential copies, use the <a href="#/storage">private vault</a>.</p>
     {creating&&data?.canManage&&<form className="card v-pane stack" onSubmit={e=>{
       e.preventDefault()
       const form=new FormData(e.currentTarget)

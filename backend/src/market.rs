@@ -57,12 +57,32 @@ fn threshold(kind: &str) -> Option<i64> {
         _ => None,
     }
 }
+fn age_fresh(a: &V, at: i64) -> bool {
+    let verified = parse_time(&a["evidence"]["verifiedAt"]);
+    verified > 0 && verified <= at && at - verified < 300_000 && verified / DAY == at / DAY
+}
+fn age_ready(a: &V, o: &V, at: i64) -> bool {
+    let Some(age) = threshold(text(&a["credentialType"])) else {
+        return true;
+    };
+    let evidence = &a["evidence"];
+    age_fresh(a, at)
+        && evidence["method"] == "zweb.age.cl.v1"
+        && evidence["age"] == age
+        && evidence["issuerPin"] == o["ageIssuer"]
+        && crate::marketage::pin().is_some_and(|pin| o["ageIssuer"] == pin)
+}
+fn needs_age(a: &V) -> bool {
+    a["status"] == "proof" || (a["status"] == "eligible" && !age_fresh(a, millis()))
+}
 pub fn age_policy(db: &V, user: &str, id: &str) -> Result<(i64, String)> {
     let a = applicant(db, user, id)?;
     let o = &item(db, OFFERS, text(&a["offerId"]))?["offer"];
     let age = threshold(text(&o["credentialType"])).ok_or_else(missing)?;
     check(
-        active(o) && a["status"] == "proof" && a["credentialType"] == o["credentialType"],
+        (active(o) || a["paidAwaitingProof"] == true)
+            && needs_age(a)
+            && a["credentialType"] == o["credentialType"],
         409,
         "Proof no longer required.",
     )?;
@@ -365,7 +385,8 @@ fn status(db: &V, user: &str) -> V {
                             "revocationProof",
                         ],
                     ),
-                    &json!({"mine":mine,"canReview":review,"rated":a["rating"].is_number()}),
+                    &json!({"mine":mine,"canReview":review,"rated":a["rating"].is_number(),
+                        "status":if threshold(text(&a["credentialType"])).is_some() && needs_age(a) {json!("proof")} else {a["status"].clone()}}),
                 )
             })
         })
@@ -424,6 +445,14 @@ fn issue(db: &mut V, user: &str, id: &str, issuer: &Issuer) -> Result<V> {
     )?;
     let kind = text(&a["credentialType"]);
     let time = millis();
+    if threshold(kind).is_some() {
+        let o = &item(db, OFFERS, text(&a["offerId"]))?["offer"];
+        check(
+            age_ready(a, o, time),
+            409,
+            "Refresh age proof or check issuer status.",
+        )?;
+    }
     let start = iso(time);
     let until = iso(time + 30 * DAY);
     let cid = uuid();
@@ -446,8 +475,41 @@ fn issue(db: &mut V, user: &str, id: &str, issuer: &Issuer) -> Result<V> {
     let jwt = format!("{}.{}", unsigned, sign(issuer, &unsigned)?);
     let credential = json!({"id":cid,"applicationId":id,"credentialType":kind,"organization":a["organization"],"issuedAt":start,"expiresAt":until,"jwt":jwt,"revoked":false});
     push(&mut db[CREDS], merge(&credential, &json!({"owner":user})));
-    change(db, APPS, id)?["status"] = json!("issued");
+    let app = change(db, APPS, id)?;
+    app["status"] = json!("issued");
+    if let Some(row) = app.as_object_mut() {
+        row.remove("paidAwaitingProof");
+    }
     Ok(credential)
+}
+fn settle_purchase(db: &mut V, user: &str, id: &str, receipt: &V, issuer: &Issuer) -> Result<()> {
+    let a = applicant(db, user, id)?;
+    check(
+        a["status"] == "eligible"
+            && a["paidAwaitingProof"] != true
+            && a["amount"] == receipt["amount"]
+            && a["amount"] != "0",
+        409,
+        "Invalid issuance settlement.",
+    )?;
+    // A transfer can confirm after the proof expires. Credit it once,
+    // keep the order paid, and require a new proof before issuance.
+    let hold = threshold(text(&a["credentialType"])).is_some()
+        && !age_ready(
+            a,
+            &item(db, OFFERS, text(&a["offerId"]))?["offer"],
+            millis(),
+        );
+    let beneficiary = a["beneficiary"].clone();
+    crate::treasury::income(db, &beneficiary, id, receipt)?;
+    if hold {
+        let a = change(db, APPS, id)?;
+        a["status"] = json!("proof");
+        a["paidAwaitingProof"] = json!(true);
+        return Ok(());
+    }
+    issue(db, user, id, issuer)?;
+    Ok(())
 }
 pub fn settled(
     r: &Request,
@@ -476,18 +538,7 @@ pub fn settled(
             row["offer"]["expiresAt"] = json!(iso(at + 30 * DAY));
             resign(row, issuer)
         }
-        "purchase" => {
-            let a = applicant(db, user, id)?;
-            check(
-                a["amount"] == receipt["amount"] && a["amount"] != "0",
-                409,
-                "Invalid issuance settlement.",
-            )?;
-            let beneficiary = a["beneficiary"].clone();
-            crate::treasury::income(db, &beneficiary, id, receipt)?;
-            issue(db, user, id, issuer)?;
-            Ok(())
-        }
+        "purchase" => settle_purchase(db, user, id, receipt, issuer),
         _ => Err(missing()),
     }
 }
@@ -685,11 +736,18 @@ fn mutate(
                     let a = applicant(db, user, id)?;
                     let o = &item(db, OFFERS, text(&a["offerId"]))?["offer"];
                     check(
-                        active(o) && a["status"] == "eligible" && o["amount"] == a["amount"],
+                        (active(o) || a["paidAwaitingProof"] == true)
+                            && a["status"] == "eligible"
+                            && o["amount"] == a["amount"],
                         409,
                         "Eligible application and active offer required.",
                     )?;
-                    if a["amount"] == "0" {
+                    check(
+                        age_ready(a, o, millis()),
+                        409,
+                        "Refresh age proof or check issuer status.",
+                    )?;
+                    if a["amount"] == "0" || a["paidAwaitingProof"] == true {
                         return Ok(json!({"credential":issue(db,user,id,key()?)?}));
                     }
                     text(&a["amount"]).to_owned()
@@ -780,14 +838,21 @@ pub fn handle(r: &mut Request) -> Result<V> {
             let a = applicant(&db, uid, text(id))?;
             check(
                 a["status"] == "eligible"
-                    && active(&item(&db, OFFERS, text(&a["offerId"]))?["offer"]),
+                    && (a["paidAwaitingProof"] == true
+                        || active(&item(&db, OFFERS, text(&a["offerId"]))?["offer"])),
                 409,
                 "Eligible application and active offer required.",
             )?;
-            if a["amount"] != "0" {
+            let o = &item(&db, OFFERS, text(&a["offerId"]))?["offer"];
+            check(
+                age_ready(a, o, millis()),
+                409,
+                "Refresh age proof or check issuer status.",
+            )?;
+            if a["amount"] != "0" && a["paidAwaitingProof"] != true {
                 route = Some(payee(&db, text(id))?);
             }
-            a["amount"] != "0"
+            a["amount"] != "0" && a["paidAwaitingProof"] != true
         }
         _ => false,
     };
@@ -873,6 +938,43 @@ mod tests {
         ev["age"] = json!(18);
         age_verified(&mut db, "holder", "a", &ev).unwrap();
         assert!(age_verified(&mut db, "holder", "a", &ev).is_err());
+    }
+    #[test]
+    fn age_eligibility_closes_at_five_minutes_or_utc_midnight() {
+        let verified = DAY + 1000;
+        let mut a = json!({"evidence":{"verifiedAt":iso(verified)}});
+        assert!(age_fresh(&a, verified + 299_999));
+        assert!(!age_fresh(&a, verified + 300_000));
+        assert!(!age_fresh(&a, verified - 1));
+        a["evidence"]["verifiedAt"] = json!(iso(2 * DAY - 1));
+        assert!(!age_fresh(&a, 2 * DAY));
+        assert!(!age_fresh(&V::Null, verified));
+    }
+    #[test]
+    fn settled_age_purchase_keeps_paid_credit_when_proof_is_stale() {
+        let mut db = json!({
+            "providerVaults":[{"id":"vault","receiver":"receiver"}],
+            "marketListings":[{"id":"offer","offer":{"credentialType":"AgeAtLeast18",
+                "status":"expired","ageIssuer":"source"}}],
+            "marketApplications":[{"id":"a","owner":"holder","offerId":"offer",
+                "credentialType":"AgeAtLeast18","amount":"50","status":"eligible",
+                "beneficiary":{"id":"vault","receiver":"receiver"},
+                "evidence":{"verifiedAt":iso(millis()-301_000)}}]
+        });
+        let receipt = json!({"market":{"id":"a","kind":"purchase","vault":"receiver"},
+            "transaction":"tx","invoice":"i","amount":"50"});
+        let signer = issuer();
+        settle_purchase(&mut db, "holder", "a", &receipt, &signer).unwrap();
+        assert!(settle_purchase(&mut db, "holder", "a", &receipt, &signer).is_err());
+        assert_eq!(arr(&db["vaultRevenue"]).len(), 1);
+        assert!(arr(&db[CREDS]).is_empty());
+        assert_eq!(db[APPS][0]["paidAwaitingProof"], true);
+        assert_eq!(
+            age_policy(&db, "holder", "a").unwrap(),
+            (18, "source".to_owned())
+        );
+        assert!(age_policy(&db, "other", "a").is_err());
+        assert!(issue(&mut db, "holder", "a", &signer).is_err());
     }
     #[test]
     fn orders_only_show_latest_for_each_owned_resource() {

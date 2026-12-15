@@ -1,5 +1,6 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react'
 import {Plus,RefreshCw,ShieldCheck,LockKeyhole,ArrowUpRight} from 'lucide-react'
+import {hash} from '../../../packages/kernel/index.ts'
 import {api,command} from './session'
 import {errorMessage} from './errors'
 import {validAddress} from './uaddress'
@@ -8,10 +9,15 @@ import './treasuries.css'
 
 type Member={id:string,name:string,roles:string[]}
 type Org={realm:string,name:string,owner:boolean,members:Member[]}
+type Closure={
+  profile:string,realm:string,predecessor:string,successor:string,oldDigest:string,newDigest:string,
+  ledgerDigest:string,height:number,remaining:string,sweeps:string[]
+}
 type Vault={
   id:string,realm:string,name:string,purpose:string,receiver:string,address?:string,groupKey:string,
   threshold:number,signers:string[],dailyLimit:string,predecessor?:string,status:'pending'|'active'|'frozen'|'retired',
-  approvals:string[],succession:string[],digest:string,creator:string,createdAt:string,reason?:string
+  approvals:string[],succession:string[],digest:string,creator:string,createdAt:string,reason?:string,activatedAt?:string,
+  migrationReady?:boolean,closureStatement?:Closure,closureDigest?:string,closureBlock?:string
 }
 type Revenue={vault:string,kind:string,id:string,invoice:string,transaction:string,amount:string,at:string,confirmations:number}
 type Status={organizations:Org[],vaults:Vault[],payments:Spend[],revenues:Revenue[],observerReady:boolean,chainHeight:number|null,currentUser:string}
@@ -54,7 +60,7 @@ function Create({org,prior,busy,execute,close}:{org:Org,prior?:Vault,busy:boolea
     <div className="page-head"><h2>{prior?'Replace '+prior.name:'Register a vault'}</h2>
       <button className="btn small" type="button" onClick={close} disabled={busy}>Cancel</button></div>
     <p>Complete distributed key generation outside this wallet first. Give the isolated receiver its incoming viewing key. Never paste seeds, viewing keys or signing shares here.</p>
-    {prior&&<p className="tv-warning">A successor requires approval by {prior.threshold} previous signers. Transfer funds separately and keep the original receiver available for outstanding orders.</p>}
+    {prior&&<p className="tv-warning">A successor requires approval by {prior.threshold} previous signers. After enrollment, move the funds and obtain signed confirmation from the independent observer that the old balance is zero. Keep the old receiver online for outstanding orders.</p>}
     <div className="tv-grid">
       <label>Vault name<input name="name" maxLength={64} required/></label>
       <label>Purpose<select name="purpose" defaultValue={prior?.purpose??'revenue'} disabled={!!prior}>{purposes.map(p=><option key={p} value={p}>{p}</option>)}</select></label>
@@ -95,13 +101,57 @@ function Enrollment({v,kind,busy,execute}:{v:Vault,kind:'approve'|'succeed',busy
   </form>
 }
 
-function VaultCard({v,prior,org,user,busy,execute,replace}:{v:Vault,prior?:Vault,org:Org,user:string,busy:boolean,execute:Execute,replace:()=>void}){
+function CloseVault({v,prior,owner,busy,execute}:{v:Vault,prior:Vault,owner:boolean,busy:boolean,execute:Execute}){
+  const [error,fail]=useState('')
+  const statement=v.closureStatement
+  const digest=v.closureDigest
+  if(!statement||!digest)return <div className="tv-inset stack">
+    <h3>Migration in progress</h3>
+    <p>Open Payments to move funds from {prior.name} to {v.name}. Verify the successor address on the external signing devices.</p>
+    <code>{v.address}</code>
+    <p>{v.closureBlock||'Reconcile all transfers and refresh to check for a closure statement.'}</p>
+  </div>
+  if(hash(statement)!==digest||statement.profile!=='zweb.vault.closure/1'||statement.realm!==v.realm||
+    statement.predecessor!==prior.id||statement.successor!==v.id||statement.oldDigest!==prior.digest||
+    statement.newDigest!==v.digest||statement.remaining!=='0'||!Array.isArray(statement.sweeps)||
+    !Number.isSafeInteger(statement.height))return <p role="alert">Closure details do not match the vaults. Stop and verify the policies.</p>
+  async function submit(e:FormEvent<HTMLFormElement>){
+    e.preventDefault()
+    fail('')
+    const input=field(new FormData(e.currentTarget),'observer')
+    let signature:string
+    try{
+      const receipt=JSON.parse(input)
+      if(!receipt?.statement||typeof receipt.signature!=='string'||!/^[A-Za-z0-9_-]{86}$/.test(receipt.signature))throw Error()
+      if(hash(receipt.statement)!==digest)return fail('The signed statement differs from the one shown here. Refresh and obtain a matching observer receipt.')
+      signature=receipt.signature
+    }catch{return fail('Paste the observer JSON containing the statement and signature.')}
+    await execute('close',{id:v.id,digest:v.digest,statement,signature},'Predecessor retired. Keep monitoring its receiving addresses for late payments.')
+  }
+  return <div className="tv-inset stack">
+    <h3>Review vault closure</h3>
+    <p>Verify that {prior.name} holds zero at block {statement.height}. Check the transfer count ({statement.sweeps.length}) and transaction IDs against the external wallet and confirm the successor address.</p>
+    <code>{v.address}</code>
+    <p>Send this statement privately to the observer. Confirm the digest separately through an authenticated channel. Refresh for a new statement if the chain advances by more than two blocks.</p>
+    <label>Closure statement<textarea readOnly rows={8} value={JSON.stringify(statement,null,2)} onFocus={e=>e.currentTarget.select()}/></label>
+    <div>Closure digest<code>{digest}</code></div>
+    <p className="tv-warning">Retiring a vault cannot revoke its old signing shares. Keep monitoring for late payments.</p>
+    {owner?<form className="stack" onSubmit={submit} autoComplete="off">
+      <label>Signed closure receipt<textarea required rows={4} name="observer" spellCheck={false} placeholder="Paste the observer JSON only" onChange={()=>fail('')}/></label>
+      <label className="tv-choice"><input type="checkbox" required/>I verified the destination, confirmed transfers and zero balance independently.</label>
+      {error&&<p role="alert">{error}</p>}
+      <div><button className="btn primary" disabled={busy}>Verify receipt and activate successor</button></div>
+    </form>:<p>An owner must submit the signed receipt to complete succession.</p>}
+  </div>
+}
+
+function VaultCard({v,prior,successor,org,user,busy,execute,replace}:{v:Vault,prior?:Vault,successor?:Vault,org:Org,user:string,busy:boolean,execute:Execute,replace:()=>void}){
   const signer=v.signers.includes(user)
   return <article className="card stack tv-panel">
     <div className="page-head"><div><p className="eyebrow">{v.purpose}</p><h2>{v.name}</h2></div><span className="badge" data-state={v.status}>{v.status}</span></div>
     <div className="tv-grid"><div><strong>{v.threshold} of {v.signers.length} signers</strong><p>Spending quorum</p></div>
       <div><strong>{amount(v.dailyLimit)}</strong><p>Daily policy limit</p></div></div>
-    {v.status==='frozen'&&<p className="tv-warning">New activity is blocked. External signing shares remain usable.{v.reason?' Reason · '+v.reason:''}</p>}
+    {v.status==='frozen'&&<p className="tv-warning">Routine payments are blocked. External signing shares remain usable.{v.reason?' Reason · '+v.reason:''}</p>}
     <div className="tv-fields">
       <div>Vault ID<code>{v.id}</code></div>
       <div>Receiver fingerprint<code>{v.receiver}</code></div>
@@ -117,7 +167,9 @@ function VaultCard({v,prior,org,user,busy,execute,replace}:{v:Vault,prior?:Vault
     </details>
     {v.status==='pending'&&signer&&!v.approvals.includes(user)&&<Enrollment v={v} kind="approve" execute={execute} busy={busy}/>}
     {v.status==='pending'&&prior?.signers.includes(user)&&!v.succession.includes(user)&&<Enrollment v={v} kind="succeed" execute={execute} busy={busy}/>}
-    {v.status==='frozen'&&org.owner&&<div><button className="btn" disabled={busy} onClick={replace}>Propose successor</button></div>}
+    {v.status==='pending'&&prior&&v.migrationReady&&<CloseVault key={v.closureDigest} v={v} prior={prior} owner={org.owner} busy={busy} execute={execute}/>}
+    {successor&&<p>Pending successor · {successor.name}</p>}
+    {v.status==='frozen'&&v.activatedAt&&!successor&&org.owner&&<div><button className="btn" disabled={busy} onClick={replace}>Propose successor</button></div>}
     {v.status==='active'&&v.purpose==='revenue'&&<a href="#/market">Open marketplace <ArrowUpRight size={14}/></a>}
     {(org.owner||signer)&&['active','pending'].includes(v.status)&&<details><summary>Emergency freeze</summary>
       <form className="stack tv-inset" onSubmit={e=>{
@@ -154,6 +206,7 @@ function Workspace({data,org,user,refresh}:{data:Status,org:Org,user:string,refr
   const [notice,tell]=useState('')
   const [error,fail]=useState('')
   const vaults=data.vaults.filter(v=>v.realm===org.realm)
+  const successor=(id:string)=>vaults.find(v=>v.predecessor===id&&v.status==='pending')
   const selected=vaults.find(v=>v.id===creating)
   const execute:Execute=async(op,input,message)=>{
     if(lock.current)return false
@@ -179,16 +232,16 @@ function Workspace({data,org,user,refresh}:{data:Status,org:Org,user:string,refr
     {tab==='Vaults'&&<>
       <div className="page-head" ref={editor}><h2>{vaults.length} registered {vaults.length===1?'vault':'vaults'}</h2>
         {org.owner&&creating===undefined&&<button className="btn primary" disabled={busy} onClick={()=>start('')}><Plus size={16}/>Register vault</button>}</div>
-      {org.owner&&creating!==undefined&&(!creating||selected?.status==='frozen')&&<Create key={creating} org={org} prior={selected} busy={busy} execute={execute} close={()=>create(undefined)}/>}
+      {org.owner&&creating!==undefined&&(!creating||selected?.status==='frozen'&&selected.activatedAt&&!successor(selected.id))&&<Create key={creating} org={org} prior={selected} busy={busy} execute={execute} close={()=>create(undefined)}/>}
       {!vaults.length&&creating===undefined&&<div className="card tv-panel tv-empty">
         <LockKeyhole size={28}/><h2>No vaults yet</h2>
         <p>Register a shielded vault to receive credential revenue. Each signer confirms the policy with a passkey. Spending still requires the external signing quorum.</p>
       </div>}
-      {vaults.map(v=><VaultCard key={v.digest} v={v} org={org} prior={vaults.find(p=>p.id===v.predecessor)} user={user} busy={busy} execute={execute} replace={()=>start(v.id)}/>)}
+      {vaults.map(v=><VaultCard key={v.digest} v={v} org={org} prior={vaults.find(p=>p.id===v.predecessor)} successor={successor(v.id)} user={user} busy={busy} execute={execute} replace={()=>start(v.id)}/>)}
     </>}
     {tab==='Revenue'&&<Income vaults={vaults} rows={data.revenues}/>}
     {tab==='Payments'&&(!vaults.length?<p>Register a vault before requesting a payment.</p>:vaults.map(v=>
-      <Disbursement key={v.id} vault={v} payments={data.payments} userId={user} owner={org.owner} observerReady={data.observerReady} chainHeight={data.chainHeight} refresh={refresh}/>))}
+      <Disbursement key={v.id} vault={v} successor={successor(v.id)} payments={data.payments} userId={user} owner={org.owner} observerReady={data.observerReady} chainHeight={data.chainHeight} refresh={refresh}/>))}
   </div>
 }
 function Registry({user}:{user:string}){

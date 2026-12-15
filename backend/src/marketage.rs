@@ -21,6 +21,51 @@ fn configured_file(name: &str) -> Option<(PathBuf, u32)> {
     let mode = meta.permissions().mode();
     (path.is_absolute() && meta.is_file() && mode & 0o022 == 0).then_some((path, mode))
 }
+// One public status for the whole issuer, never a per-holder status lookup.
+// A signed snapshot can be replayed until its short expiry. CL v1 cannot
+// satisfy a policy requiring individual nonrevocation.
+fn active_status(file: &V, issuer: &str, trusted: &str, t: i64) -> bool {
+    let key = public_jwk(&file["key"]);
+    let body = &file["status"];
+    let issued = num(&body["issuedAt"]);
+    let expires = num(&body["expiresAt"]);
+    hash(&key) == trusted
+        && issued > 0
+        && issued <= t
+        && t < expires
+        && expires - issued <= 300
+        && body
+            == &json!({"profile":"zweb.age.issuer-status/1","issuerPin":issuer,
+            "active":true,"issuedAt":issued,"expiresAt":expires})
+        && verify_es256(&key, canonical(body).as_bytes(), text(&file["signature"]))
+}
+fn status_permits(issuer: &str) -> bool {
+    let policy = env::var_os("ZWEB_AGE_REVOCATION");
+    let path = env::var_os("ZWEB_AGE_STATUS_FILE");
+    let trusted = env::var_os("ZWEB_AGE_STATUS_PIN");
+    if policy.is_none() && path.is_none() && trusted.is_none() {
+        return true;
+    }
+    if policy.as_deref() != Some(std::ffi::OsStr::new("issuer")) {
+        return false;
+    }
+    let Some((path, _)) = configured_file("ZWEB_AGE_STATUS_FILE") else {
+        return false;
+    };
+    let Some(trusted) = trusted.and_then(|v| v.into_string().ok()) else {
+        return false;
+    };
+    let mut data = Vec::new();
+    let Ok(mut file) = fs::File::open(path).map(|f| f.take(4097)) else {
+        return false;
+    };
+    if file.read_to_end(&mut data).is_err() || data.len() > 4096 {
+        return false;
+    }
+    serde_json::from_slice::<V>(&data)
+        .is_ok_and(|file| active_status(&file, issuer, &trusted, millis() / 1000))
+}
+
 fn config() -> Option<Config> {
     let (bin, mode) = configured_file("ZWEB_PROOF_BIN")?;
     if mode & 0o111 == 0 {
@@ -39,7 +84,10 @@ fn config() -> Option<Config> {
     let file: V = serde_json::from_slice(&bytes).ok()?;
     let key = &file["publicKey"];
     let pin = hash(key);
-    if !key["p_key"]["n"].is_string() || file != json!({"publicKey":key,"pin":pin}) {
+    if !status_permits(&pin)
+        || !key["p_key"]["n"].is_string()
+        || file != json!({"publicKey":key,"pin":pin})
+    {
         return None;
     }
     Some(Config {
@@ -184,4 +232,30 @@ pub fn confirm(r: &Request) -> Result<V> {
  let evidence=json!({"method":"zweb.age.cl.v1","age":policy["age"],"issuerPin":cfg.pin,"verifiedAt":now()});
  market::age_verified(db,user,id,&evidence)
  })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn signed_status_is_shared_bounded_and_pinned() {
+        let sk = gen_jwk();
+        let key = public_jwk(&sk);
+        let trusted = hash(&key);
+        let signed = |active: bool, expires: i64| {
+            let body = json!({"profile":"zweb.age.issuer-status/1","issuerPin":"source",
+                "active":active,"issuedAt":100,"expiresAt":expires});
+            json!({"key":key,"status":body,"signature":sign_es256(&sk,canonical(&body).as_bytes()).unwrap()})
+        };
+        let mut ok = signed(true, 400);
+        assert!(active_status(&ok, "source", &trusted, 100));
+        assert!(!active_status(&ok, "source", &trusted, 99));
+        assert!(!active_status(&ok, "source", &trusted, 400));
+        assert!(!active_status(&ok, "other", &trusted, 101));
+        assert!(!active_status(&ok, "source", "other", 101));
+        assert!(!active_status(&signed(true, 401), "source", &trusted, 101));
+        assert!(!active_status(&signed(false, 400), "source", &trusted, 101));
+        ok["status"]["expiresAt"] = json!(399);
+        assert!(!active_status(&ok, "source", &trusted, 101));
+    }
 }

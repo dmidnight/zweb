@@ -19,7 +19,7 @@ type Application={
   beneficiary?:Beneficiary,
   id:string,offerId:string,title:string,credentialType:string,amount:string,subject:string,reference?:string,
   status:'review'|'proof'|'challenge'|'eligible'|'issued'|'rejected'|'revoked',
-  mine:boolean,canReview:boolean,rated:boolean,createdAt:string
+  mine:boolean,canReview:boolean,rated:boolean,createdAt:string,paidAwaitingProof?:boolean
 }
 type Credential={
   id:string,applicationId:string,credentialType:string,organization:string,
@@ -353,6 +353,8 @@ function Marketplace({user}:{user:string}){
             <button className="btn danger" disabled={busy} onClick={()=>submit('revoke',{applicationId},'Credential revoked.')}>Revoke credential</button>
           </div>}
           {a.mine&&a.status==='review'&&<p>Waiting for review by the issuer.</p>}
+          {a.mine&&a.paidAwaitingProof&&<p role="status">Payment confirmed. Refresh your age proof and claim without paying again. If the issuer remains unavailable, contact the provider with your receipt.</p>}
+          {a.mine&&a.status==='eligible'&&ages.includes(a.credentialType)&&<p>Claim within five minutes of proving and before UTC midnight. Refresh Applications if a new proof is needed.</p>}
           {a.mine&&a.status==='proof'&&<MarketAge applicationId={applicationId} userId={user} refresh={refresh}/>}
           {a.mine&&a.status==='challenge'&&<>
             <p>Use an address you control. The issuer and its delivery provider will receive it. The credential proves receipt at a point in time.</p>
@@ -374,7 +376,7 @@ function Marketplace({user}:{user:string}){
             <button className="btn small" onClick={()=>download('private-opening.json',JSON.stringify(challenge))}><Download size={15}/>Save private opening</button>
           </div>}
           {a.mine&&a.status==='eligible'&&!s.orders.some(row=>row.kind==='purchase'&&row.id===a.id)&&<div>
-            <button className="btn primary" disabled={busy||(a.amount!=='0'&&!routeMatches(user,a))} onClick={()=>submit('claim',{applicationId},a.amount==='0'?'Credential issued. Open Credentials to download it.':'Invoice created. Complete payment to receive your credential.')}>Claim credential</button>
+            <button className="btn primary" disabled={busy||(a.amount!=='0'&&!routeMatches(user,a))} onClick={()=>submit('claim',{applicationId},a.amount==='0'||a.paidAwaitingProof?'Credential issued. Open Credentials to download it.':'Invoice created. Complete payment to receive your credential.')}>Claim credential</button>
           </div>}
           {a.mine&&a.status==='issued'&&(a.rated?<p>Rating submitted.</p>:
             <form className="mk-line" onSubmit={form(f=>submit('rate',{applicationId,stars:Number(field(f,'stars'))},'Rating submitted.'))}>

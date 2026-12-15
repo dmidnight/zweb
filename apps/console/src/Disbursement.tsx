@@ -12,9 +12,10 @@ type Instruction={network:string,asset:string,profile:string,threshold:number,id
 export type Spend={
   id:string,digest:string,package:Instruction,approvals:string[],proposer:string,createdAt:string,
   status:'pending'|'approved'|'exported'|'expired'|'cancelled'|'settled',
+  migration?:string
   receipt?:{transaction:string,fee:string}
 }
-type Props={vault:Vault,userId:string,payments:Spend[],owner:boolean,refresh:()=>Promise<void>,observerReady:boolean,chainHeight:number|null}
+type Props={vault:Vault,successor?:(Vault&{migrationReady?:boolean,address?:string,predecessor?:string}),userId:string,payments:Spend[],owner:boolean,refresh:()=>Promise<void>,observerReady:boolean,chainHeight:number|null}
 const base='/api/treasury/spend/'
 const zats='[1-9][0-9]{0,15}'
 const amount=(value:string)=>BigInt(value).toLocaleString()+' zats'
@@ -36,9 +37,9 @@ function save(s:Spend){
 function value(data:FormData,key:string){return String(data.get(key)??'').trim()}
 
 export default function Disbursement(props:Props){
-  return <Panel {...props} key={JSON.stringify([props.userId,props.vault.id,props.vault.digest])}/>
+  return <Panel {...props} key={JSON.stringify([props.userId,props.vault.id,props.vault.digest,props.vault.status,props.successor?.digest,props.successor?.migrationReady])}/>
 }
-function Panel({vault:v,payments,userId,owner,refresh,observerReady,chainHeight}:Props){
+function Panel({vault:v,successor,payments,userId,owner,refresh,observerReady,chainHeight}:Props){
   const [open,show]=useState(false)
   const [busy,wait]=useState(false)
   const [error,fail]=useState('')
@@ -54,7 +55,10 @@ function Panel({vault:v,payments,userId,owner,refresh,observerReady,chainHeight}
   },[])
   const rows=payments.filter(s=>s.package.vault===v.id&&s.package.realm===v.realm)
   const signer=v.signers.includes(userId)
-  const active=signer&&v.status==='active'
+  const target=v.status==='frozen'&&successor?.migrationReady&&successor.status==='pending'&&
+    successor.realm===v.realm&&successor.predecessor===v.id&&validAddress(successor.address??'')?successor:undefined
+  const active=signer&&(v.status==='active'||!!target)
+  const eligible=(s:Spend)=>active&&(target?s.migration===target.id&&s.package.recipient===target.address:!s.migration)
   const scope={realm:v.realm,vaultId:v.id}
   async function submit(op:string,fields:Record<string,unknown>,prior?:Spend){
     if(lock.current)return
@@ -62,9 +66,12 @@ function Panel({vault:v,payments,userId,owner,refresh,observerReady,chainHeight}
     wait(true);fail('');note('')
     try{
       if(prior&&!checked(prior,v))throw Error('Payment integrity check failed.')
+      if(op==='propose'&&(!active||target&&fields.recipient!==target.address))throw Error('The proposal must use the current vault destination.')
+      if(prior&&(op==='handoff'||op==='approve')&&!eligible(prior))throw Error('This instruction is unavailable under the current vault policy.')
       const {spend}: {spend:Spend}=await command(base+op,{...scope,...fields,...(prior?{id:prior.id,digest:prior.digest}:{})})
       if(!mounted.current)return
       if(!checked(spend,v)||prior&&spend.digest!==prior.digest)throw Error('Unexpected payment response. Refresh before retrying.')
+      if((op==='propose'||op==='handoff'||op==='approve')&&!eligible(spend))throw Error('The payment does not match the current vault policy. Refresh before continuing.')
       if(op==='propose'&&Object.entries(fields).some(([k,x])=>spend.package[k as keyof Instruction]!==x))throw Error('Payment terms changed. Inspect the proposal before authorizing.')
       if(op==='handoff'){
         if(spend.status!=='exported'||Date.parse(spend.package.expiresAt)<=Date.now())throw Error('No live signing package available.')
@@ -83,6 +90,7 @@ function Panel({vault:v,payments,userId,owner,refresh,observerReady,chainHeight}
     const recipient=value(data,'recipient'),reason=value(data,'reason')
     const amount=value(data,'amount'),maxFee=value(data,'maxFee')
     const expiryHeight=Number(value(data,'expiryHeight'))
+    if(target&&recipient!==target.address)return fail('Only the registered successor address is allowed.')
     if(!validAddress(recipient))return fail('Use a valid shielded Zcash mainnet address with a single Orchard receiver.')
     if(!reason)return fail('Explain this payment.')
     if(BigInt(amount)+BigInt(maxFee)>BigInt(v.dailyLimit))return fail('The amount and fee together exceed the vault limit.')
@@ -92,13 +100,19 @@ function Panel({vault:v,payments,userId,owner,refresh,observerReady,chainHeight}
   }
   if(!active&&!rows.length)return null
   return <section className="disburse">
-    <div className="dis-line"><h3>Outgoing payments</h3>
-      {active&&<button className="btn small" disabled={busy} type="button" onClick={()=>{show(!open);review(undefined);fail('');note('')}}>{open?'Close proposal':<><Plus size={15}/>Propose payment</>}</button>}
+    <div className="dis-line"><h3>Outgoing payments · {v.name}</h3>
+      {active&&<button className="btn small" disabled={busy} type="button" onClick={()=>{show(!open);review(undefined);fail('');note('')}}>{open?'Close proposal':<><Plus size={15}/>{target?'Propose migration transfer':'Propose payment'}</>}</button>}
     </div>
+    {target&&<div className="dis-form">
+      <strong>Migration to {target.name}</strong>
+      <p>Only the successor can receive funds. Check its address on each device. The original quorum and spending limit still apply. Use the external wallet to sign and broadcast, then reconcile each transfer here.</p>
+      <div>Successor policy digest<code>{target.digest}</code></div>
+      <div>Successor address<code>{target.address}</code></div>
+    </div>}
     {!observerReady&&active&&<p>Configure the settlement observer to enable signing package export.</p>}
     {active&&open&&<form onSubmit={propose}>
       <fieldset disabled={busy||!!draft} className="dis-form">
-        <label>Shielded recipient<input required autoComplete="off" name="recipient" placeholder="u1…" maxLength={106}/></label>
+        <label>Shielded recipient<input required autoComplete="off" name="recipient" readOnly={!!target} defaultValue={target?.address} placeholder="u1…" maxLength={106}/></label>
         <div className="dis-pair">
           <label>Amount in zatoshis<input name="amount" required inputMode="numeric" pattern={zats}/></label>
           <label>Maximum fee in zatoshis<input name="maxFee" required inputMode="numeric" pattern={zats}/></label>
@@ -129,6 +143,7 @@ function Panel({vault:v,payments,userId,owner,refresh,observerReady,chainHeight}
         <summary>{amount(p.amount)} · {s.status} · {s.approvals.length} of {v.threshold} approvals</summary>
         <div className="dis-form">
           <strong>{p.reason}</strong>
+          {s.migration&&<div>Successor vault ID<code>{s.migration}</code></div>}
           <div>Recipient<code>{p.recipient}</code></div>
           <p>Fee ceiling {amount(p.maxFee)} · Expires at block {p.expiryHeight} or {p.expiresAt}</p>
           <div>Instruction digest<code>{s.digest}</code></div>
@@ -136,9 +151,9 @@ function Panel({vault:v,payments,userId,owner,refresh,observerReady,chainHeight}
           {expired&&['approved','pending','exported'].includes(s.status)&&<p>Signing window closed. Reconcile any prior transfer before proposing a replacement.</p>}
           {exported&&<p>Do not initiate another payment. Confirm this digest on each signer’s own device before signing offline. Keep the package private.</p>}
           <div className="dis-line">
-            {active&&!expired&&s.status==='pending'&&!s.approvals.includes(userId)&&<button className="btn primary" disabled={busy} onClick={()=>submit('approve',{},s)}>Approve payment</button>}
-            {active&&!expired&&(s.status==='approved'||exported)&&<button className="btn" disabled={busy||!observerReady} onClick={()=>exported?save(s):submit('handoff',{},s)}><Download size={15}/>{exported?'Download again':'Export signing package'}</button>}
-            {(owner||signer)&&['pending','approved'].includes(s.status)&&<button className="btn danger" disabled={busy} onClick={()=>submit('cancel',{},s)}>Cancel payment</button>}
+            {eligible(s)&&!expired&&s.status==='pending'&&!s.approvals.includes(userId)&&<button className="btn primary" disabled={busy} onClick={()=>submit('approve',{},s)}>Approve payment</button>}
+            {eligible(s)&&!expired&&(s.status==='approved'||exported)&&<button className="btn" disabled={busy||!observerReady} onClick={()=>exported?save(s):submit('handoff',{},s)}><Download size={15}/>{exported?'Download again':'Export signing package'}</button>}
+            {(owner||signer)&&['pending','approved','expired'].includes(s.status)&&<button className="btn danger" disabled={busy} onClick={()=>submit('cancel',{},s)}>Cancel payment</button>}
           </div>
           {exported&&(owner||signer)&&<form className="dis-form" onSubmit={e=>{
             e.preventDefault()

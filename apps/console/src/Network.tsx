@@ -10,9 +10,9 @@ import './network.css'
 
 type NodeInfo={
   enabled:boolean, peerId?:string,addresses?:string[],connections?:number,
-  mode?:string,providing?:number,replicas?:number
+  mode?:string,providing?:number,replicas?:number,peerStoreHealthy?:boolean
 }
-type Verified={bundle:Bundle,providers:number,state:ReturnType<typeof verify>,pinned:boolean}
+type Verified={bundle:Bundle,providers:number,headProviders:number,state:ReturnType<typeof verify>,pinned:boolean}
 
 function exportHistory(bundle:Bundle){
   const url=URL.createObjectURL(new Blob([JSON.stringify(bundle)+'\n'],{type:'application/json'}))
@@ -40,9 +40,9 @@ function Lookup({userId}:{userId:string}){
       const key='zweb.lookup/'+hash([userId,did])
       // Keep untrusted discoveries separate from the controller’s own pins.
       const prior=localStorage.getItem(key)
-      const response:{bundle:unknown,providers:number,status?:string}=await api('/api/network/resolve',{did,...(prior?{pin:prior}:{})})
+      const response:{bundle:unknown,providers:number,headProviders:number,status?:string}=await api('/api/network/resolve',{did,...(prior?{pin:prior}:{})})
       if(response.status==='conflicted')throw Error('Conflicting signed histories. Confirm the latest event with the controller.')
-      if(!Number.isSafeInteger(response.providers)||response.providers<0)throw Error('Invalid provider response.')
+      if(!Number.isSafeInteger(response.providers)||response.providers<0||!Number.isSafeInteger(response.headProviders)||response.headProviders<0||response.headProviders>response.providers)throw Error('Invalid provider response.')
       const selected=resolve(did,[response.bundle],prior??undefined)
       if(selected.status!=='self-certified')throw Error('Could not verify this history. It may be stale, unrelated or inconsistent.')
       const {bundle}=selected
@@ -53,7 +53,7 @@ function Lookup({userId}:{userId:string}){
       if(own)verify(bundle,own)
       if(latest&&latest!==prior)verify(bundle,latest)
       localStorage.setItem(key,state.head)
-      setResult({bundle,state,providers:response.providers,pinned:!!(digest||prior||own||latest)})
+      setResult({bundle,state,providers:response.providers,headProviders:response.headProviders,pinned:!!(digest||prior||own||latest)})
     }catch(e){setError(errorMessage(e))}
     finally{setBusy(false)}
   }
@@ -71,8 +71,10 @@ function Lookup({userId}:{userId:string}){
         <h2 className="net-success" role="status"><CheckCircle2 size={18}/> Verified locally</h2>
         <button className="btn small" onClick={()=>exportHistory(result.bundle)}><Download size={15}/>Export history</button>
       </div>
-      <div><h3>Key version {result.state.version} · {result.providers} {result.providers===1?'provider':'providers'}</h3>
+      <div><h3>Key version {result.state.version} · {result.headProviders} {result.headProviders===1?'peer':'peers'} returned this version</h3>
         <code>{result.state.did}</code></div>
+      {!result.headProviders&&<p role="status">Showing a local copy. No remote peer returned this version.</p>}
+      {result.providers>result.headProviders&&<p>{result.providers-result.headProviders===1?'One peer returned an older version.':(result.providers-result.headProviders)+' peers returned older versions.'}</p>}
       <div><strong>Latest observed event</strong><code>{result.state.head}</code></div>
       <p>{result.pinned?'The history includes the expected event.':'First lookup. Compare this digest with the controller independently.'} Signatures establish key succession. Other peers could have newer or conflicting events.</p>
       <h3>DID document</h3>
@@ -111,6 +113,7 @@ export default function Network({user}:{user:{id:string}}){
         <div><dt>Providing</dt><dd>{info.providing??'—'}</dd></div>
         <div><dt>Replicas</dt><dd>{info.replicas??'—'}</dd></div>
       </dl>
+      {info.peerStoreHealthy===false&&<p role="alert">Could not save peer addresses. Check the node's storage before restarting.</p>}
       {!info.connections&&<p>There are no active peer connections. Remote results depend on reachable bootstrap peers and providers.</p>}
       <details><summary>Peer ID and listening addresses</summary>
         <code>{info.peerId}</code>{info.addresses?.map(a=><code key={a}>{a}</code>)}

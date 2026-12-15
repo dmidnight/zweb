@@ -1,3 +1,6 @@
+import ClientVault from './ClientVault'
+import {readJSON} from './RecoveryUnlock'
+import {unlockStorage} from '../../../packages/identity/wallet-archive.ts'
 import {useEffect,useRef,useState,type FormEvent} from 'react'
 import {Download,LockKeyhole,RefreshCw,ShieldCheck,Trash2,Upload} from 'lucide-react'
 import {decryptFile,encryptFile,fileLimit,fingerprint,recordID,verifyReceipt,type RecordItem,type Scope} from '../../../packages/dwn/index.ts'
@@ -67,6 +70,11 @@ export default function Storage({user}:{user:{id:string}}){
   const timer=setInterval(()=>{if(!document.hidden)void refresh()},30000)
   return ()=>{clearInterval(timer);epoch.current++}
  },[user.id])
+ async function fileSecret(fields:FormData){
+  const daily=fields.get('daily')
+  const phrase=String(fields.get('phrase'))
+  return daily instanceof File&&daily.name ? unlockStorage(user.id,await readJSON(daily),phrase) : phrase
+ }
  async function run(fn:()=>Promise<void>){
   if(busy)return
   pending(true);report('');say('')
@@ -84,7 +92,7 @@ export default function Storage({user}:{user:{id:string}}){
    let ciphertext=retry.current?.file===file?retry.current.ciphertext:undefined
    if(!ciphertext){
     const bytes=new Uint8Array(await file.arrayBuffer())
-    try{ciphertext=await encryptFile(file.name,bytes,phrase)}finally{bytes.fill(0)}
+    try{ciphertext=await encryptFile(file.name,bytes,await fileSecret(params))}finally{bytes.fill(0)}
     retry.current={file,ciphertext}
    }
    const item:RecordItem=await command('/api/dwn/write',{ciphertext})
@@ -103,7 +111,7 @@ export default function Storage({user}:{user:{id:string}}){
  }
  function action(event:FormEvent<HTMLFormElement>,selection:Tool){
   event.preventDefault()
-  const phrase=new FormData(event.currentTarget).get('phrase')
+  const params=new FormData(event.currentTarget)
   void run(async()=>{
    const {item,kind}=selection
    if(kind==='delete'&&data){
@@ -111,8 +119,8 @@ export default function Storage({user}:{user:{id:string}}){
     if(removed.id!==item.id||!removed.deleted)throw Error('Deletion could not be confirmed.')
     await verifyReceipt(removed,data.scope)
     say('Record deleted.');await refresh()
-   }else if(typeof phrase==='string'){
-    const file=await decryptFile(item.id,await read(item),phrase)
+   }else if(kind==='download'){
+    const file=await decryptFile(item.id,await read(item),await fileSecret(params))
     try{save(file.name,new Blob([file.bytes],{type:'application/octet-stream'}))}finally{file.bytes.fill(0)}
     say('File decrypted on this device.')
    }
@@ -135,10 +143,12 @@ export default function Storage({user}:{user:{id:string}}){
      <code>{fingerprint(data.scope.publicKeyJwk)}</code>
     </details>
    </section>
-   <form className="card stack" onSubmit={upload} onChange={()=>{retry.current=undefined}} autoComplete="off">
+   <ClientVault key={user.id} wallet={user.id} records={rows} scope={data.scope} offline={!!network} refresh={refresh}/>
+   <form className="card stack" method="dialog" onSubmit={upload} onChange={()=>{retry.current=undefined}} autoComplete="off">
     <h2><LockKeyhole size={18}/> Store a file</h2>
-    <p>The browser encrypts the file and its name before upload. The node sees the size and upload time. Keep a unique passphrase in your password manager. Losing it makes this file unreadable.</p>
+    <p>The browser encrypts the file and its name before upload. The node sees the size and upload time. Select a daily key from your wallet kit and enter its passphrase below for recoverable files. Otherwise keep a unique file passphrase. Wallet recovery cannot restore a forgotten file passphrase.</p>
     <label>Choose file<input type="file" required name="file" disabled={busy} onChange={e=>select(e.currentTarget.files?.[0]?.size)}/></label>
+    <label>Optional daily key for upload<input type="file" accept=".json" name="daily" disabled={busy}/></label>
     <div className="z-storage-pair">
      <label>Encryption passphrase<input name="phrase" type="password" required minLength={14} autoComplete="new-password" disabled={busy}/></label>
      <label>Confirm passphrase<input name="confirm" type="password" required minLength={14} autoComplete="new-password" disabled={busy}/></label>
@@ -157,8 +167,8 @@ export default function Storage({user}:{user:{id:string}}){
       <div className="row">{(['download','delete'] as const).map(kind=><button key={kind} className="btn small" disabled={busy||!!network} onClick={()=>{open({item,kind});report('');say('')}}>
        {kind==='download'?<><Download size={15}/>Download</>:<><Trash2 size={15}/>Delete</>}</button>)}</div>
      </div>
-     {tool?.item.id===item.id&&<form key={tool.kind} className="stack z-storage-action" onSubmit={e=>action(e,tool)}>
-      {tool.kind==='download'?<label>Decryption passphrase<input required name="phrase" type="password" autoComplete="off"/></label>
+     {tool?.item.id===item.id&&<form method="dialog" key={tool.kind} className="stack z-storage-action" onSubmit={e=>action(e,tool)}>
+      {tool.kind==='download'?<><label>Optional daily key for download<input type="file" name="daily" accept=".json"/></label><label>Decryption passphrase<input required name="phrase" type="password" autoComplete="off"/></label></>
        :<p>Delete this encrypted file from this node? You cannot undo this. The deletion receipt remains in the log.</p>}
       <div className="row"><button disabled={busy||!!network} className={'btn '+(tool.kind==='delete'?'danger':'primary')}>{tool.kind==='delete'?'Confirm deletion':'Decrypt and download'}</button>
        <button disabled={busy} className="btn" type="button" onClick={()=>open(undefined)}>Cancel</button></div>
