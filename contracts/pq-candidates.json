@@ -1090,7 +1090,7 @@
     },
     {
       "name": "payments",
-      "implementation": "zweb.candidate.payments/1#sha256:88108433b7eb80637a5f36b0d56447150dc6f3dc18f452cb3ff277b5c3368fd8",
+      "implementation": "zweb.candidate.payments/1#sha256:ba92dc545fb1153a0cb56ca8e620d0f16d5874c07d4c44f91885028e3c300e46",
       "files": [
         [
           "apps/console/src/Lease.tsx",
@@ -1222,7 +1222,7 @@
         ],
         [
           "scripts/edge-lease.ts",
-          "9223a9eef06cd092b7cd1ec536ae939d842a65812dd984dbb9a3675f12e3f553"
+          "ff0ab3e9527e66a42099ee4671c41b3f720c94f76e6fef306b84f04df7e78f54"
         ],
         [
           "scripts/pq-payments.ts",

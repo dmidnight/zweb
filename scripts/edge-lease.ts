@@ -52,6 +52,30 @@ try{
   const name='offline-'+crypto.randomUUID()
   const sensitive=[name],errors=new Set<string>()
   page.on('pageerror',()=>errors.add('Unexpected browser error.'))
+  // Chromium sometimes discards a streamed response before the debugger
+  // can read its body. Observe a clone in this disposable page, leaving
+  // the actual requests, CORS checks and application's stream untouched.
+  await page.addInitScript(prefix=>{
+    const copies=new Map<string,Promise<string>>()
+    Object.defineProperty(window,'leaseReplies',{value:copies})
+    const host:Window=window
+    const send=host.fetch.bind(host)
+    host.fetch=async (input,options)=>{
+      const response=await send(input,options)
+      if(response.url.startsWith(prefix)&&typeof options?.body==='string'){
+        const {nonce}=JSON.parse(options.body)
+        copies.set(nonce,response.clone().text())
+      }
+      return response
+    }
+  },base)
+  type Observed=Window & typeof globalThis & {leaseReplies:Map<string,Promise<string>>}
+  async function result<T>(response:Reply):Promise<T>{
+    const {nonce}=response.request().postDataJSON() as Envelope
+    const found=await page.waitForFunction(id=>(window as Observed).leaseReplies.get(id),nonce)
+    try{return JSON.parse((await found.jsonValue())!) as T}
+    finally{await found.dispose()}
+  }
   await page.context().addCookies([{url:provider,name:'ambient',value:crypto.randomUUID()}])
   await page.context().route('**/*',async route=>{
     const req=route.request(),url=new URL(req.url())
@@ -110,7 +134,7 @@ try{
       await page.locator('.lease').getByRole('button',{name:button,exact:true}).and(page.locator(':enabled')).waitFor()
     const [r]=await Promise.all([reply('status'),click(button)])
     assert.deepEqual(await signed(r),{})
-    const state=await r.json() as Status
+    const state=await result<Status>(r)
     assert.equal(state.storageMode,'hosted')
     assert.equal(state.freeBytes,0)
     return state
@@ -126,7 +150,7 @@ try{
   async function grant(){
     await field('Renewal periods').fill('2')
     const r=await command('grant','Authorize agent')
-    const auth=await r.json() as {token:string,renewUrl:string,cycles:number,plan:Plan}
+    const auth=await result<{token:string,renewUrl:string,cycles:number,plan:Plan}>(r)
     assert(/^[a-zA-Z0-9_-]{43}$/.test(auth.token))
     sensitive.push(auth.token)
     assert.equal(auth.cycles,2)
@@ -206,7 +230,7 @@ try{
 
   // The browser can also order and reconcile an invoice with no workspace.
   const order=await command('order','Renew lease')
-  const {order:second}=await order.json() as {order:Order}
+  const {order:second}=await result<{order:Order}>(order)
   assert.notEqual(first.id,second.id)
   assert.notEqual(offer(first).payTo,offer(second).payTo)
   await replay(order)
@@ -216,7 +240,7 @@ try{
   const submitting=authState(page).assertions
   const [quote,pending]=await Promise.all([reply('pay',402),reply('pay',202),click('Verify payment')])
   assert.deepEqual(await signed(quote,402),{id:second.id})
-  assert.deepEqual(await quote.json(),second.required)
+  assert.deepEqual(await result(quote),second.required)
   assert.deepEqual(await signed(pending,202),{id:second.id,payment:payment(second,unknown)})
   assert.equal(authState(page).assertions,submitting+1)
   assert.equal((await status()).expiresAt,initial.receipt.expiresAt)
@@ -225,7 +249,7 @@ try{
   assert.deepEqual(await signed(correct),{id:second.id,transaction:tx2})
   assert.deepEqual(await signed(verified),{id:second.id})
   assert.equal(authState(page).assertions,submitting+2)
-  const final=await verified.json() as {receipt:Receipt}
+  const final=await result<{receipt:Receipt}>(verified)
   receipt(final.receipt,second,tx2)
   assert.equal(final.receipt.startsAt,initial.receipt.expiresAt)
   await page.locator('.lease details pre').filter({hasText:tx2}).waitFor({state:'attached'})
