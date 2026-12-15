@@ -5,7 +5,7 @@ import {join} from 'node:path'
 
 const files=['-f','compose.yaml','-f','compose.zakura.yaml']
 function docker(args:string[], expectFailure=false){
-  const result=Bun.spawnSync(['docker',...args],{cwd:join(import.meta.dir,'..'),timeout:180000,stdin:'ignore'})
+  const result=Bun.spawnSync(['docker',...args],{cwd:join(import.meta.dir,'..'),timeout:270000,stdin:'ignore'})
   const output=result.stdout.toString().trim()
   if(result.success===expectFailure)throw Error(result.stderr.toString()||'Unexpected Docker command status')
   return expectFailure ? output+' '+result.stderr.toString() : output
@@ -27,11 +27,11 @@ function status(stack:string[]){
     supportedThrough:3728739,branch:chain.consensus?.chaintip}
 }
 
-// Some Compose versions omit a second bridge on recreation. Only repair the
-// wallet membership on the node's already-attached, project-owned bridge.
-function verifyWallet(stack:string[]){
+// On recreation Compose can omit either wallet bridge. Only restore a link
+// from the corresponding single-network service in this Compose project.
+function ensureBridge(stack:string[],peer:'db'|'zakura'){
   function service(name:string){
-    const id=docker([...stack,'ps','-q',name])
+    const id=docker([...stack,'ps','-a','-q',name])
     assert.match(id,/^[0-9a-f]{12,64}$/, 'Expected one running '+name)
     const project=docker(['inspect','--format','{{index .Config.Labels "com.docker.compose.project"}}',id])
     assert.match(project,/^[a-z0-9][a-z0-9_-]*$/)
@@ -40,22 +40,28 @@ function verifyWallet(stack:string[]){
   function networks(id:string):Record<string,{NetworkID:string}>{
     return JSON.parse(docker(['inspect','--format','{{json .NetworkSettings.Networks}}',id]))
   }
-  const node=service('zakura'), web=service('web')
-  assert.equal(web.project,node.project)
-  const name=node.project+'_zakura-rpc'
-  const links=networks(node.id)
+  const anchor=service(peer), web=service('web')
+  assert.equal(web.project,anchor.project)
+  const bridge=peer==='db'?'default':'zakura-rpc'
+  const name=anchor.project+'_'+bridge
+  const links=networks(anchor.id)
   assert.deepEqual(Object.keys(links),[name])
   const network=links[name].NetworkID
   assert.match(network,/^[0-9a-f]{64}$/)
   const labels=JSON.parse(docker(['network','inspect','--format','{{json .Labels}}',network]))
-  assert.equal(labels['com.docker.compose.project'],node.project)
-  assert.equal(labels['com.docker.compose.network'],'zakura-rpc')
+  assert.equal(labels['com.docker.compose.project'],anchor.project)
+  assert.equal(labels['com.docker.compose.network'],bridge)
   const missing=!networks(web.id)[name]
   if(missing){
     docker(['network','connect',network,web.id])
-    console.log('Restored the wallet connection to its private Zakura bridge.')
+    console.log('Restored wallet connection to '+bridge+'.')
   }
   assert.equal(networks(web.id)[name]?.NetworkID,network)
+  return {missing,web}
+}
+
+function verifyWallet(stack:string[]){
+  const {missing,web}=ensureBridge(stack,'zakura')
   // The wallet's actual cookie, DNS and RPC path must work even during sync.
   const probe=Bun.spawnSync(['docker','exec',web.id,'zweb-node','zcash-tip'],{timeout:30000,stdin:'ignore'})
   if(probe.success){
@@ -70,11 +76,18 @@ function verifyWallet(stack:string[]){
   return {missing,synced:probe.success}
 }
 
+function waitForStack(stack:string[]){
+  const {missing,web}=ensureBridge(stack,'db')
+  if(missing)docker(['restart',web.id])
+  docker([...stack,'up','-d','--no-build','--no-recreate','--no-deps','--wait','--wait-timeout','240','web','db','zakura','custody','witness'])
+}
+
 function up(){
   const stack=['compose','-f','compose.yaml','-f','compose.node.yaml','-f','compose.zakura.yaml']
-  const start=Bun.spawnSync(['docker',...stack,'up','-d','--build','--wait'],{
+  const start=Bun.spawnSync(['docker',...stack,'up','-d','--build'],{
     cwd:join(import.meta.dir,'..'),stdin:'ignore',stdout:'inherit',stderr:'inherit'})
   assert(start.success,'Compose startup failed')
+  waitForStack(stack)
   verifyWallet(stack)
 }
 
@@ -90,11 +103,6 @@ function isolatedTest(){
   default:
     internal: true
 services:
-  web:
-    entrypoint: ["sleep","300"]
-    restart: "no"
-    healthcheck:
-      disable: true
   zakura:
     restart: "no"
     healthcheck:
@@ -107,9 +115,13 @@ services:
     assert.equal(status(stack).peers,0)
     docker([...stack,'exec','-T','zakura','curl','-fsS','--max-time','5','-H','Content-Type: application/json','-d',
       '{"jsonrpc":"2.0","id":1,"method":"getinfo","params":[]}','http://127.0.0.1:8232'],true)
-    docker([...stack,'up','--no-deps','--no-build','-d','web'])
+    docker([...stack,'up','--no-build','-d','web'])
+    waitForStack(stack)
     verifyWallet(stack)
     const web=docker([...stack,'ps','-q','web'])
+    docker(['network','disconnect',project+'_default',web])
+    waitForStack(stack)
+    assert.equal(ensureBridge(stack,'db').missing,false)
     docker(['network','disconnect',project+'_zakura-rpc',web])
     assert.deepEqual(verifyWallet(stack),{missing:true,synced:false})
     assert.deepEqual(verifyWallet(stack),{missing:false,synced:false})
