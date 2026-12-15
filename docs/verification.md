@@ -15,6 +15,12 @@ Run `bun run test` for fixtures and `bun run check:formal` with Z3 on PATH for t
 
 These are checks of individual constraints. They do not prove a distributed service, implementation or protocol secure. The paired examples should change when the corresponding rule changes. Record both successful and failing traces.
 
+## Wallet evidence
+
+For the [wallet independence exercise](acceptance.md#wallet-independence), test the [DID wallet](did-wallet.md) with independent clients and provider stores. Retain the build identities, verified history and service heads, device public key fingerprints, authorization scope, receipt checks, before and after content digests and denial results in the protected review packet. Document which endpoints were unreachable and prove the replacement client could start without the original host. Record the last authority update each provider actually observed. Show what happens to an offline replica that missed a revocation.
+
+Separate simulated authenticators, distinct profiles on one machine, physical devices and independently implemented clients in the results. Only the corresponding test supports each claim. Exclude QR payloads, secret keys, reusable capabilities, private record contents and live endpoint inventories from published evidence.
+
 ## Which formal method to use
 
 **Executable vectors** are mandatory for interoperability. Maintain independent implementations of contested decisions and compare outputs on the same clocked input. Include refusals, incomplete evidence and counterexamples. The checked-in example evaluators are illustrative subsets. They cannot substitute for agreement between independent implementations.

@@ -28,7 +28,9 @@ Run `bun run readiness` to see which [acceptance gates](docs/production-readines
 
 ## How Zweb works
 
-**Specification 1.4 · 15 December 2026**
+**Specification 1.5 · 15 December 2026**
+
+The [DID-native wallet specification](docs/did-wallet.md) defines local ownership, independently authorized devices, private and public service discovery, and replaceable storage. A hosted workspace can issue a session for its own business operations. That session cannot control the wallet.
 
 An organization defines the outcomes it wants, the actions that may advance them, who may act, and what evidence counts. The system coordinates execution and preserves enough history for an independent party to explain a decision, challenge it and verify what changed. A replacement model, employee or application can pick up the work without inheriting unbounded authority.
 

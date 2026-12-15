@@ -1,19 +1,34 @@
 # Wallet access, recovery and encrypted files
 
-**Link a second trusted device while you can still sign in.** Either device can enroll a replacement. Each has its own passkey and ML-DSA-65 signing key. They share the wallet ID and a random storage key that opens existing files and notes. You can link devices without downloading a kit.
+**Pair a second trusted device before you lose the first one.** In the [DID wallet design](did-wallet.md), a phone and a Mac can run independently distributed clients. Each controls its own signing and key establishment material. A passkey or biometric check authorizes local use. A passkey synchronized to another computer alone cannot reconstruct the wallet.
 
-| Situation | What to do |
-| --- | --- |
-| You already enrolled this browser or app profile | Choose **Sign in with passkey**. |
-| You have a working profile and want access elsewhere | [Link another device](#link-another-device). |
-| A device was lost or stolen | [Remove its passkeys](#if-a-device-is-lost) from another enrolled profile. |
-| You lost every enrolled profile | [Replace all passkeys](#replace-lost-passkeys) using a previously activated kit. Without one, the service has no supported way to restore access. |
-
-Your browser stores encrypted key material and non-exportable wrapping keys in IndexedDB. A synced passkey alone cannot replace that local state. Clearing site data, using a private window or losing the device can cost you access. Use a trusted browser with persistent storage. Code delivered by a compromised service could capture secrets even from a valid session. This client needs independent security review and physical-device exercises before consequential use.
+The following requirements describe DID wallet behavior. [Hosted workspace procedures](#hosted-workspace-access) apply only to applications using a local account registry.
 
 ## Link another device
 
-Both profiles must connect to the same wallet service at the same origin, including scheme, hostname and port. A browser and the [Mac app](../apps/desktop/README.md#first-use) can share a running service at `http://localhost:4180` on one Mac. On a different computer, `localhost` points to that computer. For separate physical devices, use one [trusted HTTPS deployment](../apps/desktop/README.md#connect-to-an-https-wallet) reachable by both from the start. Two profiles on the same machine cannot protect against losing the machine.
+1. From a device allowed to enroll another, request a short-lived pairing invitation. Scan the QR code directly with the new wallet. Treat the invitation as private. It must never expose signing seeds, raw file keys, recovery shares or an enduring access grant.
+2. The new wallet verifies the DID and history against the invitation and independent checkpoints where available. It checks signed service information. A relay, history peer or QR reader has no power to choose a trusted DWN. The clients may use different origins and different local unlock methods.
+3. The new device generates its own ML-DSA-65 signer and ML-KEM-768 key material and proves possession. Both devices authenticate the pairing exchange. Compare the confirmation information on the two devices you control. Cancel on mismatch.
+4. On the enrolled device, review exactly which data and actions the new device can access, including whether it may enroll a replacement. Approve the signed delegation. Transfer only the necessary keys, provider pins and private discovery material encrypted for that recipient. No controller or successor key leaves its custody through pairing.
+5. Verify the same DID on both devices. Turn off the first device. On the second, independently discover an authorized storage provider, prove access and open an existing encrypted record. Check that operations outside the granted rights fail. A lost reply must never issue broader rights or a second grant.
+
+Both clients need a path to exchange pairing messages. A replaceable relay may carry ciphertext. The clients do not have to share a web host, login service or session. A phone cannot reach a Mac by connecting to its own `localhost`. A second browser profile on one machine provides no protection against losing that machine.
+
+## If a device is lost
+
+Use a surviving device with revocation authority or the controller to identify and revoke the missing device’s grant. Propagate the signed change to the affected providers and verify rejection of the old authority, including any grants that depend on it. Review pending transfers and replace affected data keys for future records. A disconnected provider can only enforce changes it has learned. Follow the freshness limits in the [wallet specification](did-wallet.md).
+
+Enroll a replacement from a surviving device with sufficient authority. If every authorized device is gone, use independent [controller recovery](wallet-identity.md#rotate-recover-or-publish). DID recovery cannot recreate lost decryption keys. Keep an independent path to recover file keys and encrypted records if required. Revocation cannot erase previously delivered keys, cached plaintext or historical copies.
+
+## Hosted workspace access
+
+The instructions below cover an application’s hosted account, passkeys and account-bound exports. These procedures cannot enroll a device into the DID wallet or rotate its controller. A hosted workspace’s recovery kit remains optional.
+
+Your browser stores encrypted key material and non-exportable wrapping keys in IndexedDB. A synced passkey alone cannot replace that local state. Clearing site data, using a private window or losing the device can cost you access. Use a trusted browser with persistent storage. Code delivered by a compromised service could capture secrets even from a valid session. This client needs independent security review and physical-device exercises before consequential use.
+
+### Link hosted workspace profiles
+
+The hosted account enrollment protocol requires both profiles to reach its own application origin, including scheme, hostname and port. A browser and the [Mac app](../apps/desktop/README.md#first-use) can share a running service at `http://localhost:4180` on one Mac. On a different computer, `localhost` points to that computer. For separate physical devices, use one [trusted HTTPS deployment](../apps/desktop/README.md#connect-to-an-https-wallet) reachable by both from the start. Two profiles on the same machine cannot protect against losing the machine.
 
 1. On your signed-in device, open **Passkeys → Set up another device** and choose **Copy code**. Keep both windows open. The link lasts five minutes.
 2. On the new device, choose **Link this device**, enter the 43-character **Link code** and choose **Continue**. Check that the displayed wallet ID matches the original screen. Select **Create passkey**. Follow the prompts to create the passkey and confirm you control it.
@@ -24,15 +39,15 @@ Cancel on both devices if either screen looks wrong. If the link expires before 
 
 **Add passkey** enrolls an additional credential in the current profile. It cannot provision a different browser or app. Linking keeps your existing sessions and gives the new device access to the same account and files. A linked device with a copy of your [portable DID backup](wallet-identity.md) can use the shared storage key to unlock its active key. Keep the backup, successor shares and independent signing authorities private.
 
-## If a device is lost
+### Remove a hosted workspace passkey
 
-On another enrolled device, open **Passkeys**. Check the enrollment fingerprints and select **Remove passkey** for a credential on the lost device. Approve with a different enrolled passkey. Removal signs you out everywhere. Sign back in and repeat for any additional credentials on the lost device. The last passkey cannot be removed. Link a replacement device while you still have access.
+On another enrolled workspace profile, open **Passkeys**. Check the enrollment fingerprints and select **Remove passkey** for a credential on the lost device. Approve with a different enrolled passkey. Removal signs you out everywhere. Sign back in and repeat for any additional credentials on the lost device. The last passkey cannot be removed. Link a replacement device while you still have access.
 
 Revocation blocks future wallet access with that credential. It cannot erase a passkey from its provider, wipe a lost device or withdraw copies of the storage key and decrypted files. Treat those copies as exposed if the device is compromised. Review delegated permissions and protect sensitive data under new keys where appropriate.
 
 ## Prepare a kit
 
-A kit is optional. Activate one if you need a fallback after losing every device or want to [decrypt exported files offline](#decrypt-an-export-without-the-service). It protects the same storage key, including access to files saved before you created the kit.
+This kit protects the hosted workspace account and its file key. Activate one if you need a fallback after losing every device or want to [decrypt exported files offline](#decrypt-an-export-without-the-service). It protects the same storage key, including access to files saved before you created the kit.
 
 1. Open **Passkeys → Wallet recovery → Set up wallet recovery**. For an existing kit, select **Replace recovery kit**.
 2. Select **Prepare wallet kit** and confirm with your passkey. Download the encrypted archive and three wallet shares. Each share is sensitive. Keep the three shares in separate secure places and back up the archive independently. Avoid synced folders and remove redundant copies from Downloads and trash.
@@ -43,7 +58,7 @@ Anyone holding the archive and two shares can read exported files protected by t
 
 ## Replace lost passkeys
 
-While signed out on the original service, select **Recover with wallet kit**. Choose your archive and any two matching shares, then **Open wallet archive**. Check the account ID and service. Select **Replace all passkeys**, create a new passkey and confirm possession. Keep your separate signing device available if you enabled witnessed approvals.
+While signed out on the original workspace, select **Recover with wallet kit**. Choose your archive and any two matching shares, then **Open wallet archive**. Check the account ID and service. Select **Replace all passkeys**, create a new passkey and confirm possession. Keep your separate signing device available if you enabled witnessed approvals.
 
 A successful replacement consumes the account recovery authority and revokes the previous passkeys and sessions. The wallet restores the file key locally. Link a second device again and activate a fresh kit if you still want the fallback. Review external grants, agent access and affected organizational roles separately. See the [account protocol](account-recovery.md) for replay rules and authority boundaries.
 
@@ -51,7 +66,7 @@ If the connection drops after replacement, try signing in with the new passkey i
 
 ## Decrypt an export without the service
 
-To make a backup, open the details for a file or note and select **Export ciphertext**. Keep the downloaded JSON unchanged. Reformatting the JSON or sorting its keys breaks the streaming format.
+For a hosted workspace export, open the details for a file or note and select **Export ciphertext**. Keep the downloaded JSON unchanged. Reformatting the JSON or sorting its keys breaks the streaming format.
 
 To recover, use a trusted checkout with dependencies installed, disconnect from the network and work on a private encrypted volume. Specify a new output path on a filesystem that supports hard links and has room for the decrypted file.
 
@@ -65,6 +80,6 @@ Plaintext is staged with restrictive Unix permissions in a private `.zweb-recove
 
 ## Implementation and tests
 
-The [archive codec](../packages/identity/wallet-archive.ts) generates a fresh random AES-256-GCM key and an archive ID. Every share contains two of three XOR pads. Two distinct shares together reconstruct the archive key in the browser. The shares do not sign anything individually. The archived [wallet payload](../apps/console/src/wallet-backup.ts) contains the original origin and account ID, the 32-byte storage secret and fresh 32-byte recovery salt. See the [account protocol](account-recovery.md) for key derivation. Temporary byte arrays are cleared where feasible. JavaScript cannot guarantee erasure of strings.
+The hosted [archive codec](../packages/identity/wallet-archive.ts) generates a fresh random AES-256-GCM key and an archive ID. Every share contains two of three XOR pads. Two distinct shares together reconstruct the archive key in the browser. The shares do not sign anything individually. The archived [wallet payload](../apps/console/src/wallet-backup.ts) contains the original origin and account ID, the 32-byte storage secret and fresh 32-byte recovery salt. See the [account protocol](account-recovery.md) for key derivation. Temporary byte arrays are cleared where feasible. JavaScript cannot guarantee erasure of strings.
 
 Run `bun test apps/console/src/link-crypto.test.ts packages/identity/wallet-archive.test.ts scripts/recovery-wallet-offline.test.ts`. After building the console and debug backend, run `bun --no-env-file scripts/link-e2e.ts` for separate profiles and `bun run test:recovery` for kit replacement. The browser exercises use isolated virtual authenticators and check that selected secrets do not appear in requests. They cannot establish independent custody of the shares, physical authenticator behavior or integrity of the client code supplied by an operator.

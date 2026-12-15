@@ -6,7 +6,8 @@
 
 | Invariant | Replaceable implementation |
 | --- | --- |
-| Control follows a verified, ordered history from a trusted origin. Conflicting successors freeze action. | DID method, KEL encoding, key type, discovery network, witnesses |
+| Control follows a verified, ordered history from a trusted inception. Conflicting successors freeze action. | DID method, KEL encoding, key type, discovery network, witnesses |
+| The [wallet](did-wallet.md) retains its DID across changes of app, device and storage host. A device grant cannot expand when moved. | User verification mechanism, pairing transport, relay, discovery gateway, DWN operator |
 | Evidence is exact bytes, purpose, issuer, scope, evaluation time, dependencies and a verifiable chain of custody. | Hash, signature, timestamp provider, disclosure proof |
 | Authority comes from the effective predecessor rules. Identity, office, delegation and proof of a claim are separate. | Constitution, voting model, workflow language, runner |
 | Each portable decision can be replayed under the exact rules that decided it. | Database, VM, compiler, projection, user interface |
@@ -49,6 +50,7 @@ Activation is at an exact witnessed boundary, never whichever binary starts firs
 | Family | Required drill |
 | --- | --- |
 | Identity and witnesses | Exercise last supported rotation, lost device, old and new witness quorums, fork and disconnected old reader. Require the continuity protocol in [D36](post-quantum.md). |
+| Wallet and device authority | Repeat the [wallet independence exercise](acceptance.md#wallet-independence) with a replacement client. Preserve the DID, authorization limits, revocations, pinned history and ability to verify earlier receipts. Replacing a passkey relying party requires fresh local enrollment. Never import its account, cookies or synced passkey as proof of DID control. |
 | Discovery | Keep routing separate from payload protocol. Advertise distinct streams on the same overlay when possible. For a new lookup key, dual publish, query and deduplicate by verified history. Never use a DHT timestamp or replica count as authority. Test cold retrieval and revoked stale advertisements. |
 | Storage | ZDW1 ciphertext IDs refer to exact old bytes. Re-key into a new authenticated envelope and new ID. Privately bind old and new commitments, compare recovered plaintext locally, collect independent quorum receipts, test restoration and retain deletion high-water marks before retiring old copies. Replica copy is insufficient. |
 | Federation | Replace expiring root-bound transport chains with authenticated root transitions and bounded history pages. Require proof of continuity back to the reader's pin. A compact checkpoint cannot silently bootstrap authority. Retain deduplication across epochs. |

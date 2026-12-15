@@ -22,14 +22,14 @@ The first command uses disposable realms, synthetic payment evidence and test pa
 
 Use [offline review requests](review.md) to prepare each evidence packet, check returned signatures and import them privately. A reviewer key reused across gates cannot satisfy those gates. Pin the release key separately.
 
-The production check runs against the selected Docker Compose project. It requires a healthy read-only wallet, custody service and witness using the same qualified image, matching runtime digests and byte-identical browser assets. Run `bun run check:deployment` for that comparison alone. On a separate deployment host, point the authenticated Docker context at the target project. Never grant the wallet access to a Docker socket.
+The production check runs against the selected Docker Compose project. It requires the reference web node, custody service and witness to run healthy with read-only filesystems using the same qualified image, matching runtime digests and byte-identical browser assets. Run `bun run check:deployment` for that comparison alone. On a separate deployment host, point the authenticated Docker context at the target project. Never grant the wallet access to a Docker socket. This deployment check cannot establish [wallet independence](acceptance.md#wallet-independence).
 
 ## Required field reviews
 
 | Review | Required evidence |
 | --- | --- |
-| identity | [Recover a lost device](wallet-recovery.md) with distinct custodians and real passkeys. Check the [account authority](account-recovery.md), separate portable identity, encrypted files and credential reissuance. Exercise provider loss with retained ciphertext. |
-| independence | [Test rotation across disjoint peers](network-field.md) across independent operators, remove the initial nodes and verify a rotation. Complete [DWN migration](dwn-replication.md) and [remote custody failures](independent-custody.md) on separately managed infrastructure. |
+| identity | Exercise [DID wallet](did-wallet.md) creation offline, QR pairing on separate physical devices with independent local passkeys, device revocation and [lost-device recovery](wallet-recovery.md) with distinct custodians. Verify continuity of encrypted files and credential reissuance. Check any [hosted account](account-recovery.md) separately. |
+| independence | Complete the [wallet independence exercise](acceptance.md#wallet-independence) and retain [verification evidence](verification.md#wallet-evidence) with the original service offline. [Test rotation across disjoint peers](network-field.md) across independent operators, remove the initial nodes and verify a rotation. Complete [DWN migration](dwn-replication.md) and [remote custody failures](independent-custody.md) on separately managed infrastructure. |
 | settlement | Verify [actual settlement](settlement.md), delivery, retries, reorganization and [successor treasury custody](provider-vaults.md) independently. Never send money as part of CI. |
 | factory | Reproduce a [factory task](software-factory.md) with separate operators and review channels. Inspect the approved process, encrypted candidate digests, reviewer evidence and the loss of authority after revocation. |
 | privacy | Review the client, issuer, [age proof and status policy](private-proofs.md), key backup, server-visible vault contents, metadata and data lifecycle. |

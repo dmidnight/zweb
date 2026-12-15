@@ -10,7 +10,11 @@ A human must be able to author, execute, challenge and export a local process wi
 
 ## Cryptographic requirements
 
-[D36](post-quantum.md) applies to every deployment claiming public conformance, including core alone. Require ML-DSA-65 for Zweb authorization and ML-KEM-768 for recipient key establishment. Reject unsupported suites, key substitution and missing proofs. Witness quorums add independently held keys. The web wallet also checks WebAuthn user verification. No optional profile can lower this requirement.
+[D36](post-quantum.md) applies to every deployment claiming public conformance, including core alone. Require ML-DSA-65 for Zweb authorization and ML-KEM-768 for recipient key establishment. Reject unsupported suites, key substitution and missing proofs. Witness quorums add independently held keys. The web wallet also checks WebAuthn user verification locally. No optional profile can lower this requirement.
+
+Any wallet implementation must meet the [DID wallet contract](did-wallet.md). Create the identity and hold keys locally. Each linked device proves possession of independent keys and exercises only its delegated rights. A synced passkey, a provider account or a copy of a QR invitation alone grants no rights. Each DWN verifies the DID, current authorization and request without contacting the original wallet vendor. A verifier that only consumes evidence need not implement a wallet.
+
+The reference product must pass the [wallet independence exercise](acceptance.md#wallet-independence). Specify which services a disconnected client can use, what evidence it retains and which actions require fresh network state. A provider outage can prevent retrieval of the last copy of a file. It cannot reassign the DID.
 
 ## Assurance policy
 

@@ -11,6 +11,9 @@ The unit of design is a governed object. The unit of change is an authorized act
 | Office | A continuing mandate with one or more seats. Operational work belongs to the institution. |
 | Appointment | One principal’s time-bounded assignment to one seat. A new appointment has its own identity, authority epoch and acceptance. See [succession](succession.md). |
 | Principal | Durable opaque reference to a person, agent or system. A model, job title, key, session and principal have separate lifetimes. |
+| Wallet identity | A self-certifying DID with verifiable control history. A client retains it across device, application and provider changes. One person may use separate DIDs in different relationships. |
+| Device authorization | A verifiable grant binding a device key and permitted actions to a DID under current control policy. Linking a device does not create a second independent principal or vote. |
+| Service authorization | A controller-approved binding of a service purpose to a destination and trusted provider key. Discovery supplies candidates. A service authorization grants no rights to a caller. |
 | Object | A stable ID, immutable definition lock, revision, classified sections, typed relationships and current milestones. Includes missions, policies, cases, work orders and decisions. |
 | Assignment | A governed binding of a principal to a role under one rule version within realm, unit, object or case scope. |
 | Grant | A revocable delegation, constrained by parent authority, purpose, operations, bounds and time. |
@@ -18,6 +21,8 @@ The unit of design is a governed object. The unit of change is an authorized act
 | Milestone | A conclusion with a specific supporting event, dependency set and validity interval. Multiple conclusions can coexist. |
 | Evidence | An immutable version of a protected artifact, observation, origin proof or independently signed assertion, with provenance and verification policy. |
 | Effect | A request to change the outside world after an accepted action. Delivery, acknowledgment and business success are separate facts. |
+
+The [DID wallet specification](did-wallet.md) defines portable proof of control. A realm verifies the proof, resolves the applicable binding to a principal, then evaluates that principal's current authority. A realm session may cache the binding for its own interface. It cannot appoint another device, approve a transfer or override a revoked grant. Device replacement preserves the accountable principal. Changing an occupant or transferring an office still requires the governed succession procedure.
 
 ## Publishable definition
 

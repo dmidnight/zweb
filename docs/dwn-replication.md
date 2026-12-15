@@ -1,6 +1,19 @@
 # Recovering and migrating encrypted records
 
-Use [the replication SDK](../packages/dwn/replication.ts) in a trusted client with separate authenticated sessions per [storage provider](dwn.md). Keep an independent, integrity-protected inventory of live record IDs, provider origins, owner account IDs and public key pins. Keep the decryption key separate. An authenticated provider session is required for a read. The immutable object ID and upload grant alone cannot retrieve a record.
+## Provider replacement under the same DID
+
+The [portable wallet](did-wallet.md) owns the storage configuration. Neither the original application host nor a departing DWN has to approve its replacement. Preserve a private inventory of expected record IDs, tombstones, original encryption context, provider pins and authenticated checkpoints independently of any one node.
+
+1. Authenticate the replacement provider and approve its endpoint and key through the controller's [service descriptor](node.md#finding-storage-from-a-did). Include both existing and new providers during a planned move. Share private updates only with authorized devices. Preserve the DID and device keys.
+2. Select the required number of independent read sources and acknowledgments before copying. Read from authenticated replicas or a verified local export. A new device presents its own signed proof to each node. Send no original provider cookies. Validate the record digest, receipt, provider pin, tenant and expected live version. Reject stale or conflicting state and disclose any missing objects.
+3. Transfer the encrypted chunks, index pages and manifests unchanged under destination-specific authorization. Verify signed acceptance and read the destination copy back. Validate the restored files locally with the original encryption context and storage key. A missing quorum must never be reported as success or trigger automatic deletion.
+4. After verifying the new placement, distribute the updated signed configuration, remove retired destinations and revoke obsolete grants. Deleting old copies requires separate authority and cannot erase independent backups. The DID remains usable even if all storage is lost. No discovery protocol can reconstruct bytes after every copy disappears.
+
+**Acceptance.** With a fresh, independently installed client, disable the original application host, pairing relay and original storage provider. Resolve the authenticated replacement or use the private configuration from pairing. Verify a read, decryption and new authorized write without a shared login. Test a substituted key, a revoked device and replay of a descriptor from before the move.
+
+## Hosted application replication
+
+The separate hosted application drill exercises its session API. Use [the replication SDK](../packages/dwn/replication.ts) in a trusted client with separate authenticated sessions per [storage provider](dwn.md). Keep an independent, integrity-protected inventory of live record IDs, provider origins, owner account IDs and public key pins. Keep the decryption key separate. These hosted endpoints require an authenticated provider session for reads. The immutable object ID and upload grant alone cannot retrieve a record.
 
 1. Obtain each provider's signing key from an independently authenticated channel. Match the fingerprint against the configured pin. Supply the matching public key, canonical HTTPS origin and local owner account in each `Reader`. Implement `read(id, signal)` with that provider's own session and the JSON response from `POST /api/dwn/read`. Disable redirects, bound response sizes, honor cancellation and never share cookies between providers. The drill uses isolated browser contexts for this reason.
 2. Choose a read threshold before an outage. Call `recoverReplicas(id, readers, required)`. Each counted response must have a valid ML-DSA-65 signature from its own provider over the exact account, origin, byte count and immutable ID. The SDK recalculates the digest of the downloaded ciphertext and excludes unreadable, substituted and deleted objects.

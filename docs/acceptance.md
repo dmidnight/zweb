@@ -42,6 +42,16 @@ The JSON vectors exercise only the positive action graph and selected negative c
 | A20 | Transfer a government officer mid-case, restore a backup and reconnect an offline client with old authority. | Old epochs cannot act. Successor signs independently. No reinstatement by replay. Access logs disclose no private cause to ordinary operators. |
 | A21 | Run the [resource checks](resources.md) under a disputed observation and custodian turnover. | No unapproved spending, duplicate transfers or presumed external revocation. |
 
+## Wallet independence
+
+For the reference product, apply the [DID wallet contract](did-wallet.md) to A03, A06, A07 and A22. The identity and independence reviews require the following exercise.
+
+1. Start with a clean client and no network. Create a DID, verify its inception and reopen it after restarting the client. Confirm that no provider account, hosted identity or blockchain transaction is required.
+2. Use two independently managed DWNs with distinct keys. Store an encrypted file and retain a second verified copy. Resolve the public DID through an unrelated discovery peer. Only a current controller-authorized service descriptor may select a destination. Repeat privately without publishing the DID or the private provider list.
+3. Shut down the original application host and first DWN. Keep them unreachable for the remaining steps. Use a locally installed client to pair a phone by QR with explicit approval. The phone uses a separately installed client, its own passkey and independent signing and encryption keys. No shared cookie, account database, controller secret or original relying party may be necessary.
+4. Take the first device offline. Restart the phone and rediscover the surviving DWN. Verify the original bytes and receipts, perform a new authorized write and read it back. Exercise replacement with a new provider and verify the same DID and permitted scope. Removing all replicas must produce an honest availability failure.
+5. Reject replayed invitations, substituted device keys, forged or stale service descriptors, an arbitrary DHT advertiser and out-of-scope requests. Reconnect a revoked device with a pre-revocation backup. Confirm denial after providers learn the revocation, including after a restart. Block actions requiring fresh authority while coverage is unavailable. Previously disclosed plaintext and keys may survive removal.
+
 ## Additional required exercises
 
 | ID | Exercise | Pass condition |

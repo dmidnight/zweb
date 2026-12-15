@@ -1,12 +1,16 @@
 # Self-hosted storage and recurring shielded leases
 
+The [DID wallet](did-wallet.md) works without purchasing or registering with a storage provider. A lease buys capacity at a particular node for an authorized tenant. It gives the operator no power to issue identities, register devices or recover file keys. A device must prove access independently of payment. Agents need separate authority to renew, spend funds and access records.
+
+A portable client authenticates the [provider endpoint and key](node.md#finding-storage-from-a-did) before accepting a quote. Bind each invoice to that provider, tenant, exact plan and term. Keep private routing and tenant identifiers off chain. A device can change DWNs under the same DID. Capacity and outstanding invoices remain with the issuing provider. [Verify the replacement copy](dwn-replication.md) before retiring a paid replica.
+
 ## Running your own DWN
 
 The local launcher and the default loopback-only Compose stack give private wallets self-hosted storage. Your wallet reports the bytes you use. There is no plan, payment, expiry or lease cap. [Folder transfers](dwn.md#folder-transfers) split large files across requests. Leave room on disk for encrypted records, signatures, staging and backups.
 
 Keep this private configuration restricted to the machine you control. Set `ZWEB_STORAGE_MODE=hosted` before accepting other people's wallets. A public service origin, a trusted proxy, or an explicit storage price or allowance also selects hosted storage. The native launcher defaults to `auto`, which requires a loopback listener and loopback origin for self-hosting. Compose specifies `self-hosted` because the container binds internally and publishes the wallet port only to host loopback.
 
-To host other tenants while using your own infrastructure, set `ZWEB_STORAGE_OWNER` to the exact wallet account ID on this node. Only that account is exempt, even if the node publishes a paid plan. Use `user.id` from a signed-in `POST /api/session` response, never a display name or a DID. The server does not elect the first account as owner. Reconcile any outstanding payments and revoke renewal grants before changing modes. A change in mode preserves previous receipts and records.
+An operator sharing a node may exempt a specific authenticated owner from metering. For the hosted application, set `ZWEB_STORAGE_OWNER` to the exact local account ID returned as `user.id` by its signed-in `POST /api/session`. This setting selects a billing exemption within the application. It cannot establish control of a DID. Never accept an unverified tenant string as owner proof. The server does not elect the first account as owner. Reconcile any outstanding payments and revoke renewal grants before changing modes. A change in mode preserves previous receipts and records.
 
 ## Hosted storage
 
@@ -14,7 +18,7 @@ Hosted tenants receive a free allowance of 10 MiB by default. A confirmed paymen
 
 The service checks capacity for the entire upload at the start and again during transfer. The allowance covers live encrypted records, including file manifests and index pages. A smaller request size cannot bypass the allowance. Staging consumes disk space but does not reserve a lease or increase reported usage. If the lease expires and the selection no longer fits, the service rejects the transfer without publishing a partial folder.
 
-Paid leases are disabled until the operator supplies a shielded receiver, private Zcash node connection and lease price. Use the [receiver setup](../apps/api/X402.md) and [shielded Compose overlay](../compose.zec.yaml). Set the following variables on the wallet service. The credential price is independent and can remain unset.
+Paid leases are disabled until the operator supplies a shielded receiver, private Zcash node connection and lease price. Use the [receiver setup](../apps/api/X402.md) and [shielded Compose overlay](../compose.zec.yaml). Set the following variables on the provider node. The credential price is independent and can remain unset.
 
 | Setting | Meaning | Default |
 | --- | --- | --- |
@@ -34,6 +38,8 @@ The node uses a distinct diversified receiver per invoice. Order metadata stays 
 An authorized empty lookup or identical payment retry returns the original stored receipt. A different transaction for that paid invoice returns 409. Substituted x402 terms return 422. Neither changes the expiry. The [reviewer walkthrough](zcash-review.md) exercises lost responses and restarts without spending funds.
 
 ## Holder and agent protocol
+
+The route examples below describe the hosted application. Its cookie identifies a session within that application only. A portable DWN must verify the holder's proof according to the [DID wallet protocol](did-wallet.md) without requiring that application or its session. A renewal-only grant must remain unusable for storage operations.
 
 Use POST with JSON. The signed-in holder reads `/api/lease/status`. Both status and `/api/dwn/list` return `storageMode`, `usedBytes` and `quotaBytes`. For `self-hosted`, the quota and plan are null and new lease orders and grants return 409. For `hosted`, status includes the effective quota, expiry, renewal allowance, outstanding invoice, last receipt and a plan or null. The plan contains bytes, days, amount as a decimal string, pool and confirmation depth. Request a manual invoice by approving `/api/lease/order` with the exact plan in the plan field. Retrying while the invoice remains open returns it again.
 

@@ -1,10 +1,10 @@
 # Hosted identity and signing key rotation
 
-The wallet starts with a private account ID. Signing in leaves it private. To publish a stable [did:web](https://w3c-ccg.github.io/did-method-web/) identifier, choose **My wallet → DID & keys → Hosted did:web → Create DID**. Each account can publish one hosted DID. The domain operator hosts the document and controls the signing service. Choose the domain carefully. The service cannot delete or transfer this DID or recover a lost hosted signing key.
+A [DID wallet](did-wallet.md) owns its identity independently of any workspace. This page covers an optional hosted workspace alias. The workspace assigns its own private account ID. Signing in leaves it private. Neither the account ID nor the domain operator controls the personal DID. To publish a stable [did:web](https://w3c-ccg.github.io/did-method-web/) identifier, choose **My wallet → DID & keys → Hosted did:web → Create DID**. Each account can publish one hosted DID. The domain operator hosts the document and controls the signing service. Choose the domain carefully. The service cannot delete or transfer this DID or recover a lost hosted signing key.
 
 | Identifier | Who sees it | What changes when keys roll |
 | --- | --- | --- |
-| Account ID | Wallet and participating organizations | Adding or removing passkeys leaves the account ID and membership intact. |
+| Workspace account ID | Workspace and participating organizations | Adding or removing passkeys leaves the account ID and membership intact. |
 | Hosted DID | Anyone who knows the address and can reach the host | The document points to a new ML-DSA-65 public key under the same DID. |
 | Exchange transport DID | Partners given a connection card | A new did:jwk embeds the replacement key. Partners check the signed succession chain against the pinned exchange root. |
 | OpenID holder DID | Counterparties to the credential presentation | The did:jwk is bound to a holder key. Replacing that key requires new holder binding or reissuance. |
@@ -32,4 +32,4 @@ bun run verify:identity did-history-v2.json "$TRUSTED_HEAD"
 
 Each entry links to the digest of its predecessor. The new key signs a possession proof and the retiring key signs the same transition. The server verifies the chain and commits only against the approved version. The offline verifier checks these signatures and the current document independently. An unpinned export establishes internal consistency only. A matching prior head cannot exclude competing successors or prove that the host serves the latest version. The export omits wallet approval records.
 
-[Link another device](wallet-recovery.md#link-another-device) while you still have access. A synced passkey alone cannot recreate the browser's signing key. The operator must independently preserve the hosted signer and wallet data. Rotation removes the old key from the current document without erasing historical keys, invalidating copied documents or repairing a compromised domain. The current limit is 128 versions including creation. The host can replace a document. Independent pinning and checking history help detect substitution.
+[Link another workspace profile](wallet-recovery.md#link-hosted-workspace-profiles) while you still have access. A synced passkey alone cannot recreate the browser's signing key. The operator must independently preserve the hosted signer and wallet data. Rotation removes the old key from the current document without erasing historical keys, invalidating copied documents or repairing a compromised domain. The current limit is 128 versions including creation. The host can replace a document. Independent pinning and checking history help detect substitution.

@@ -1,6 +1,8 @@
-# Linking devices and recovering wallet access
+# Hosted workspace account recovery
 
-[Link another device](wallet-recovery.md#link-another-device) while you can approve its enrollment. Each device keeps its own passkey and ML-DSA-65 signer. Both can access the wallet and the same encrypted files. The optional [wallet recovery kit](wallet-recovery.md#prepare-a-kit) provides a separate path if every device is lost. Both paths require the original service to retain the account.
+This protocol is confined to a hosted workspace that maintains its own application accounts. Its application session, WebAuthn relying party and recovery kit apply to that workspace only. They must never become prerequisites for creating or pairing a [DID wallet](did-wallet.md), authorizing devices at independent DWNs or recovering control of a DID.
+
+For a Mac and phone using independent wallet clients, follow [DID wallet pairing](wallet-recovery.md#link-another-device). For two profiles accessing one hosted account, use the [workspace linking procedure](wallet-recovery.md#link-hosted-workspace-profiles). The [optional hosted kit](wallet-recovery.md#prepare-a-kit) depends on that workspace retaining its account.
 
 ## Device linking
 
@@ -10,7 +12,7 @@ The [wallet](../apps/console/src/device-link.ts) and [service](../backend/src/au
 2. The receiving device generates a fresh ML-DSA-65 signer and ephemeral ML-KEM-768 recipient. It creates a discoverable passkey with user verification and proves possession with the separate confirmation assertion. The passkey’s user handle is the unpadded base64url SHA-256 digest of the canonical UTF-8 JSON array `["zweb.link.handle/1",account,devicePublicKey]`. The wallet ID stays the same.
 3. The receiving device signs `["zweb.device/1",origin,"link",requestId,challenge,response,devicePublicKey,recipient]`. It sends the registration, device proof, confirmation assertion and recipient public key through `submit` in an authenticated AES-256-GCM message. The signed-in device retrieves it through `review`. The eight-digit comparison number binds the code, origin, offer and complete enrollment packet using HMAC-SHA-384. The owner reads it from the receiving device and enters it on the signed-in device.
 4. The signed-in device encrypts the storage key and any saved storage provider fingerprint to the new recipient using ML-KEM-768, HKDF-SHA-384 and AES-256-GCM. A fresh wallet approval covers the exact `verify` command, including the enrollment packet and encrypted reply. Witness requirements still apply. The service verifies the device proofs and commits the new credential and encrypted reply together. The original session stays active.
-5. The receiving device retrieves the encrypted reply through `result`, decrypts it locally and saves its protected keys. It must still sign in using the newly enrolled credential and signer. Only the new authenticated session can `finish` the link. A pending link can be cancelled before approval. After approval, [remove the passkey](wallet-recovery.md#if-a-device-is-lost) to revoke access. Revocation cannot erase a copied storage key.
+5. The receiving device retrieves the encrypted reply through `result`, decrypts it locally and saves its protected keys. It must still sign in using the newly enrolled credential and signer. Only the new authenticated session can `finish` the link. A pending link can be cancelled before approval. After approval, [remove the passkey](wallet-recovery.md#remove-a-hosted-workspace-passkey) to revoke access. Revocation cannot erase a copied storage key.
 
 Only one pending link per source session is allowed. A new request replaces the previous pending one. Signing out of the source cancels an unapproved request. An approved reply remains available for retries until completion or expiry, subject to revocation and the same witnessed authority. The account supports up to ten passkeys, including additional credentials in existing profiles.
 

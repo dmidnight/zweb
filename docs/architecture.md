@@ -1,10 +1,35 @@
 # Reference architecture
 
-The [Zweb node specification](node.md) defines how a deployment shares public identity routes, stores encrypted tenant records and meters renewable capacity. The three have separate permissions. A routing peer gains no access to records or spending authority.
+## Wallet and network
 
-The [portable identity core](wallet-identity.md) runs independently of this deployment. Browser and CLI clients generate and rotate keys. A Rust verifier checks the public log and controller proof before the authenticated service stores a copy. Optional mirrors serve signed history. The account service remains responsible for passkeys and the organization kernel for authority.
+The [DID wallet specification](did-wallet.md) governs identity, device authorization, discovery and storage. The wallet is a local client. It creates a self-certifying DID, keeps the user's control material under local custody, verifies history, protects device keys and encrypts records. A fresh installation must be able to create and inspect an identity offline. No privileged wallet service, shared web origin, hosted account, chain or publisher is required to establish control.
 
-Each realm has exactly one logical authority for its own accepted facts. A core installation runs locally with human participants and no network, model or third-party service. The diagram shows optional workers, external systems, witnesses and [deployment profiles](operations.md#deployment-profiles) alongside that core. Cooperation between authorities uses signed, explicitly accepted exchanges. No network partition creates two writers for the same history.
+```mermaid
+flowchart LR
+  M[Mac wallet] <-->|QR invitation and authenticated pairing| P[Phone wallet]
+  M -->|public lookup or private route| D[Discovery peers]
+  P -->|public lookup or private route| D
+  M -->|signed requests| A[DWN A]
+  P -->|signed requests| A
+  M -->|signed requests| B[DWN B]
+  P -->|signed requests| B
+  M -->|scoped proof| R[Organization realm]
+  P -->|scoped proof| R
+```
+
+The [portable identity core](wallet-identity.md) authenticates the DID from signed history. Every wallet checks the history, its own trusted checkpoints and the controller's authorization of a provider before releasing records. A discovery peer can find a copy of a public history. That role confers no authority to become a storage destination. Keep private histories and routing information out of public announcements by default. Explicit public discovery allows others to verify service information without gaining access to private data.
+
+Each device generates its own signing key. An authorized controller or delegate approves the new device under current policy. A QR invitation starts the exchange. The clients authenticate each other, bind the grant to the new key and deliver only the permitted decryption material over an encrypted channel. A relay may forward opaque messages. It cannot enroll a device. Once paired, either authorized client can communicate directly with a provider while the other is offline.
+
+The [node specification](node.md) allows an operator to combine a DWN, libp2p discovery, replication and resource leases in one deployment. Each function has separate permissions. A node verifies signed requests, scope, freshness and revocation independently. A provider may enforce its own capacity and payment terms. Its tenant records and availability cannot determine who controls the DID. Clients must distinguish locally saved records from acknowledged copies and report loss of all retrievable replicas.
+
+**Replaceability test.** Take the original application host, operator and bootstrap peers offline. Given a surviving authorized device, an independent route and a surviving encrypted replica, pair a separately implemented client, verify the same DID, read an existing file, move to a replacement provider and verify a new write. Require no login to the former deployment and no trust in a replacement operator's assertion of ownership. Repeat with a stale history, a substituted provider and a revoked device. Each must fail closed where fresh authority is required.
+
+## Organization authority
+
+Each realm has exactly one logical authority for its own accepted facts. The organization kernel binds a verified principal to local roles and enforces its constitution. An application can issue a session for its own interface. That session cannot authorize a DWN request, add a wallet device or replace the required signature. Losing the application can interrupt its workflow while the wallet remains usable elsewhere.
+
+A core installation runs locally with human participants and no network, model or third-party service. The diagram shows optional workers, external systems, witnesses and [deployment profiles](operations.md#deployment-profiles) alongside that core. Cooperation between authorities uses signed, explicitly accepted exchanges. No network partition creates two writers for the same history.
 
 ```mermaid
 flowchart TB
@@ -31,7 +56,7 @@ flowchart TB
 
 The reference service is a Rust crate with independently testable modules. Axum routes requests on Tokio. Bounded blocking tasks isolate synchronous database, cryptographic and external calls. Serde decodes versioned messages. Preserve canonical serialization and signature checks across Rust and TypeScript.
 
-The strict TypeScript console, desktop launcher and simulation tools share a Bun build. The launcher starts or reuses the loopback service and opens a browser app window. Reuse the configured wallet origin and relying party. A separate browser profile may require a new sign-in. A local process or desktop launch supplies no authority to sign.
+The strict TypeScript console, desktop launcher and simulation tools share a Bun build. A desktop installation can run a loopback node. The client must remain separable from that node. A web client uses a secure context and protects its own local keys within its origin. A native client can use platform key custody. A passkey's relying party governs that credential only. A signer on a different device may use a different relying party. Neither an application launch nor a synced passkey grants portable authority.
 
 The signer, witness and watch-only Ironwood receiver run behind separate interfaces with purpose-specific secrets. The offline audit CLI is an independent Rust build and may share schema fixtures with the server. It must implement verification without linking the live reducer.
 
@@ -104,7 +129,7 @@ sequenceDiagram
     participant Z as Shielded receiver and Zakura
     participant D as Discovery peers
     participant H as Holder wallet or agent
-    O->>I: Passkey approval over offer terms
+    O->>I: Signed approval over offer terms
     I-->>O: Listing invoice
     O->>I: x402 payment evidence
     I->>Z: Verify receiver, amount, depth and inclusion
@@ -116,7 +141,7 @@ sequenceDiagram
     H->>I: Approve application
     alt Receipt credential
         I-->>H: Deliver a private channel challenge
-        H->>I: Return code with passkey authorization
+        H->>I: Return code with signed authorization
     else Age credential
         I-->>H: One-time threshold challenge
         H->>I: Prove predicate locally and submit presentation

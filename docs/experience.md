@@ -1,6 +1,16 @@
 # Operator and participant experience
 
-The console serves one selected realm at a time. Every screen shows the active realm, acting principal, current delegation and data freshness. Switching realms clears search, subscriptions, cached records and selections. Deep links resolve under current authority. The API enforces visibility on records, counts, suggestions, previews and exports.
+## Personal wallet
+
+Offer **Create wallet** and **Link this device** before asking for any service address. Creation works offline. The first action creates a self-certifying DID under local control. Show its type, document, latest verified history, publication status, storage locations and key rotation and recovery options. Distinguish local verification from public discoverability. Explain which identifiers and endpoints become visible before a person opts into publication. Keep private discovery as the default.
+
+After creation, recommend a second trusted device. The [wallet pairing flow](did-wallet.md) must work between different applications and origins. For example, select **Set up another device** on a Mac and scan its temporary QR code from a phone. Offer an equivalent private invitation for someone who cannot scan. The phone verifies the identity, generates its own key material and proves possession. Show the requested powers and the comparison step before the authorized device approves. Never request the original signing key or make a recovery download a prerequisite for linking.
+
+Show device enrollment, verified storage discovery and successful synchronization as distinct results. Report unavailable replicas, pending uploads and stale authority separately. List each device, its permissions and the current device clearly. Explain what revocation can prevent, which providers have acknowledged it and why previously downloaded data cannot be recalled. Warn before losing the last means of recovery. Keep an alternate recovery route available for loss of all devices.
+
+## Realm selection
+
+The console serves one selected realm at a time. Every realm screen shows the active realm, acting principal, current delegation and data freshness. Switching realms clears search, subscriptions, cached records and selections. Deep links resolve under current authority. The API enforces visibility on records, counts, suggestions, previews and exports.
 
 ## Found and maintain an organization
 
@@ -81,3 +91,6 @@ Run all three examples with synthetic records in browser automation and repeat c
 7. Ask the agent for two alternatives, select one with the keyboard, return it for changes and resume in a new session. Verify that the final signature binds only the reviewed revision. Repeat while editing the change process itself.
 8. Simulate an identity-provider outage during an inquiry. Verify that the affected person can challenge through the alternate channel and no duty transfers solely from silence.
 9. Walk an open case through the adoption and exit exercises. Identify the current writer, unverified history, original deadline and unresolved operation without opening a restricted personnel record.
+10. Create and inspect a DID offline. Verify that private setup emits no public advertisement. Opt into discovery and resolve the same identity through an independent peer.
+11. Pair a phone from another origin using the Mac's QR code. Repeat without a camera. Reject a substituted, expired or reused invitation and a mismatched comparison. Check that cancellation grants no new access.
+12. Turn off the Mac and the original host. Open an existing encrypted file through a surviving replica, authorize a new write and link a replacement under the same DID. Revoke one device and verify that a fresh operation from it fails once the revocation is effective. Make stale revocation information visible and block actions requiring fresh authority.
