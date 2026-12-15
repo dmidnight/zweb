@@ -9,10 +9,11 @@ Use the toolchain and isolated Docker host in [release operations](release-opera
 ```sh
 bun run check:release --release
 bun run readiness
+bun run check:launch
 bun run check:production
 ```
 
-The first command uses disposable realms, synthetic payment evidence and test passkeys. It cannot spend or issue a production approval. The second writes Markdown and JSON under `.local/qualification/`. The third recalculates everything and exits nonzero until the evidence requirements are met. The Wallet acceptance workflow publishes a summary on every run and retains unsigned evidence on success. A successful workflow is compatible with a blocked production decision.
+The first command uses disposable realms, synthetic payment evidence and test passkeys. It cannot spend or issue a production approval. The second writes Markdown and JSON under `.local/qualification/`. The third lists missing [post-quantum profiles](post-quantum.md) and exits nonzero for an incomplete launch contract. The fourth recalculates everything and exits nonzero until the evidence requirements are met. The Wallet acceptance workflow publishes a summary on every run and retains unsigned evidence on success. A successful workflow is compatible with a blocked production decision.
 
 - **Automated** denotes named supporting checks from this checkout. A suite can cover part of an exercise. It does not establish all pass conditions.
 - **Independent** requires an accepted review from a separately pinned key. Reviewers must inspect the full condition, including protected raw evidence. No private evidence goes to Actions.

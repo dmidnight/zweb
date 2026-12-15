@@ -1,0 +1,188 @@
+[
+  {
+    "name": "empty",
+    "profile": "event/1",
+    "hex": "7b7d",
+    "digest": "sha256:6a0bb0cbef1ef65813b4dcb86784ae9d0cdb0fa959704c4fa0dc49a93717e494"
+  },
+  {
+    "name": "other domain",
+    "profile": "zweb.intent/2",
+    "hex": "7b7d",
+    "digest": "sha256:40f6f2870636b28ab3c7eb7a9c2a5e353e12da8dcfeaaff8fb46d0a7deea52e9"
+  },
+  {
+    "name": "index names",
+    "profile": "event/1",
+    "hex": "7b223130223a312c2232223a327d",
+    "digest": "sha256:9d82525a3d9ccdf24dc7fc882ad9b11c9231c8c160ed779b8598b41a1fc316d1"
+  },
+  {
+    "name": "scalar forms",
+    "profile": "event/1",
+    "hex": "7b225f5f70726f746f5f5f223a5b747275652c66616c73652c6e756c6c2c225c625c745c6e5c665c725c7530303166222c302c2d393030373139393235343734303939312c393030373139393235343734303939315d2c2270726f66696c65223a226576656e742f31227d",
+    "digest": "sha256:750811d3692ae7dcece1b38833a65614f6b4d30600f63185d59e33379227669b"
+  },
+  {
+    "name": "utf16",
+    "profile": "event/1",
+    "hex": "7b22f0908080223a302c22ee8080223a317d",
+    "digest": "sha256:0f25b545769d238790cd33a17b7f50dfb1ccbe2ec2a8f11b11b07227d27d0651"
+  },
+  {
+    "name": "distinct forms",
+    "profile": "event/1",
+    "hex": "7b2265cc81223a312c22c3a9223a327d",
+    "digest": "sha256:da034f866158e3d246697e9987cc9a116e7967be2d700270771e807bb114d3d2"
+  },
+  {
+    "name": "depth limit",
+    "profile": "event/1",
+    "hex": "7b2261223a5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b305d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d7d",
+    "digest": "sha256:53c92508136827cd7e03c0a0e0026022e6c2bd765536b3a6e29c45605442f1b7"
+  },
+  {
+    "name": "deep",
+    "profile": "event/1",
+    "hex": "7b2261223a5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b305d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d7d",
+    "digest": null
+  },
+  {
+    "name": "lone surrogate",
+    "profile": "event/1",
+    "hex": "7b2261223a225c7564383030227d",
+    "digest": null
+  },
+  {
+    "name": "invalid UTF8",
+    "profile": "event/1",
+    "hex": "7b2261223a22ff227d",
+    "digest": null
+  },
+  {
+    "name": "BOM",
+    "profile": "event/1",
+    "hex": "efbbbf7b7d",
+    "digest": null
+  },
+  {
+    "name": "array",
+    "profile": "event/1",
+    "hex": "5b5d",
+    "digest": null
+  },
+  {
+    "name": "domain substitution",
+    "profile": "event/1",
+    "hex": "7b2270726f66696c65223a22696e74656e742f31227d",
+    "digest": null
+  },
+  {
+    "name": "array-index order",
+    "profile": "event/1",
+    "hex": "7b2232223a312c223130223a327d",
+    "digest": null
+  },
+  {
+    "name": "codepoint order",
+    "profile": "event/1",
+    "hex": "7b22ee8080223a312c22f0908080223a307d",
+    "digest": null
+  },
+  {
+    "name": "whitespace",
+    "profile": "event/1",
+    "hex": "7b7d20",
+    "digest": null
+  },
+  {
+    "name": "duplicate",
+    "profile": "event/1",
+    "hex": "7b2261223a302c2261223a317d",
+    "digest": null
+  },
+  {
+    "name": "nested escaped duplicate",
+    "profile": "event/1",
+    "hex": "7b2262223a7b2261223a312c225c7530303631223a317d7d",
+    "digest": null
+  },
+  {
+    "name": "alternate escape",
+    "profile": "event/1",
+    "hex": "7b225c7530303631223a317d",
+    "digest": null
+  },
+  {
+    "name": "number 1.0",
+    "profile": "event/1",
+    "hex": "7b2261223a312e307d",
+    "digest": null
+  },
+  {
+    "name": "number 1e0",
+    "profile": "event/1",
+    "hex": "7b2261223a3165307d",
+    "digest": null
+  },
+  {
+    "name": "number -0",
+    "profile": "event/1",
+    "hex": "7b2261223a2d307d",
+    "digest": null
+  },
+  {
+    "name": "number 9007199254740992",
+    "profile": "event/1",
+    "hex": "7b2261223a393030373139393235343734303939327d",
+    "digest": null
+  },
+  {
+    "name": "number -9007199254740992",
+    "profile": "event/1",
+    "hex": "7b2261223a2d393030373139393235343734303939327d",
+    "digest": null
+  },
+  {
+    "name": "number 1.1",
+    "profile": "event/1",
+    "hex": "7b2261223a312e317d",
+    "digest": null
+  },
+  {
+    "name": "invalid profile 25",
+    "profile": "event/01",
+    "hex": "7b7d",
+    "digest": null
+  },
+  {
+    "name": "invalid profile 26",
+    "profile": "event/1\u0000",
+    "hex": "7b7d",
+    "digest": null
+  },
+  {
+    "name": "invalid profile 27",
+    "profile": "event/1\n",
+    "hex": "7b7d",
+    "digest": null
+  },
+  {
+    "name": "invalid profile 28",
+    "profile": "event/0",
+    "hex": "7b7d",
+    "digest": null
+  },
+  {
+    "name": "invalid profile 29",
+    "profile": "Event/1",
+    "hex": "7b7d",
+    "digest": null
+  },
+  {
+    "name": "invalid profile 30",
+    "profile": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/1",
+    "hex": "7b7d",
+    "digest": null
+  }
+]

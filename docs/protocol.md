@@ -1,5 +1,8 @@
 # Interoperability contract
 
+[Protocol evolution](evolution.md) and the [post-quantum launch floor](post-quantum.md) govern new public writes. Existing classical profiles below describe pilot compatibility. They cannot be promoted by a version label or by pairing a classical proof with an unsigned algorithm advertisement.
+
+
 This document and the strict JSON Schemas specify the project protocol. A local client can use an authenticated local transport and enrolled device keys without a network connection. For network service use HTTPS with JSON under /v1, authenticated person sessions via OIDC authorization code with PKCE and authenticated workloads via mutually authenticated TLS. Bind short-lived tokens to audience, realm and session or workload. Reject route and credential disagreement. Use same-origin browser sessions with secure cookies and CSRF protection. Workload registration requires proof of possession and approved ownership. First boot uses the [formation ceremony](constitution.md) with independently trusted founders, custody plan, K1 and G1. Before genesis allow only isolated drafting, simulation and founding intents. Bind the first publication authority to an accepted appointment. Disable bootstrap after genesis. Compile and simulation responses cannot activate a lock. Activation requires the governed command and a verified human publication approval.
 
 The core accepts typed commands and returns sealed facts, bounded views and portable evidence. Declare the required [profiles](profiles.md) in the lock and the provided profiles in the signed deployment manifest. Reject unsupported requirements at activation and command time. Optional interfaces are disabled unless selected. A local receipt must not imply independent witness coverage.

@@ -38,6 +38,7 @@ mod storage;
 mod suggest;
 mod vault;
 mod witness;
+mod wire_codec;
 mod work;
 mod worker;
 mod zebra;
@@ -112,6 +113,13 @@ fn run(args: &[String]) -> Result<V> {
     journal::recover(&s)?;
     http::serve(s.clone(),dir)?;
  }
+ ("wire-digest",profile)=>{
+    use std::io::Read;
+    let mut bytes=Vec::new();
+    std::io::stdin().take(1_048_577).read_to_end(&mut bytes).map_err(|_|err(400,"Read failed"))?;
+    let digest=wire_codec::wire_digest(profile,&bytes).map_err(|e|err(400,e))?;
+    return Ok(json!({"digest":digest}))
+ }
  ("ready","")=>return ready(),
  ("settlement-check","")=>return zebra::settlement_check(),
  ("zcash-tip" | "zebra-tip","")=>return Ok(json!({"height":zebra::chain_tip()?})),
@@ -132,7 +140,7 @@ fn run(args: &[String]) -> Result<V> {
  ("recovery",action @ ("backup"|"inspect"|"restore"))=>return storage::recover(action,Path::new(a(2)),&dir,&database()?,&key),
  (action @ ("backup"|"inspect"|"restore"),file)=>return storage::recover(action,Path::new(file),&dir,&database()?,&key),
  _=>return Err(err(400,
-"zweb-node serve | custody | witness | ready | runtime | verify | prove-fragment | worker | dispatch | keygen | recovery | zcash-tip | zebra-tip | settlement-check"))
+"zweb-node serve | custody | witness | ready | runtime | wire-digest PROFILE | verify | prove-fragment | worker | dispatch | keygen | recovery | zcash-tip | zebra-tip | settlement-check"))
  }
     Ok(json!({"ok":true}))
 }

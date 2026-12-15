@@ -9,7 +9,7 @@ const root=resolve(import.meta.dir,'..')
 const vaultCrates=['treasury','treasury-wallet','treasury-observer'].map(name=>({
   dir:'crates/'+name, binary:'crates/'+name+'/target/release/zweb-'+name
 }))
-const crates=[...vaultCrates.map(c=>c.dir),'crates/identity','crates/discovery','crates/proofs','backend','apps/audit','apps/orchard']
+const crates=[...vaultCrates.map(c=>c.dir),'crates/hybrid-signature','crates/hybrid-kem','crates/identity','crates/discovery','crates/proofs','backend','apps/audit','apps/orchard']
 const digest=(bytes:Uint8Array|string)=>new Bun.CryptoHasher('sha256').update(bytes).digest('hex')
 const read=(p:string)=>readFileSync(resolve(root,p))
 function run(...cmd:string[]){
@@ -81,7 +81,7 @@ function inventory(){
 function paths(){
   const inputs=files(['package.json','bun.lock','compose.yaml','compose.node.yaml','compose.zec.yaml','compose.zakura.yaml','compose.telemetry.yaml','compose.zebra-external.yaml','compose.age.yaml','compose.vaults.yaml','compose.observer.yaml','Dockerfile','.dockerignore',
     ...['tsconfig.json','bunfig.toml'].filter(name=>existsSync(resolve(root,name))),
-    ...[...vaultCrates.map(c=>c.dir),'backend','crates/identity','crates/discovery','crates/proofs','apps','packages','contracts','db','formal','examples','scripts','tools','.github/workflows']
+    ...[...vaultCrates.map(c=>c.dir),'backend','crates/hybrid-signature','crates/hybrid-kem','crates/identity','crates/discovery','crates/proofs','apps','packages','contracts','db','formal','examples','scripts','tools','.github/workflows']
       .filter(dir=>existsSync(resolve(root,dir))).flatMap(list).filter(p=>!p.includes('/dist/'))])
   const binaries=[...vaultCrates.map(c=>c.binary),'crates/proofs/target/release/zweb-proofs','backend/target/release/web5','apps/audit/target/release/web5-audit','apps/orchard/target/release/web5-orchard','apps/orchard/target/release/import-ivk']
   const output=files([...list('apps/console/dist'),...binaries])

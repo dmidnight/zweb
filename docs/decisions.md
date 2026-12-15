@@ -51,6 +51,8 @@ Web5 contributes portable authority and data. [DCX](https://github.com/TBD545669
 | D32 | Verify private predicates locally with [versioned suites](private-proofs.md) | Use AnonCreds CL in Rust and WebAssembly for short-lived age credentials. Bind proofs to the exact policy and session challenge. Permit no raw attribute fallback. |
 | D33 | Separate [evidence from delegated authority](market-agent.md) | An agent must present evidence from an accepted issuer and independently satisfy a current grant before acting. Channel challenges establish recent access only. |
 | D34 | Operate [Zakura](zakura.md) as an optional mainnet service | Separate chain sync from paid services. Keep state and rotating RPC authentication on dedicated volumes. Reject stale tips or unknown branches and require separate authorization for spending. |
+| D35 | Govern [protocol evolution](evolution.md) under predecessor rules | Freeze exact bytes and semantics per profile. Require migration, overlap, archival replay and authenticated downgrade protection before adoption. |
+| D36 | Require [post-quantum readiness at public launch](post-quantum.md) | Preserve classical pilot records. Require hybrid authority and confidentiality, independent review and safe recovery before public launch. |
 
 ## Provider custody
 

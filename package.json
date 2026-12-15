@@ -49,6 +49,7 @@
     "test:federation": "bun apps/console/federation.e2e.ts",
     "check:release": "bun scripts/release-check.ts",
     "readiness": "bun --no-env-file scripts/readiness.ts",
+    "check:launch": "bun --no-env-file scripts/launch.ts",
     "check:production": "bun --no-env-file scripts/readiness.ts --require-production",
     "check:availability": "bun --no-env-file scripts/availability.ts",
     "test:recovery": "bun scripts/recovery-wallet.ts",

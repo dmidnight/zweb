@@ -3,6 +3,7 @@
 import {createPublicKey, verify} from 'node:crypto'
 import {existsSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs'
 import {join,resolve} from 'node:path'
+import {launchGaps} from './launch.ts'
 import {installed} from './deployment.ts'
 import {evaluateAvailability} from './availability.ts'
 import {root, sha, source, mandatory, gateChecks, fieldGaps, type Source, type Qualification} from './qualification.ts'
@@ -120,13 +121,16 @@ function main() {
   if(bind.image && (Bun.argv.includes('--require-production') || reviewed.size === gates.length)){
     try{installed(bind.image); deployed=true}catch{ /* offline or mismatched deployment */ }
   }
-  const ready = state === 'passed' && signed && reviewed.size === gates.length && deployed
-  const summary = {profile:'zweb.readiness/1',ready,deployed,source:here,binding:bind,qualification:state,
+  const protocolGaps=launchGaps()
+  const ready = protocolGaps.length===0 && state === 'passed' && signed && reviewed.size === gates.length && deployed
+  const summary = {profile:'zweb.readiness/1',ready,deployed,protocolGaps,source:here,binding:bind,qualification:state,
     completed:results.size,expected:mandatory.length,signed,reviewed:reviewed.size,rows}
   const markdown = [
     '# Zweb production readiness','',
     '**'+(ready?'All required evidence verified':'Production blocked')+'** · '+here.commit.slice(0,12),
     '', 'Qualification '+state+' ('+results.size+'/'+mandatory.length+' checks recorded). Live deployment verified '+deployed+'. Signed release verified '+signed+'. Independent approvals '+reviewed.size+'/'+gates.length+'.',
+    '', 'Post-quantum launch obligations still open ('+protocolGaps.length+')', '',
+    ...protocolGaps.map(g=>'- '+g.name+' — '+g.requirement),
     '', 'Each automated result covers only the named checks. Reviewers must verify the full acceptance conditions and external evidence.',
     '', '| Gate | Automated | Independent | Checks | Required review |','| --- | --- | --- | --- | --- |',
     ...rows.map(r=>'| '+[r.gate,r.automated,r.independent,r.checks.join(', '),r.gap.replace(/\[([^\]]+)\]\([^)]+\)/g,'$1')].join(' | ')+' |'),''

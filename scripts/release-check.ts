@@ -11,7 +11,7 @@ for(const key in env)if(/^(ZWEB_|WEB5_|X402_|PG|DATABASE_URL|DATA_DIR|OLLAMA_|CO
 const out=resolve(root,'.local/qualification')
 mkdirSync(out,{mode:0o700,recursive:true})
 const sha=(bytes:Uint8Array|string)=>new Bun.CryptoHasher('sha256').update(bytes).digest('hex')
-const locks=['bun.lock','crates/identity/Cargo.lock','crates/discovery/Cargo.lock','crates/proofs/Cargo.lock',...crates.map(dir=>dir+'/Cargo.lock')]
+const locks=['bun.lock','crates/hybrid-signature/Cargo.lock','crates/hybrid-kem/Cargo.lock','crates/identity/Cargo.lock','crates/discovery/Cargo.lock','crates/proofs/Cargo.lock',...crates.map(dir=>dir+'/Cargo.lock')]
 const report={source:source(),release,started:new Date(),platform:process.platform,bun:Bun.version,
  locks:locks.map(name=>({name,sha256:sha(readFileSync(resolve(root,name)))})),checks:[] as Check[],passed:false}
 const save=()=>writeFileSync(resolve(out,'report.json'),JSON.stringify(report,null,2)+'\n',{mode:0o600})
@@ -38,6 +38,8 @@ for(const dir of crates){
  run('build-'+dir.split('/').at(-1),'cargo','+1.96.0','build','--bins',...(release?['--release']:[]),...args)
 }
 run('identity-core','cargo','+1.96.0','test','--locked','--manifest-path','crates/identity/Cargo.toml')
+for(const name of ['hybrid-signature','hybrid-kem'])
+ run(name,'cargo','+1.96.0','test','--locked','--manifest-path','crates/'+name+'/Cargo.toml')
 run('proofs-native','cargo','+1.96.0','test','--locked','--release','--manifest-path','crates/proofs/Cargo.toml')
 run('proofs-cli','cargo','+1.96.0','build','--locked','--release','--manifest-path','crates/proofs/Cargo.toml')
 bun('suite','run','test')
