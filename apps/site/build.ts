@@ -20,19 +20,21 @@ async function copyAssets(source: string, destination: string) {
 export async function buildSite() {
   const bundle = await Bun.build({
     entrypoints: [join(root, 'src/main.ts')],
+    splitting: true,
     target: 'browser',
     format: 'esm',
     minify: true,
-    naming: 'app.js'
+    naming: { entry: 'app.js', chunk: '[hash].js' }
   })
-  if (!bundle.success || bundle.outputs.length !== 1) {
-    throw new AggregateError(bundle.logs, 'Expected one browser entry. Link style.css in index.html.')
+  if (!bundle.success) {
+    throw new AggregateError(bundle.logs, 'Site build failed')
   }
   await rm(output, { force: true, recursive: true })
   await copyAssets(join(root, 'public'), output)
   await copyFile(join(root, 'index.html'), join(output, 'index.html'))
   await copyFile(join(root, 'src/style.css'), join(output, 'style.css'))
-  await Bun.write(join(output, 'app.js'), bundle.outputs[0])
+  for (const file of bundle.outputs) await Bun.write(join(output, file.path), file)
+  await copyFile(join(Bun.resolveSync('three', root), '../../LICENSE'), join(output, 'three-LICENSE.txt'))
   console.log('Built Zweb site at ' + output)
 }
 

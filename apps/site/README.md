@@ -1,8 +1,12 @@
 # Zweb consumer site
 
-Run `bun run site` from the repository root to build a preview on <http://localhost:4181/>. Set `SITE_PORT` to select a different port. Restart after editing. The static site runs independently of the wallet and local services.
+Install dependencies with `bun install --frozen-lockfile`, then run `bun run site` from the repository root to build a preview on <http://localhost:4181/>. Set `SITE_PORT` to select a different port. Restart after editing. The static site runs independently of the wallet and local services.
 
 Run `bun run build:site` for the static output in `apps/site/dist`. The build uses Bun 1.4.5, bundles `src/main.ts` as `app.js`, copies `src/style.css` and `index.html`, and includes the assets from `public`. Keep links relative so the site works at a project subpath. Everything under `public` is intended for public distribution.
+
+## Portrait animation
+
+The original portrait is the fallback for reduced motion and devices without WebGL 2. Bun splits Three.js into a separate module. The particle sampling coordinates in `src/hair.ts` are specific to this 1536 × 1024 portrait. With the preview running and Playwright Chromium installed, run `bun apps/site/hair-check.ts` to compare desktop and mobile frames. Set `ZWEB_SITE_URL` to test a deployed build.
 
 ## Publishing
 
