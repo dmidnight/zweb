@@ -26,11 +26,8 @@ nav svg{width:14px;margin-left:4px}
 #menu{display:none}
 .hero{position:relative;isolation:isolate;overflow:hidden;border-bottom:1px solid var(--line)}
 .intro{min-height:clamp(670px,calc(98svh - var(--head)),950px);position:relative;display:flex;align-items:center;padding:72px 0 122px}
-.portrait{position:absolute;inset:0 auto 0 44%;width:77%;display:flex;align-items:center;z-index:0;pointer-events:none;mix-blend-mode:screen;mask-image:linear-gradient(to right,transparent,#000 9%,#000 90%,transparent)}
-.head img{display:block;width:100%;height:auto}
-.heroText{position:relative}
-.head .flow{pointer-events:auto;touch-action:pinch-zoom;position:absolute;inset:0 0 0 auto;width:50%;height:100%;mask-image:linear-gradient(to right,transparent 14%,black 25%)}
-.head{position:relative;width:100%;transform:translateY(-2%);mask-image:linear-gradient(to bottom,transparent 0%,black 4%,black 77%,transparent 99%)}
+.portrait{position:absolute;inset:0 auto 0 44%;width:77%;display:flex;align-items:center;z-index:-1;pointer-events:none;mix-blend-mode:screen;mask-image:linear-gradient(to right,transparent,#000 9%,#000 90%,transparent)}
+.portrait img{width:100%;height:auto;transform:translateY(-2%);mask-image:linear-gradient(to bottom,transparent 0%,black 4%,black 77%,transparent 99%)}
 .scan{position:absolute;inset:0;background:repeating-linear-gradient(0deg,#0002 0 1px,transparent 1px 4px)}
 .label,small,#copy,.terminal pre{font:500 11px/1.45 Plex,monospace;letter-spacing:.105em;text-transform:uppercase}
 .eyebrow,.number{color:var(--acid);gap:14px}
@@ -101,7 +98,7 @@ dialog button{display:flex;padding:8px}
 video{display:block;width:100%;max-height:75svh}
 dialog a{display:inline-block;margin-top:10px;font-size:13px}
 @media(min-width:1800px){.portrait{width:74%}}
-@media(max-width:1050px){:root{--gutter:5vw;--head:78px}.heroText p{max-width:22em}.portrait{left:44%;width:79%}.actions{gap:22px}h1{font-size:8.35vw}.intro{min-height:clamp(620px,88svh,790px)}}
+@media(max-width:1050px){:root{--gutter:5vw;--head:78px}.heroText p{max-width:22em}.portrait{left:46%;width:85%}.actions{gap:22px}h1{font-size:8.35vw}.intro{min-height:clamp(620px,88svh,790px)}}
 @media(max-width:800px){
 :root{--gutter:6vw;--head:70px}
 .bar{gap:20px}.logo{font-size:28px;gap:7px}.logo img{width:30px}
@@ -111,13 +108,14 @@ nav:not(.open){display:none}
 #menu{display:grid;gap:6px;padding:10px 0 10px 3px}
 #menu i{height:1px;width:23px;background:var(--paper)}
 .intro{display:block;padding:58px 0 0;min-height:auto}
+.heroText{position:relative}
 h1{font-size:min(15.35vw,96px);margin:23px 0 24px}
 .heroText p{max-width:28em;font-size:17px}
 .actions{margin-top:28px;gap:25px}
 .primary{height:52px;font-size:15px;gap:16px;padding:0 18px}
 .watch{font-size:14px;gap:9px}.watch small{display:none}.watch span{width:35px;height:35px}
 .portrait{position:relative;left:0;width:126%;margin:24px 0 -13% -5%}
-.head{transform:none}.intro{display:flex;flex-direction:column;align-items:start}
+.portrait img{transform:none}.intro{display:flex;flex-direction:column;align-items:start}
 .portrait{order:2}
 .footline{position:relative;order:3;bottom:auto;padding:12px 0 20px}.registration{display:none}
 .split,.features{grid-template-columns:1fr;gap:43px}

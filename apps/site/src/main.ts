@@ -39,21 +39,3 @@ for(let i=0;i<17;i++){
  draw('#waves',`<path d="M4 ${18+i*2} C33 ${108-i*5},60 ${-71+i*6},96 ${37+i*2}"/>`)
 }
 export {}
-
-const portrait = get<HTMLImageElement>('.head img')
-const reduced = matchMedia('(prefers-reduced-motion: reduce)')
-let animation: AbortController | undefined
-async function updatePortrait() {
-  animation?.abort()
-  if (reduced.matches) return
-  const controller = animation = new AbortController()
-  try {
-    await portrait.decode()
-    const { animateParticles } = await import('./hair.ts')
-    if (!controller.signal.aborted) animateParticles(portrait, film, controller.signal)
-  } catch {
-    // A blocked module or unavailable graphics device leaves the original intact.
-  }
-}
-reduced.addEventListener('change', updatePortrait)
-void updatePortrait()
