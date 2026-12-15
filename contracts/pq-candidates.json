@@ -98,7 +98,7 @@
     },
     {
       "name": "wallet",
-      "implementation": "zweb.candidate.wallet/1#sha256:6b54296bb95a316b417dbff8efd0ec2ec301a5c2945d4cfcb81c6ea427bbeaf9",
+      "implementation": "zweb.candidate.wallet/1#sha256:cc90df151f2d9c82db6e8d1036e48934516be85764fdf96208b5f871e85a5245",
       "files": [
         [
           "apps/console/build.ts",
@@ -430,7 +430,7 @@
         ],
         [
           "scripts/native-wallet.ts",
-          "c1d318650381d94e3b6032ef9335bcda3742376f7b403780fe22b99c2502d5af"
+          "c6010667400804bdaa304d6a2588f7f06a31668f61840280a3b009f3f10a9022"
         ],
         [
           "scripts/pq-wallet.ts",
@@ -672,7 +672,7 @@
     },
     {
       "name": "storage",
-      "implementation": "zweb.candidate.storage/1#sha256:e4891427159f5fda6bfdc140bee905da06ba6522e63b5e14ac1abc9520e1dec0",
+      "implementation": "zweb.candidate.storage/1#sha256:7e0c5c38778ce324d2eea78924a040a42d9b8ca7b2e05529a3bed59a7ac514f2",
       "files": [
         [
           "apps/console/src/Providers.tsx",
@@ -868,7 +868,7 @@
         ],
         [
           "scripts/native-wallet.ts",
-          "c1d318650381d94e3b6032ef9335bcda3742376f7b403780fe22b99c2502d5af"
+          "c6010667400804bdaa304d6a2588f7f06a31668f61840280a3b009f3f10a9022"
         ],
         [
           "scripts/pq-dwn.ts",

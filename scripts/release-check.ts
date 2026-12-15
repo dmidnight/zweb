@@ -16,6 +16,23 @@ const locks=['bun.lock','crates/authority/Cargo.lock','crates/device-signature/C
 const report={source:source(),release,started:new Date(),platform:process.platform,bun:Bun.version,
  locks:locks.map(name=>({name,sha256:sha(readFileSync(resolve(root,name)))})),checks:[] as Check[],passed:false}
 const save=()=>writeFileSync(resolve(out,'report.json'),JSON.stringify(report,null,2)+'\n',{mode:0o600})
+// CI runners are disposable. Keep the private log on the runner and expose
+// only a known test file, source positions and a fixed error category.
+function failureSite(cmd:string[],stderr:Buffer){
+ const test=cmd.find(arg=>/^scripts\/[a-z0-9-]+\.ts$/.test(arg))
+ if(!test)return ''
+ const error=stderr.toString()
+ const stage=test==='scripts/native-wallet.ts'&&['install','offline-create','providers','folder-write','folder-receipts',
+   'qr-pair','failover','replacement','note-write','revoke','stale-denial','outage']
+   .find(value=>error.split('\n').includes('Native wallet stage: '+value))
+ const category=['AssertionError','TimeoutError','TypeError','RangeError'].find(name=>error.includes(name))??'Failure'
+ const positions=error.split(test+':').slice(1).flatMap(frame=>{
+   const match=/^([0-9]{1,5}:[0-9]{1,4})\b/.exec(frame)
+   return match?[match[1]]:[]
+ })
+ return ' '+category+' in '+test+(stage?' during '+stage:'')+
+   (positions.length?' at '+[...new Set(positions)].slice(0,3).join(', '):'')+'.'
+}
 function run(name:string,...cmd:string[]){
  const start=Date.now()
  console.log('Running',name)
@@ -24,7 +41,7 @@ function run(name:string,...cmd:string[]){
  writeFileSync(resolve(out,name+'.log'),log,{mode:0o600})
  report.checks.push({name,exit:r.exitCode,durationMs:Date.now()-start,logDigest:sha(log)})
  save()
- if(!r.success)throw Error(name+' failed. See '+resolve(out,name+'.log'))
+ if(!r.success)throw Error(name+' failed.'+failureSite(cmd,r.stderr)+' See '+resolve(out,name+'.log'))
  console.log('Passed',name)
 }
 const bun=(name:string,...args:string[])=>run(name,process.execPath,'--no-env-file',...args)
