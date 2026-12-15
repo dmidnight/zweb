@@ -3,6 +3,7 @@
 import {createPublicKey, verify} from 'node:crypto'
 import {existsSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs'
 import {join,resolve} from 'node:path'
+import {installed} from './deployment.ts'
 import {evaluateAvailability} from './availability.ts'
 import {root, sha, source, mandatory, gateChecks, fieldGaps, type Source, type Qualification} from './qualification.ts'
 
@@ -53,10 +54,10 @@ export function verifyReview(gate:string, binding:Binding, releaseKey:string, re
     const checked = Date.parse(payment.checkedAt)
     if (payment.profile !== 'zweb.settlement-recheck/1' || payment.network !== 'zcash:mainnet' ||
       payment.ok !== true || payment.runtime !== read('backend/runtime.digest').toString().trim() ||
-      payment.receipts !== 4 || payment.passes !== 2 || payment.matchingRetries !== 4 || payment.consecutiveLeasePeriods !== 2 ||
+      typeof payment.batchSha256 !== 'string' || !hex.test(payment.batchSha256) || payment.receipts !== 4 || payment.passes !== 2 || payment.matchingRetries !== 4 || payment.consecutiveLeasePeriods !== 2 ||
       !Number.isFinite(checked) || new Date(checked).toISOString() !== payment.checkedAt || checked > (now+1)*1000 || checked < (now-86400)*1000) return false
   }
-  return gates.includes(gate) && r.profile === 'zweb.review/1' && r.gate === gate && r.decision === 'approved'
+  return Object.keys(r).length === 10 && gates.includes(gate) && r.profile === 'zweb.review/1' && r.gate === gate && r.decision === 'approved'
     && r.commit === binding.commit && r.report === binding.report && r.manifest === binding.manifest
     && r.image === binding.image && evidence.length > 0 && r.evidence === sha(evidence)
     && Number.isSafeInteger(r.issued) && Number.isSafeInteger(r.expires)
@@ -80,15 +81,22 @@ function main() {
   if (state === 'passed' && existsSync(manifestPath)) {
     const bytes = read(manifestPath)
     const m = JSON.parse(bytes.toString())
-    if (m.commit === here.commit && m.dirty === false && /^sha256:[a-f0-9]{64}$/.test(m.imageId)) {
+    if (m.report === bind.report && m.commit === here.commit && m.dirty === false && /^sha256:[a-f0-9]{64}$/.test(m.imageId)) {
       bind.manifest = sha(bytes)
       bind.image = m.imageId
       const pins = Bun.env.ZWEB_REVIEW_PINS
-      if (pins) {
+      if (pins && pins.startsWith('/')) {
         const releasePin = resolve(pins,'release.pem')
-        signed = Bun.spawnSync([process.execPath,'--no-env-file','scripts/attest.ts','verify',releasePin],
+        signed = Bun.spawnSync([process.execPath,'--no-env-file','scripts/attest.ts','verify',releasePin,bind.manifest],
           {cwd:root,stdin:'ignore',env:{...process.env, WEB5_RELEASE_DIR:release}}).success
+        const used = new Map<string,string>()
         if (signed) for (const gate of gates) {
+          try{
+            const id=publicPin(read(join(pins,gate+'.pem')).toString()).id
+            const other=used.get(id)
+            if(other){reviewed.delete(other);continue}
+            used.set(id,gate)
+          }catch{continue}
           const base = join(release,'reviews',gate)
           if (!existsSync(base+'.json')) continue
           try {
@@ -108,13 +116,17 @@ function main() {
       : checks.every(c => results.get(c) === 0) ? 'passed' : 'unverified'
     return {gate,checks,automated,independent:reviewed.has(gate) ? 'verified' : 'required',gap}
   })
-  const ready = state === 'passed' && signed && reviewed.size === gates.length
-  const summary = {profile:'zweb.readiness/1',ready,source:here,binding:bind,qualification:state,
+  let deployed = false
+  if(bind.image && (Bun.argv.includes('--require-production') || reviewed.size === gates.length)){
+    try{installed(bind.image); deployed=true}catch{ /* offline or mismatched deployment */ }
+  }
+  const ready = state === 'passed' && signed && reviewed.size === gates.length && deployed
+  const summary = {profile:'zweb.readiness/1',ready,deployed,source:here,binding:bind,qualification:state,
     completed:results.size,expected:mandatory.length,signed,reviewed:reviewed.size,rows}
   const markdown = [
     '# Zweb production readiness','',
     '**'+(ready?'All required evidence verified':'Production blocked')+'** · '+here.commit.slice(0,12),
-    '', 'Qualification '+state+' ('+results.size+'/'+mandatory.length+' checks recorded). Signed release verified '+signed+'. Independent approvals '+reviewed.size+'/'+gates.length+'.',
+    '', 'Qualification '+state+' ('+results.size+'/'+mandatory.length+' checks recorded). Live deployment verified '+deployed+'. Signed release verified '+signed+'. Independent approvals '+reviewed.size+'/'+gates.length+'.',
     '', 'Each automated result covers only the named checks. Reviewers must verify the full acceptance conditions and external evidence.',
     '', '| Gate | Automated | Independent | Checks | Required review |','| --- | --- | --- | --- | --- |',
     ...rows.map(r=>'| '+[r.gate,r.automated,r.independent,r.checks.join(', '),r.gap.replace(/\[([^\]]+)\]\([^)]+\)/g,'$1')].join(' | ')+' |'),''

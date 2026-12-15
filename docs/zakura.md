@@ -8,6 +8,8 @@ bun run zakura:status
 docker compose -f compose.yaml -f compose.node.yaml -f compose.zakura.yaml exec -T web zweb-node zcash-tip
 ```
 
+`bun run compose:zakura` also verifies the wallet’s authenticated RPC path. If Compose omitted the wallet’s second bridge during recreation, the launcher reconnects only that wallet to the existing Zakura bridge after checking project ownership. A reachable node still syncing is allowed to start. An unexpected connection or tip error exits nonzero and leaves services running for inspection. Rerun the command after correcting the fault.
+
 For just the initial sync, run `docker compose -f compose.yaml -f compose.zakura.yaml up -d --wait zakura`. Allow hundreds of GB of disk space and substantial bandwidth. Monitor Docker disk usage. The node makes outbound connections and other peers can see its IP. It restarts unless explicitly stopped. To pause, use `docker compose -f compose.yaml -f compose.zakura.yaml stop zakura`. Never use `down --volumes` on a real deployment.
 
 Docker health means authenticated RPC responds. Status reports local height, a rough estimate that can be inaccurate during bootstrap, and the peer count. Only a successful **zcash-tip** verifies the mainnet tip, branches and freshness required by the wallet. No prices, receiver keys or payments are enabled by starting the node. Wait for synchronization before adding [shielded payments](../apps/api/X402.md).
@@ -24,4 +26,4 @@ Native services can set ZWEB_ZCASH_RPC_URL and ZWEB_ZCASH_COOKIE_FILE together. 
 
 ## Offline integration check
 
-After `docker compose build web`, run `bun run test:zakura`. This starts a unique temporary project with internal networks and empty volumes, tests authentication and wallet refusal of an unsynchronized tip, then removes only that project. It needs the pinned image and does not download the chain.
+After `docker compose build web`, run `bun run test:zakura`. This starts a unique temporary project with internal networks and empty volumes, tests authentication, disconnects the temporary wallet from its RPC network, verifies automatic reconnection and repeat checks, and verifies wallet refusal of an unsynchronized tip, then removes only that project. It needs the pinned image and does not download the chain.

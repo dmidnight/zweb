@@ -78,3 +78,15 @@ export ZWEB_AGE_STATUS_FILE=/run/age-status/status.json
 Snapshots cover the CL key fingerprint and the issuer's active decision with issuance and expiry times. They contain no applicant, credential, verifier or application identifiers. The verifier uses its local clock and accepts at most five minutes of validity. An earlier active snapshot can be replayed until its expiration. Protect the clock and mirror. Invalid, missing, suspended, future or expired snapshots block the issuer when configured. Omitting all three variables keeps the expiry-only CL policy. Any incomplete configuration fails closed.
 
 This switch covers a whole issuer key. It cannot revoke a specific hidden source credential or retroactively invalidate issued marketplace credentials. Set `ZWEB_AGE_REVOCATION=individual` to block the unsupported CL profile when individual nonrevocation is mandatory. That policy needs a new issuer schema, witness updates, and compatible native and browser provers. Use the separate marketplace status endpoint to check an already issued derived credential.
+
+## Verify the distributed proof assets
+
+On a trusted review machine, check out the release commit. Install the pinned Rust target and wasm-bindgen CLI using the [crate instructions](../crates/proofs/README.md). Use the standard Cargo home under your home directory so dependency source paths match the remapped build paths. Run these commands from the checkout root.
+
+```sh
+cargo +1.96.0 fetch --locked --manifest-path crates/proofs/Cargo.toml --target wasm32-unknown-unknown
+mkdir -p .local/qualification
+bun --no-env-file scripts/verify-proofs.ts > .local/qualification/proofs-rebuild.json
+```
+
+If the CLI is outside PATH, set WASM_BINDGEN to its trusted absolute path. The verifier rebuilds committed source in a fresh temporary directory with Cargo offline and compares the WASM, JavaScript bindings and worker byte for byte against both the commit and the working files. It leaves the shipped assets untouched. Require a zero exit status and retain the JSON output with the release evidence. Discard partial output on failure. Investigate any drift before approving a release. A match establishes build reproducibility on that machine. Reviewers still need to audit the cryptography, dependencies, toolchain and deployed bytes.

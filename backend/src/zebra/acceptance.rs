@@ -27,6 +27,8 @@ struct Policy {
     purchase: String,
     lease: String,
     depth: i64,
+    bytes: i64,
+    days: i64,
 }
 
 pub fn settlement_check() -> Result<V> {
@@ -37,15 +39,20 @@ pub fn settlement_check() -> Result<V> {
         purchase: get("ZWEB_CHECK_PURCHASE_ZATS"),
         lease: get("ZWEB_LEASE_ZATS"),
         depth: confirmation_depth()?,
+        bytes: get("ZWEB_LEASE_BYTES").parse().unwrap_or(0),
+        days: get("ZWEB_LEASE_DAYS").parse().unwrap_or(0),
     };
     let origin = endpoint(&policy.origin)?;
     require(
-        origin.origin().ascii_serialization() == policy.origin
+        origin.scheme() == "https"
+            && origin.origin().ascii_serialization() == policy.origin
+            && (1..=9_007_199_254_740_991).contains(&policy.bytes)
+            && (1..=365).contains(&policy.days)
             && orchard::valid_vault(&policy.vault)
             && zats(&policy.listing)
             && zats(&policy.purchase)
             && zats(&policy.lease),
-        "Supply trusted origin, vault fingerprint and prices.",
+        "Supply trusted origin, vault fingerprint, lease limits and prices.",
     )?;
     let mut input = Vec::new();
     let invalid = || {
@@ -62,7 +69,43 @@ pub fn settlement_check() -> Result<V> {
         return Err(invalid());
     }
     let samples: Evidence = serde_json::from_slice(&input).map_err(|_| invalid())?;
-    check_batch(&samples, &policy, verify_settlement)
+    let node = Node::connect()?;
+    let mut summary = anchored(&node, |height| {
+        for sample in [
+            &samples.listing,
+            &samples.purchase,
+            &samples.lease,
+            &samples.renewal,
+        ] {
+            let inclusion = num(&sample.receipt["height"]);
+            let depth = num(&sample.receipt["confirmations"]);
+            verified(
+                (IRONWOOD..=height).contains(&inclusion)
+                    && (policy.depth..=height - inclusion + 1).contains(&depth),
+            )?;
+        }
+        check_batch(&samples, &policy, |required, tx| {
+            verify(&node, required, tx, orchard::verify_note)
+        })
+    })?;
+    // Commit to the exact bytes the reviewer must retain, including whitespace.
+    summary["batchSha256"] = json!(hex::encode(sha256(&input)));
+    Ok(summary)
+}
+
+// A reorganization after the first receipt's final read can invalidate an
+// earlier observation even if the later receipts are still canonical.
+fn anchored(node: &impl Rpc, inspect: impl FnOnce(i64) -> Result<V>) -> Result<V> {
+    let height = tip(node)?;
+    let anchor = node.call("getblockhash", json!([height]))?;
+    verified(digest(text(&anchor)))?;
+    let result = inspect(height)?;
+    check(
+        tip(node)? >= height && node.call("getblockhash", json!([height]))? == anchor,
+        409,
+        "Chain changed during settlement inspection. Reconcile without resending.",
+    )?;
+    Ok(result)
 }
 
 fn check_batch(
@@ -94,6 +137,14 @@ fn check_batch(
         require(
             uuid::Uuid::parse_str(id).is_ok_and(|u| u.to_string() == id)
                 && q["x402Version"] == 2
+                && arr(&q["accepts"]).len() == 1
+                && terms["network"] == "zcash:mainnet"
+                && terms["asset"] == "ZEC"
+                && terms["scheme"] == "exact-zec"
+                && terms["maxTimeoutSeconds"] == 900
+                && digest(text(&extra["dcxNonce"]))
+                && num(&extra["minHeight"]) >= IRONWOOD
+                && num(&r["height"]) >= num(&extra["minHeight"])
                 && q["resource"]["url"] == format!("{}/api/{route}/pay/{id}", p.origin)
                 && terms["amount"] == price.as_str()
                 && num(&extra["confirmations"]) >= p.depth
@@ -119,10 +170,12 @@ fn check_batch(
                     && plan["pool"] == "ironwood"
                     && plan["amount"] == terms["amount"]
                     && plan["confirmations"] == extra["confirmations"]
-                    && num(&plan["bytes"]) > 0
+                    && num(&plan["bytes"]) == p.bytes
                     && plan["bytes"] == r["bytes"]
-                    && (1..=365).contains(&days)
+                    && days == p.days
                     && start > 0
+                    && r["startsAt"] == iso(start)
+                    && r["expiresAt"] == iso(start + days * 86_400_000)
                     && parse_time(&r["expiresAt"]) == start + days * 86_400_000,
                 "Lease receipt does not match plan.",
             )?;
@@ -130,7 +183,8 @@ fn check_batch(
             require(
                 extra.get("lease").is_none()
                     && market["kind"] == kind
-                    && !text(&market["id"]).is_empty()
+                    && uuid::Uuid::parse_str(text(&market["id"]))
+                        .is_ok_and(|u| u.to_string() == market["id"])
                     && r["market"] == *market
                     && if kind == "purchase" {
                         market["vault"] == p.vault
@@ -183,6 +237,8 @@ mod tests {
             purchase: "200".into(),
             lease: "300".into(),
             depth: 10,
+            days: 30,
+            bytes: 42,
         };
         let sample = |index: i64, kind: &str, price: &str| {
             let invoice = uuid();
@@ -203,7 +259,7 @@ mod tests {
                 }
                 receipt["market"] = extra["market"].clone();
             }
-            let required = json!({"x402Version":2,"resource":{"url":format!("{}/api/{path}/pay/{invoice}",p.origin)},"accepts":[{"amount":price,"network":"zcash:mainnet","asset":"ZEC","scheme":"exact-zec","payTo":format!("u1fixture{index}"),"extra":extra}]});
+            let required = json!({"x402Version":2,"resource":{"url":format!("{}/api/{path}/pay/{invoice}",p.origin)},"accepts":[{"amount":price,"network":"zcash:mainnet","asset":"ZEC","scheme":"exact-zec","maxTimeoutSeconds":900,"payTo":format!("u1fixture{index}"),"extra":extra}]});
             Sample {
                 required,
                 retry: receipt.clone(),
@@ -261,7 +317,7 @@ mod tests {
     }
     #[test]
     fn substitution_and_replay_fail_before_rpc() {
-        for variant in 0..7 {
+        for variant in 0..11 {
             let (mut e, mut p) = fixture();
             match variant {
                 0 => p.vault = "ab".repeat(32),
@@ -273,11 +329,63 @@ mod tests {
                 }
                 4 => p.origin = "https://alternate.invalid".into(),
                 5 => p.depth = 11,
+                6 => p.days = 1,
+                7 => p.bytes = 43,
+                8 => e.purchase.required["accepts"][0]["network"] = json!("zcash:testnet"),
+                9 => e.lease.required["accepts"][0]["maxTimeoutSeconds"] = json!(0),
                 _ => e.listing.retry["invoice"] = json!(uuid()),
             }
             e.purchase.retry = e.purchase.receipt.clone();
             e.renewal.retry = e.renewal.receipt.clone();
             assert!(check_batch(&e, &p, |_, _| panic!("unsafe batch reached RPC")).is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+mod anchor_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    struct Anchor(Cell<i64>, Cell<bool>);
+    impl Rpc for Anchor {
+        fn call(&self, method: &str, params: V) -> Result<V> {
+            let h = self.0.get();
+            let hash = "a".repeat(64);
+            Ok(match method {
+                "getblockchaininfo" => json!({"chain":"main","blocks":h,"headers":h,
+                    "estimatedheight":h,"bestblockhash":hash,
+                    "consensus":{"chaintip":branch(h),"nextblock":branch(h+1)}}),
+                "getblockheader" => json!({"hash":hash,"height":h,"confirmations":1,
+                    "time":Utc::now().timestamp()}),
+                "getblockhash" => {
+                    assert_eq!(params[0], NU8);
+                    if self.1.get() {
+                        json!("b".repeat(64))
+                    } else {
+                        json!(hash)
+                    }
+                }
+                _ => panic!("unexpected RPC"),
+            })
+        }
+    }
+    #[test]
+    fn entire_batch_requires_canonical_anchor() {
+        for (delta, replaced, pass) in [
+            (0, false, true),
+            (1, false, true),
+            (-1, false, false),
+            (1, true, false),
+        ] {
+            let node = Anchor(Cell::new(NU8), Cell::new(false));
+            let observed = anchored(&node, |height| {
+                assert_eq!(height, NU8);
+                node.0.set(NU8 + delta);
+                node.1.set(replaced);
+                Ok(json!(true))
+            });
+            assert_eq!(observed.is_ok(), pass);
         }
     }
 }

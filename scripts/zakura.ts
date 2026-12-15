@@ -27,17 +27,74 @@ function status(stack:string[]){
     supportedThrough:3728739,branch:chain.consensus?.chaintip}
 }
 
+// Some Compose versions omit a second bridge on recreation. Only repair the
+// wallet membership on the node's already-attached, project-owned bridge.
+function verifyWallet(stack:string[]){
+  function service(name:string){
+    const id=docker([...stack,'ps','-q',name])
+    assert.match(id,/^[0-9a-f]{12,64}$/, 'Expected one running '+name)
+    const project=docker(['inspect','--format','{{index .Config.Labels "com.docker.compose.project"}}',id])
+    assert.match(project,/^[a-z0-9][a-z0-9_-]*$/)
+    return {id,project}
+  }
+  function networks(id:string):Record<string,{NetworkID:string}>{
+    return JSON.parse(docker(['inspect','--format','{{json .NetworkSettings.Networks}}',id]))
+  }
+  const node=service('zakura'), web=service('web')
+  assert.equal(web.project,node.project)
+  const name=node.project+'_zakura-rpc'
+  const links=networks(node.id)
+  assert.deepEqual(Object.keys(links),[name])
+  const network=links[name].NetworkID
+  assert.match(network,/^[0-9a-f]{64}$/)
+  const labels=JSON.parse(docker(['network','inspect','--format','{{json .Labels}}',network]))
+  assert.equal(labels['com.docker.compose.project'],node.project)
+  assert.equal(labels['com.docker.compose.network'],'zakura-rpc')
+  const missing=!networks(web.id)[name]
+  if(missing){
+    docker(['network','connect',network,web.id])
+    console.log('Restored the wallet connection to its private Zakura bridge.')
+  }
+  assert.equal(networks(web.id)[name]?.NetworkID,network)
+  // The wallet's actual cookie, DNS and RPC path must work even during sync.
+  const probe=Bun.spawnSync(['docker','exec',web.id,'zweb-node','zcash-tip'],{timeout:30000,stdin:'ignore'})
+  if(probe.success){
+    const {height}=JSON.parse(probe.stdout.toString())
+    assert(Number.isSafeInteger(height)&&height>0)
+    console.log('Wallet verified the mainnet tip at block '+height+'.')
+  }else{
+    assert(probe.exitCode===1 && probe.stderr.toString().trim()==='Zcash node mainnet not synchronized',
+      'Wallet could not verify Zakura RPC. Check the private network, cookie mount and node status.')
+    console.log('Wallet reached Zakura. Payment verification remains blocked until the mainnet tip passes.')
+  }
+  return {missing,synced:probe.success}
+}
+
+function up(){
+  const stack=['compose','-f','compose.yaml','-f','compose.node.yaml','-f','compose.zakura.yaml']
+  const start=Bun.spawnSync(['docker',...stack,'up','-d','--build','--wait'],{
+    cwd:join(import.meta.dir,'..'),stdin:'ignore',stdout:'inherit',stderr:'inherit'})
+  assert(start.success,'Compose startup failed')
+  verifyWallet(stack)
+}
+
 function isolatedTest(){
   const dir=mkdtempSync(join(tmpdir(),'zakura-'))
   const override=join(dir,'test.yaml')
   const project='zakuratest'+crypto.randomUUID().replaceAll('-','')
   const stack=['compose','--env-file','/dev/null','-p',project,...files,'-f',override]
+  process.env.PORT="0"
   writeFileSync(override,`networks:
   zakura-rpc:
     internal: true
   default:
     internal: true
 services:
+  web:
+    entrypoint: ["sleep","300"]
+    restart: "no"
+    healthcheck:
+      disable: true
   zakura:
     restart: "no"
     healthcheck:
@@ -50,8 +107,12 @@ services:
     assert.equal(status(stack).peers,0)
     docker([...stack,'exec','-T','zakura','curl','-fsS','--max-time','5','-H','Content-Type: application/json','-d',
       '{"jsonrpc":"2.0","id":1,"method":"getinfo","params":[]}','http://127.0.0.1:8232'],true)
-    const refusal=docker([...stack,'run','--rm','--no-deps','-T','web','zweb-node','zcash-tip'],true)
-    assert.match(refusal,/Zcash node mainnet not synchronized/)
+    docker([...stack,'up','--no-deps','--no-build','-d','web'])
+    verifyWallet(stack)
+    const web=docker([...stack,'ps','-q','web'])
+    docker(['network','disconnect',project+'_zakura-rpc',web])
+    assert.deepEqual(verifyWallet(stack),{missing:true,synced:false})
+    assert.deepEqual(verifyWallet(stack),{missing:false,synced:false})
     console.log('Isolated Zakura RPC passed. No published ports, anonymous access or acceptance of an unsynced tip.')
   }finally{
     docker([...stack,'down','--volumes'])
@@ -60,4 +121,5 @@ services:
 }
 if(Bun.argv[2]==='test')isolatedTest()
 else if(Bun.argv[2]==='status')console.log(JSON.stringify(status(['compose',...files]),null,2))
-else throw Error('Expected status or test')
+else if(Bun.argv[2]==='up')up()
+else throw Error('Expected up, status or test')

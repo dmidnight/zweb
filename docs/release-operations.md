@@ -43,14 +43,15 @@ bun run check:release --release
 
 The default `bun run check:release` uses debug executables for local qualification. Both commands build the browser console, run strict TypeScript checks, run locked Cargo tests and builds in backend, audit and Orchard, and exercise the application through the browser and Compose. The release flag additionally builds optimized binaries and generates evidence. Qualification stops on failure. Inspect `.local/qualification/report.json` for elapsed times, status, dependency digests and log commitments. Keep the private logs out of uploaded artifacts. Use an isolated Docker host for release tests.
 
-Once the deployment is ready, attach its image ID to the evidence.
+Release qualification builds the wallet image, compares its embedded runtime and assets, tests the isolated Zakura connection and records a digest of the exact inputs, artifacts and image. The snapshot leaves signed releases untouched. Preserve the entire private qualification directory and the build workspace. Deploy this image using `--no-build` before comparing the installation. A rebuild that changes the image requires requalification. Use a fresh release directory for each signed candidate.
 
 ```sh
 image=$(docker inspect --format '{{.Image}}' "$(docker compose ps -q web)")
-bun scripts/attest.ts build "$image"
+bun run check:deployment
+bun run attest build "$image"
 ```
 
-The default destination is `.local/release`. Set `WEB5_RELEASE_DIR` to choose a separate directory. The manifest includes the Git revision, dirty flag, tool versions, input hashes, browser assets, four release binary digests, inventory hash and optional image ID. The image ID comes from the caller. Compare it independently with the deployed image. Native binaries describe the build host and may differ from container binaries. The CycloneDX inventory records dependency checksums from the Bun and three Rust lockfiles, including development and platform-specific dependencies. Inventory the base operating system separately.
+The default destination is `.local/release`. Set `WEB5_RELEASE_DIR` to choose a separate directory. The manifest includes the Git revision, dirty flag, tool versions, input hashes, browser assets, eight release binary digests, inventory hash, report hash and qualified image ID. The image ID comes from the caller. Compare it independently with the deployed image. Native binaries describe the build host and may differ from container binaries. The CycloneDX inventory records dependency checksums from the Bun and nine Rust lockfiles, including development and platform-specific dependencies. Inventory the base operating system separately.
 
 An isolated release operator can set `WEB5_RELEASE_SIGNING_KEY_FILE` to an owner-only Ed25519 private PEM file outside the checkout. Run the attestation command directly in the reviewed build directory. Distribute the trusted public key separately. Verify the matching checkout with `bun scripts/attest.ts verify /trusted/release-public.pem`. This checks the signature and recomputes the inventory and file digests. It cannot establish source safety or verify the build worker. Reject dirty builds, unknown signers and image mismatches. Keep the approved manifest and original test records outside the application host.
 

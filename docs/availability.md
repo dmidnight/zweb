@@ -43,3 +43,28 @@ The evaluator checks the 99.9% request target, nearest-rank p95 latency and join
 | 3 | Invalid input or read failure |
 
 Run `bun test scripts/availability.test.ts` for boundary cases. The tests construct disposable data only.
+
+## Collect a real window
+
+Configure the Rust wallet service on each writer with `ZWEB_COMMIT_STREAM` set to an absolute append-only NDJSON destination inside a private writable directory. Give each writer its own file, owned by the service account with mode 0600. Set `ZWEB_DEPLOYMENT_DIGEST` to the digest of the signed deployment manifest and `ZWEB_IMAGE_DIGEST` to the verified installed image digest. Start fresh files for every change of either digest. Do not mount the evidence directory into other tenants. Schedule private archival, rotation and disk monitoring.
+
+The journal emits a redacted receipt after a successful publication. Idempotent retries do not emit another receipt. The receipt contains kind `commit`, both digests, the publication time in Unix milliseconds, a deployment-scoped hash of the event head, projectedMs and witnessedMs. The local read model commits atomically and the configured witness receipt is verified before publication, so these two elapsed times are zero. Absent witness coverage is null. Deployments requiring additional projections must join those receipts privately by event hash and replace projectedMs with the slowest required elapsed time, or null for missing coverage. Reconcile the publication timestamps against database commit times, including boundary events. A write failure after database commit logs a warning. Any lost receipts must leave a gap.
+
+On an independent collector, assemble a private inventory JSON with exactly these fields.
+
+- `deployment` and `image` are the two authenticated digests above.
+- `coverage` contains observed minute objects with `at` (Unix milliseconds at minute start), `commands`, `definitive5s`, `under750ms` from authenticated ingress and `expectedCommits` from the independent journal audit. Include only complete minutes in the latest 30-day interval ending at the UTC minute five minutes before invocation. Leave out any minute for which coverage is uncertain. Audit the actual event ID sets as well as counts. A crash between commit and receipt emission can lose a record.
+- `recoveries` contains the full incident and drill inventory described above, including failures.
+
+Concatenate complete lines from all writers for the matching deployment and image. The temporary SQLite replay index requires free space proportional to unique event count. Place TMPDIR on protected storage. Run the following with a new output filename for each export.
+
+```sh
+bun scripts/collect-availability.ts inventory.json commits.ndjson availability.json
+bun scripts/availability.ts availability.json
+```
+
+The collector rejects duplicate events, mixed deployments and extra fields. It omits minutes where the independent expected count differs. Partial exports are written for diagnosis and exit nonzero. Only aggregate evidence belongs in the review packet. The collector cannot authenticate upstream inventory or reconstruct requests that never reached the service. Keep original edge records and signed journal audits available to reviewers.
+
+For Compose add `-f compose.telemetry.yaml` to the existing stack with `--no-build`. Set ZWEB_TELEMETRY_DIR to a fresh absolute directory owned by UID 1000 with mode 0700. Set both digests above after verifying the signature and installation. Keep the writer mount private. Do not mix pilot records with qualification fixtures. The export alone grants no approval.
+
+Begin the controlled observation window with the signed candidate. Collect reviews near the end of the window so that they stay valid. Recheck funded settlement within 24 hours of the final decision. Obtain operations approval last and refresh its evidence before the hourly freshness limit.

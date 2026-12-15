@@ -19,12 +19,16 @@ The first command uses disposable realms, synthetic payment evidence and test pa
 - Missing reports, changed source, partial runs, dirty checkouts, stale signatures and unsupported evidence all block production. A source inventory covers tracked and nonignored untracked files at both ends of qualification. Rebuild the fingerprint with `bun run build` and commit reviewed changes before qualification.
 - The release verifier checks the files in the release workspace and the supplied image digest. Compare that digest to the installed image independently. Key separation alone cannot prove different people, independent operation, honest measurements or absence of other incidents.
 
+Use [offline review requests](review.md) to prepare each evidence packet, check returned signatures and import them privately. A reviewer key reused across gates cannot satisfy those gates. Pin the release key separately.
+
+The production check runs against the selected Docker Compose project. It requires a healthy read-only wallet, custody service and witness using the same qualified image, matching runtime digests and byte-identical browser assets. Run `bun run check:deployment` for that comparison alone. On a separate deployment host, point the authenticated Docker context at the target project. Never grant the wallet access to a Docker socket.
+
 ## Required field reviews
 
 | Review | Required evidence |
 | --- | --- |
 | identity | [Recover a lost device](wallet-recovery.md) with distinct custodians and real passkeys. Check the [account authority](account-recovery.md), separate portable identity, encrypted files and credential reissuance. Exercise provider loss with retained ciphertext. |
-| independence | [Route discovery](node.md) across independent operators, remove the initial nodes and verify a rotation. Complete [DWN migration](dwn-replication.md) and [remote custody failures](independent-custody.md) on separately managed infrastructure. |
+| independence | [Test rotation across disjoint peers](network-field.md) across independent operators, remove the initial nodes and verify a rotation. Complete [DWN migration](dwn-replication.md) and [remote custody failures](independent-custody.md) on separately managed infrastructure. |
 | settlement | Verify [actual settlement](settlement.md), delivery, retries, reorganization and [successor treasury custody](provider-vaults.md) independently. Never send money as part of CI. |
 | factory | Reproduce a [factory task](software-factory.md) with separate operators and review channels. Inspect the approved process, encrypted candidate digests, reviewer evidence and the loss of authority after revocation. |
 | privacy | Review the client, issuer, [age proof and status policy](private-proofs.md), key backup, server-visible vault contents, metadata and data lifecycle. |

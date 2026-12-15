@@ -27,14 +27,13 @@ jobs:
       - run: bun run check:release --release
       - name: Verify fresh Compose deployment
         run: |
-          docker compose up --build -d --wait --wait-timeout 240
+          docker compose up --no-build -d --wait --wait-timeout 240
           curl -fsS http://localhost:4180/api/ready
           test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:4180/metrics)" = 404
           docker compose restart web
           curl -fsS --retry 8 --retry-all-errors --retry-delay 2 http://localhost:4180/api/ready
           bun scripts/attest.ts build "$(docker inspect --format '{{.Image}}' "$(docker compose ps -q web)")"
-      - name: Check isolated Zakura RPC and unsynced payment refusal
-        run: bun run test:zakura
+          bun run check:deployment
       - name: Publish readiness matrix
         if: always()
         run: |

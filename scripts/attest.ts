@@ -1,6 +1,8 @@
 // Bun-only release tool. The compatibility imports are built into Bun.
 import {createPrivateKey,createPublicKey,sign,verify} from 'node:crypto'
 import {readFileSync,readdirSync,writeFileSync,mkdirSync,lstatSync,existsSync} from 'node:fs'
+import {assess} from './readiness.ts'
+import {source} from './qualification.ts'
 import {resolve,join} from 'node:path'
 
 const root=resolve(import.meta.dir,'..')
@@ -77,7 +79,7 @@ function inventory(){
     components:[...entries.keys()].sort().map(id=>entries.get(id))},null,2)+'\n'
 }
 function paths(){
-  const inputs=files(['package.json','bun.lock','compose.yaml','compose.node.yaml','compose.zec.yaml','compose.zakura.yaml','compose.zebra-external.yaml','compose.age.yaml','compose.vaults.yaml','compose.observer.yaml','Dockerfile','.dockerignore',
+  const inputs=files(['package.json','bun.lock','compose.yaml','compose.node.yaml','compose.zec.yaml','compose.zakura.yaml','compose.telemetry.yaml','compose.zebra-external.yaml','compose.age.yaml','compose.vaults.yaml','compose.observer.yaml','Dockerfile','.dockerignore',
     ...['tsconfig.json','bunfig.toml'].filter(name=>existsSync(resolve(root,name))),
     ...[...vaultCrates.map(c=>c.dir),'backend','crates/identity','crates/discovery','crates/proofs','apps','packages','contracts','db','formal','examples','scripts','tools','.github/workflows']
       .filter(dir=>existsSync(resolve(root,dir))).flatMap(list).filter(p=>!p.includes('/dist/'))])
@@ -103,22 +105,38 @@ function main(){
   const [command='build',argument]=Bun.argv.slice(2)
   const dir=resolve(root,Bun.env.WEB5_RELEASE_DIR||'.local/release')
   const path=join(dir,'manifest.json')
-  if(command==='verify'){
-    if(!argument)throw Error('Supply trusted Ed25519 public PEM path')
-    const publicKey=createPublicKey(read(argument))
-    const bytes=read(path)
-    if(publicKey.asymmetricKeyType!=='ed25519'||!verify(null,bytes,publicKey,read(path+'.sig')))throw Error('Invalid signature')
-    const manifest=JSON.parse(bytes.toString()) as ReturnType<typeof paths>&{profile:string,inventory:{digest:{sha256:string}},imageId?:string}
-    const sbom=read(join(dir,'sbom.cdx.json'))
-    if(manifest.profile!=='web5.build-evidence/2'||digest(sbom)!==manifest.inventory.digest.sha256||inventory()!==sbom.toString())
-      throw Error('Inventory mismatch')
-    const actual=paths()
-    if(JSON.stringify(actual)!==JSON.stringify({inputs:manifest.inputs,output:manifest.output}))throw Error('Release inputs or outputs changed')
-    console.log('Verified signed manifest, inventory and listed files. Compare image ID separately:',manifest.imageId??'omitted')
+  const out=join(root,'.local/qualification')
+  const image=read(join(out,'image-id')).toString().trim()
+  if(!/^sha256:[0-9a-f]{64}$/.test(image))throw Error('Missing qualified image')
+  const snapshot=buildEvidence(image)
+  const commitment='Candidate SHA256 '+digest(snapshot.bytes)+'\n'
+  if(command==='snapshot'){
+    console.log(commitment.trim())
     return
   }
-  if(command!=='build')throw Error('Expected build [sha256:image-id] or verify public.pem')
-  const {sbom,bytes}=buildEvidence(argument)
+  const report=read(join(out,'report.json'))
+  const qualification=JSON.parse(report.toString())
+  if(assess(source(),qualification).state!=='passed')throw Error('Expected clean current release qualification')
+  if(qualification.checks.at(-1)?.logDigest!==digest(Buffer.from(commitment)))
+    throw Error('Candidate files, image or toolchain changed since qualification')
+  for(const check of qualification.checks){
+    if(check.logDigest!==digest(read(join(out,check.name+'.log'))))throw Error('Qualification log mismatch: '+check.name)
+  }
+  const sbom=snapshot.sbom
+  const bytes=Buffer.from(JSON.stringify({...JSON.parse(snapshot.bytes.toString()),report:digest(report)},null,2)+'\n')
+  if(command==='verify'){
+    if(!argument)throw Error('Supply trusted Ed25519 public PEM path')
+    const pem=read(argument)
+    if(!pem.toString().startsWith('-----BEGIN PUBLIC KEY-----'))throw Error('Expected public key')
+    const publicKey=createPublicKey(pem)
+    if(!bytes.equals(read(path))||!read(join(dir,'sbom.cdx.json')).equals(Buffer.from(sbom))||
+      (Bun.argv[4] && Bun.argv[4]!==digest(bytes)))throw Error('Manifest or inventory mismatch')
+    if(publicKey.asymmetricKeyType!=='ed25519'||!verify(null,bytes,publicKey,read(path+'.sig')))throw Error('Invalid signature')
+    console.log('Verified qualified image, artifacts, inventory and signed manifest',image)
+    return
+  }
+  if(command!=='build'||argument!==image)throw Error('Supply the exact qualified OCI image ID')
+  if(existsSync(path+'.sig')&&read(path+'.sig').length)throw Error('Refusing to overwrite signed evidence. Use a new WEB5_RELEASE_DIR.')
   const pem=Bun.env.WEB5_RELEASE_SIGNING_KEY_FILE
   let signature:Buffer|undefined
   if(pem){

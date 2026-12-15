@@ -30,7 +30,7 @@ export const mandatory = [
   'identity-core','proofs-native','proofs-cli','suite','audit-vectors','runtime','constraints','wallet',
   'mesh','portable','recovery-wallet','storage','dwn-replication','lease','marketplace','market-age',
   'private-proof','keyboard','peer-ui','orchard','database-role','three-domains','fourth-domain',
-  'founding','custody-drill','factory','failover','restore','manifest'
+  'founding','custody-drill','factory','failover','restore','image','zakura','manifest'
 ]
 export const gateChecks:Record<string,string[]> = {
   A01:['suite','runtime'], A02:['three-domains'], A03:['three-domains','factory'], A04:['suite','factory'],
@@ -44,9 +44,9 @@ export const gateChecks:Record<string,string[]> = {
   A31:['suite','constraints'], A32:['suite'],
   identity:['identity-core','portable','recovery-wallet','wallet','storage'],
   independence:['mesh','dwn-replication','peer-ui','custody-drill'],
-  settlement:['orchard','marketplace','lease','test-treasury-wallet','test-treasury','test-treasury-observer'],
+  settlement:['zakura','orchard','marketplace','lease','test-treasury-wallet','test-treasury','test-treasury-observer'],
   factory:['factory','three-domains'], privacy:['private-proof','proofs-native','market-age'],
-  operations:['failover','restore','database-role'], security:['runtime','manifest']
+  operations:['failover','restore','database-role'], security:['runtime','image','manifest']
 }
 export const fieldGaps:Record<string,string> = {
   identity:'Physical device loss, independent recovery custodians, reissuance and authority continuity.',

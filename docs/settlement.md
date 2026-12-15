@@ -33,7 +33,7 @@ The verifier accepts up to 128 KiB via standard input. Use a protected file redi
 
 ## Run
 
-Export the canonical HTTPS service origin with no trailing slash as `ZWEB_CHECK_ORIGIN`, the provider receiver fingerprint (64 lowercase hexadecimal characters) as `ZWEB_CHECK_VAULT`, and the approved credential price in integer zatoshis as `ZWEB_CHECK_PURCHASE_ZATS`. Obtain these from the reviewed provider policy, independently of the batch. The existing web service supplies `ZWEB_LISTING_ZATS`, `ZWEB_LEASE_ZATS`, `WEB5_ZEC_CONFIRMATIONS`, `WEB5_ZEBRA_RPC_URL`, `WEB5_ZEBRA_COOKIE_FILE` and `WEB5_ORCHARD_SOCKET`. Use the approved prices at quote time when checking historical evidence.
+Export the canonical HTTPS service origin with no trailing slash as `ZWEB_CHECK_ORIGIN`, the provider receiver fingerprint (64 lowercase hexadecimal characters) as `ZWEB_CHECK_VAULT`, and the approved credential price in integer zatoshis as `ZWEB_CHECK_PURCHASE_ZATS`. Obtain these from the reviewed provider policy, independently of the batch. The existing web service supplies `ZWEB_LISTING_ZATS`, `ZWEB_LEASE_ZATS`, `ZWEB_LEASE_BYTES`, `ZWEB_LEASE_DAYS`, `WEB5_ZEC_CONFIRMATIONS`, `ZWEB_ZCASH_RPC_URL`, `ZWEB_ZCASH_COOKIE_FILE` and `WEB5_ORCHARD_SOCKET`. Use the approved prices, quota and duration at quote time when checking historical evidence. For the legacy external adapter, replace the Zakura overlay with `compose.zebra-external.yaml` and retain the matching legacy RPC settings as a pair.
 
 From the repository root on an already configured installation, run
 
@@ -47,7 +47,9 @@ For a native installation set the same variables and use `backend/target/release
 
 ## Interpret
 
-Exit zero emits a redacted `zweb.settlement-recheck/1` summary with runtime, timestamp and counts. The command requires distinct invoices, transaction IDs and receivers, matching resource paths, vault and amounts, exact matching retry receipts and two consecutive lease periods. Two complete verification passes independently reread each transaction, check the shielded note with the selected receiver, refresh confirmation depth and require the original canonical block. A later tip may add confirmations. A changed inclusion block, depth below the recorded count or mismatched evidence fails closed.
+Exit zero emits a redacted `zweb.settlement-recheck/1` summary with runtime, timestamp, counts and `batchSha256`. This digest binds the exact private batch bytes including any trailing newline. Retain the original batch and summary privately. Reviewers must compare the digest with `shasum -a 256 batch.json` on the retained file and independently repeat the check before signing. Reformatting the file changes its digest.
+
+All four receipts must have reached their recorded depth by the start of the check. The initial tip block must remain canonical through the final read. The command requires distinct invoices, transaction IDs and receivers, matching resource paths, vault and amounts, exact matching retry receipts and two consecutive lease periods. Two complete verification passes independently reread each transaction, check the shielded note with the selected receiver, refresh confirmation depth and require the original canonical block. A later tip may add confirmations. A changed inclusion block, depth below the recorded count or mismatched evidence fails closed.
 
 A failed run requires reconciliation. Preserve the original evidence, check node synchronization, compare canonical history independently and investigate any services already delivered. Reorganization after issuance does not automatically revoke a credential, undo storage or refund a transaction.
 

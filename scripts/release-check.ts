@@ -65,7 +65,11 @@ bun('custody-drill','scripts/custody-drill.ts',...(release?['--optimized']:[]))
 bun('factory','scripts/factory.ts',...(release?['--optimized']:[]))
 bun('failover','scripts/ha.ts')
 bun('restore','scripts/recovery-pg-test.ts')
-if(release)bun('manifest','scripts/attest.ts','build')
+if(release){
+  bun('image','scripts/deployment.ts','qualify')
+  bun('zakura','scripts/zakura.ts','test')
+  bun('manifest','scripts/attest.ts','snapshot')
+}
 if (report.source.digest !== source().digest) throw Error('Source changed during qualification. Rebuild and requalify.')
 if (release && JSON.stringify(report.checks.map(c => c.name)) !== JSON.stringify(mandatory)) throw Error('Incomplete qualification plan')
 report.passed=true

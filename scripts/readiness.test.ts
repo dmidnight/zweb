@@ -43,12 +43,21 @@ test('settlement review also needs a recent matching runtime and canonical readb
   const runtime=require('node:fs').readFileSync(import.meta.dir+'/../backend/runtime.digest','utf8').trim()
   const check=(change:Record<string,unknown>)=>{
     const evidence=Buffer.from(JSON.stringify({profile:'zweb.settlement-recheck/1',network:'zcash:mainnet',runtime,ok:true,
-      checkedAt:new Date(now*1000).toISOString(),receipts:4,passes:2,matchingRetries:4,consecutiveLeasePeriods:2,...change}))
+      batchSha256:sha('batch'),checkedAt:new Date(now*1000).toISOString(),receipts:4,passes:2,matchingRetries:4,consecutiveLeasePeriods:2,...change}))
     const statement=Buffer.from(JSON.stringify({...binding,profile:'zweb.review/1',gate:'settlement',issued:now,expires:now+60,decision:'approved',evidence:sha(evidence)}))
     return verifyReview('settlement',binding,publisher.publicKey,reviewer.publicKey,statement,sign(null,statement,reviewer.privateKey),evidence,now)
   }
   expect(check({})).toBe(true)
   expect(check({runtime:'different'})).toBe(false)
+  expect(check({batchSha256:undefined})).toBe(false)
   expect(check({receipts:3})).toBe(false)
-  expect(check({checkedAt:new Date((now-86401)*1000).toISOString()})).toBe(false)
+  expect(check({batchSha256:sha('batch'),checkedAt:new Date((now-86401)*1000).toISOString()})).toBe(false)
+})
+
+import {compareAssets} from './deployment.ts'
+test('deployed asset comparison checks exact names and bytes',()=>{
+  const entries=['aaa  a','bbb  b']
+  compareAssets('bbb  b\naaa  a',entries)
+  for(const invalid of ['aaa  a','aaa  a\naaa  a','aaa  a\nbbb  c','aaa  a\nbbb  b\nccc  c'])
+    expect(()=>compareAssets(invalid,entries)).toThrow()
 })
