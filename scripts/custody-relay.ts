@@ -40,7 +40,14 @@ export async function relay(c:Config) {
     for (const stream of [a,b]) {
       sockets.add(stream)
       stream.on('error',stop)
-      stream.on('close',()=>{sockets.delete(stream); stop()})
+      stream.on('close',()=>{
+        sockets.delete(stream)
+        const peer=stream===a?b:a
+        // A normal EOF can arrive while pipe() is still flushing a signed
+        // response. Destroying the peer here can truncate the final writes.
+        if(!stream.readableEnded) peer.destroy()
+        else if(!peer.destroyed && !peer.writableEnded) peer.end()
+      })
       stream.setTimeout(35000,stop)
     }
   }

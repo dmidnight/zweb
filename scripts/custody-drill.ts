@@ -3,8 +3,8 @@ import {strict as assert} from 'node:assert'
 import {mkdtempSync, mkdirSync, readFileSync, copyFileSync, chmodSync, rmSync, existsSync} from 'node:fs'
 import {execFileSync} from 'node:child_process'
 import {join, resolve} from 'node:path'
-import {randomUUID, X509Certificate} from 'node:crypto'
-import {createServer} from 'node:net'
+import {randomBytes,randomUUID, X509Certificate} from 'node:crypto'
+import {connect,createServer} from 'node:net'
 import {relay, type Config} from './custody-relay.ts'
 import {launchLocal} from './local.ts'
 import {client} from './decisive-client.ts'
@@ -29,6 +29,45 @@ function certificate(id:string) {
     '-addext','subjectAltName=DNS:'+id,'-keyout',key,'-out',cert],{stdio:'ignore'})
   chmodSync(key,0o600)
   return {cert,key,pin:new X509Certificate(readFileSync(cert)).fingerprint256}
+}
+// A witness sends one reply and closes immediately. Exercise several TLS
+// records in both directions and verify the final bytes survive a slow reader.
+async function checkDrain(accept:Config,dial:Config){
+  const socket=join(root,'echo'),bridge=join(root,'reader'),assigned=await port()
+  const expected=randomBytes(256*1024+7)
+  const server=createServer(stream=>{
+    const chunks:Buffer[]=[]
+    let size=0
+    stream.on('error',()=>stream.destroy())
+    stream.on('data',(chunk:Buffer)=>{
+      size+=chunk.length
+      if(size>expected.length){stream.destroy();return}
+      chunks.push(chunk)
+      if(size===expected.length)stream.end(Buffer.concat(chunks))
+    })
+  })
+  await new Promise<void>((ok,fail)=>server.once('error',fail).listen(socket,ok))
+  const close=await relay({...accept,socket,port:assigned})
+  try{
+    const disconnect=await relay({...dial,socket:bridge,port:assigned})
+    try{
+      const received=await new Promise<Buffer>((ok,fail)=>{
+        const chunks:Buffer[]=[]
+        const client=connect(bridge)
+        client.on('error',fail)
+        client.setTimeout(15000,()=>client.destroy(Error('Relay drain timeout')))
+        client.on('data',(chunk:Buffer)=>chunks.push(chunk))
+        client.on('close',()=>ok(Buffer.concat(chunks)))
+        client.once('connect',()=>{
+          client.pause()
+          client.write(expected)
+          setTimeout(()=>client.resume(),100)
+        })
+      })
+      assert.equal(received.length,expected.length,'Truncated relay response')
+      assert(received.equals(expected),'Relay changed response bytes')
+    }finally{await disconnect()}
+  }finally{await close();server.close()}
 }
 async function setup(role:'custody'|'witness') {
   const remote=join(root,role),local=join(root,'wallet-'+role)
@@ -58,6 +97,7 @@ async function setup(role:'custody'|'witness') {
   const server=certificate(role), wallet=certificate(role+'-client'), assigned=await port()
   const accept:Config={mode:'listen',host,port:assigned,name:role,socket,cert:server.cert,key:server.key,peer:wallet.pin,ca:wallet.cert}
   const dial:Config={mode:'connect',host,port:assigned,name:role,socket:bridge,cert:wallet.cert,key:wallet.key,peer:server.pin,ca:server.cert}
+  if(role==='witness')await checkDrain(accept,dial)
   shutdown.push(await relay(accept))
   const check=async(socket:string)=>{
     const probe=Bun.spawn([binary,role,'check'],{env:{...env,[prefix+'_SOCKET']:socket},stdout:'ignore',stderr:'ignore'})

@@ -212,7 +212,7 @@
     },
     {
       "name": "governance",
-      "implementation": "zweb.candidate.governance/1#sha256:7137d049e9618c1cc46ec1202f38078dac14352e98d6956aee55c31ab6a0ec1c",
+      "implementation": "zweb.candidate.governance/1#sha256:c9c55c73d83d2d8a610f610e1c6bc6bff840235ba3df604ab0df4bc79f0c5e83",
       "files": [
         [
           "apps/audit/src/main.rs",
@@ -293,6 +293,10 @@
         [
           "packages/pq/index.ts",
           "5d82e551204530b9896aafb77a19c0f978d3ce6610a799ec862bd1b6788f419a"
+        ],
+        [
+          "scripts/custody-relay.ts",
+          "a826e0e9127f7598aa593cb0ac7b62a9559846b20184f556f79f07bbfd0ded1b"
         ]
       ]
     },

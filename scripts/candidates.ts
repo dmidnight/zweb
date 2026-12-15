@@ -16,7 +16,7 @@ const extra:Record<typeof surfaces[number],string[]>={
   'apps/console/public/assets/device_signature.js','apps/console/public/assets/device_signature_bg.wasm','apps/console/public/assets/device_worker.js',
   'scripts/device-signature.ts','apps/console/src/device-keys.ts','apps/console/src/device-signature.ts','apps/console/src/wallet-backup.ts',
   domain('identity'),'backend/src/auth.rs','backend/src/auth/witnessed.rs','scripts/pq-wallet.ts','apps/console/src/witnessed.ts','apps/console/src/session.ts','apps/console/src/account-recovery.ts','apps/console/src/WitnessedSecurity.tsx','apps/console/src/WitnessedApproval.tsx','apps/console/src/WitnessedHistory.tsx'],
- governance:[cli('governance'),'packages/adoption/archive.ts','packages/adoption/receive.ts','packages/kernel/index.ts','backend/src/kernel.rs','backend/src/witness.rs','backend/src/journal.rs','apps/audit/src/main.rs','apps/verifier/index.ts'],
+ governance:[cli('governance'),'packages/adoption/archive.ts','packages/adoption/receive.ts','packages/kernel/index.ts','backend/src/kernel.rs','backend/src/witness.rs','scripts/custody-relay.ts','backend/src/journal.rs','apps/audit/src/main.rs','apps/verifier/index.ts'],
  discovery:[domain('identity'),'crates/discovery/src/witnessed.rs','crates/discovery/src/network.rs','backend/src/network/pq.rs','apps/console/src/WitnessedDiscovery.tsx'],
  storage:['backend/src/dwn.rs','backend/src/dwn/batch.rs','backend/src/dwn/signature.rs','packages/dwn/index.ts','packages/dwn/drive.ts',
   'apps/console/src/Storage.tsx','apps/console/src/drive-sync.ts','apps/console/src/drive-files.ts',cli('seal'),'scripts/pq-dwn.ts','apps/console/src/SealedFiles.tsx'],
