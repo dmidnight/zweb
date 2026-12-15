@@ -6,12 +6,13 @@ publish = false
 [features]
 fixture = ["pczt/io-finalizer","pczt/zcp-builder","dep:zcash_primitives","dep:rand","dep:incrementalmerkletree"]
 [dependencies]
-pczt = {version="0.10", features=["signer"]}
-orchard={version="0.16",default-features=false,features=["std","zeroize"]}
-zcash_protocol="0.11"
-zcash_address="0.14"
+# Official zcash_primitives-0.32.0 release. Registry pczt 0.10.0 still targets pre-NU8 primitives.
+pczt = {git="https://github.com/zcash/librustzcash.git",rev="99b07e291458c3c94e836471d707838632e8d620", features=["signer"]}
+orchard={version="0.17",default-features=false,features=["std","zeroize"]}
+zcash_protocol={git="https://github.com/zcash/librustzcash.git",rev="99b07e291458c3c94e836471d707838632e8d620"}
+zcash_address={git="https://github.com/zcash/librustzcash.git",rev="99b07e291458c3c94e836471d707838632e8d620"}
 zcash_note_encryption="0.5.1"
-zcash_primitives={version="0.31",optional=true,default-features=false,features=["std"]}
+zcash_primitives={git="https://github.com/zcash/librustzcash.git",rev="99b07e291458c3c94e836471d707838632e8d620",optional=true,default-features=false,features=["std"]}
 rand={version="0.10",optional=true}
 incrementalmerkletree={version="0.9",optional=true}
 sha2="0.10"

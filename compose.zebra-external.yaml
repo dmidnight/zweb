@@ -1,0 +1,17 @@
+# Compatibility for an existing external RPC installation. No node is started.
+services:
+  web:
+    environment:
+      WEB5_ZEBRA_RPC_URL: http://zebra:8232
+      WEB5_ZEBRA_COOKIE_FILE: /run/zebra-rpc/.cookie
+    networks: [default, zebra]
+    volumes:
+      - zebracookie:/run/zebra-rpc:ro
+networks:
+  zebra:
+    external: true
+    name: ${WEB5_ZEBRA_NETWORK:-web-miner_default}
+volumes:
+  zebracookie:
+    external: true
+    name: ${WEB5_ZEBRA_COOKIE_VOLUME:-web-miner_zebra-rpc}

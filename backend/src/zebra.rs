@@ -10,9 +10,14 @@ use std::{env, fs, io::Read, time::Duration};
 const MAX_BODY: u64 = 32 * 1024 * 1024;
 const IRONWOOD: i64 = 3_428_143;
 const NU7: i64 = 3_543_405;
+// Mainnet activation and branch ID match zakura-core/zakura v1.10.0
+// (01625f5a6801f764e83125d24d3645422e7009b1) and zcash_protocol 0.12.
+const NU8: i64 = 3_685_000;
 
 fn branch(height: i64) -> &'static str {
-    if height >= NU7 {
+    if height >= NU8 {
+        "42e13092"
+    } else if height >= NU7 {
         "77190ad9"
     } else {
         "37a5165b"
@@ -35,7 +40,7 @@ fn get(key: &str) -> String {
     env::var(key).unwrap_or_default()
 }
 fn unavailable() -> Error {
-    err(503, "Zebra unavailable")
+    err(503, "Zcash node unavailable")
 }
 fn endpoint(raw: &str) -> Result<Url> {
     let url = Url::parse(raw).map_err(|_| unavailable())?;
@@ -43,6 +48,9 @@ fn endpoint(raw: &str) -> Result<Url> {
         url.host_str(),
         Some("localhost" | "127.0.0.1" | "[::1]" | "zebra" | "host.docker.internal")
     );
+    // Native Zakura is reachable by this name only on the private
+    // Compose network. Do not enable arbitrary cleartext RPC hosts.
+    let local = local || (url.host_str() == Some("zakura") && url.port() == Some(8232));
     check(
         url.username().is_empty()
             && url.password().is_none()
@@ -51,10 +59,37 @@ fn endpoint(raw: &str) -> Result<Url> {
             && url.fragment().is_none()
             && (url.scheme() == "https" || (url.scheme() == "http" && local)),
         503,
-        "Invalid Zebra connection",
+        "Invalid Zcash node connection",
     )?;
     Ok(url)
 }
+fn rpc_pair(url: &str, cookie: &str, old_url: &str, old_cookie: &str) -> Result<(Url, PathBuf)> {
+    // Never pair a cookie intended for one node with another node's URL.
+    let (url, cookie) = match (url, cookie, old_url, old_cookie) {
+        ("", "", u, c) | (u, c, "", "") => (u, c),
+        (u, c, ou, oc) if (u, c) == (ou, oc) => (u, c),
+        _ => return Err(err(503, "Conflicting Zcash RPC settings")),
+    };
+    let path = PathBuf::from(cookie);
+    check(path.is_absolute(), 503, "Invalid Zcash RPC cookie path")?;
+    Ok((endpoint(url)?, path))
+}
+
+fn rpc_settings() -> Result<(Url, PathBuf)> {
+    let read = |name| {
+        env::var_os(name)
+            .unwrap_or_default()
+            .into_string()
+            .map_err(|_| err(503, "Invalid Zcash RPC setting"))
+    };
+    rpc_pair(
+        &read("ZWEB_ZCASH_RPC_URL")?,
+        &read("ZWEB_ZCASH_COOKIE_FILE")?,
+        &read("WEB5_ZEBRA_RPC_URL")?,
+        &read("WEB5_ZEBRA_COOKIE_FILE")?,
+    )
+}
+
 pub fn payment_config() -> Result<V> {
     let amount = get("WEB5_ZEC_ZATS");
     if amount.is_empty()
@@ -100,11 +135,9 @@ pub fn receiver_config(amount: String) -> Result<V> {
     if amount.is_empty() && socket.is_empty() {
         return Ok(V::Null);
     }
-    endpoint(&get("WEB5_ZEBRA_RPC_URL"))?;
+    rpc_settings()?;
     check(
-        Path::new(&get("WEB5_ZEBRA_COOKIE_FILE")).is_absolute()
-            && !socket.is_empty()
-            && zats(&amount),
+        !socket.is_empty() && zats(&amount),
         503,
         "Incomplete Zcash configuration.",
     )?;
@@ -135,9 +168,7 @@ struct Node {
 }
 impl Node {
     fn connect() -> Result<Self> {
-        let url = endpoint(&get("WEB5_ZEBRA_RPC_URL"))?;
-        let cookie = PathBuf::from(get("WEB5_ZEBRA_COOKIE_FILE"));
-        check(cookie.is_absolute(), 503, "Invalid Zebra cookie path")?;
+        let (url, cookie) = rpc_settings()?;
         let client = Client::builder()
             .redirect(Policy::none())
             .no_proxy()
@@ -153,7 +184,7 @@ impl Node {
 }
 impl Rpc for Node {
     fn call(&self, method: &str, params: V) -> Result<V> {
-        // Zebra replaces the authentication cookie at every startup.
+        // The node replaces the authentication cookie at every startup.
         let secret = fs::read_to_string(&self.cookie).map_err(|_| unavailable())?;
         let password = secret
             .trim()
@@ -166,7 +197,7 @@ impl Rpc for Node {
                     .bytes()
                     .all(|x| x.is_ascii_alphanumeric() || b"_+/-".contains(&x)),
             503,
-            "Invalid Zebra RPC cookie",
+            "Invalid Zcash node RPC cookie",
         )?;
         let id = uuid();
         let res = self
@@ -176,7 +207,7 @@ impl Rpc for Node {
             .json(&json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
             .send()
             .map_err(|_| unavailable())?;
-        check(res.status().is_success(), 503, "Zebra unavailable")?;
+        check(res.status().is_success(), 503, "Zcash node unavailable")?;
         let mut body = Vec::new();
         res.take(MAX_BODY + 1)
             .read_to_end(&mut body)
@@ -184,13 +215,13 @@ impl Rpc for Node {
         check(
             body.len() as u64 <= MAX_BODY,
             503,
-            "Oversize Zebra response",
+            "Oversize Zcash node response",
         )?;
         let mut v: V = serde_json::from_slice(&body).map_err(|_| unavailable())?;
         check(
             v["id"] == id && v["error"].is_null() && !v["result"].is_null(),
             503,
-            "No verified Zebra result",
+            "No verified Zcash node result",
         )?;
         Ok(v["result"].take())
     }
@@ -201,7 +232,7 @@ fn tip(node: &impl Rpc) -> Result<i64> {
     let h = info["blocks"].as_i64().unwrap_or(0);
     let estimated = info["estimatedheight"].as_i64().unwrap_or(0);
     let best = text(&info["bestblockhash"]);
-    // Reject obsolete nodes at the NU7 boundary, including the last
+    // Reject obsolete nodes at an activation boundary, including the last
     // pre-upgrade block where a new transaction targets the next branch.
     check(
         info["chain"] == "main"
@@ -213,7 +244,7 @@ fn tip(node: &impl Rpc) -> Result<i64> {
             && info["consensus"]["chaintip"] == branch(h)
             && info["consensus"]["nextblock"] == branch(h + 1),
         503,
-        "Zebra mainnet not synchronized",
+        "Zcash node mainnet not synchronized",
     )?;
     let header = node.call("getblockheader", json!([best, true]))?;
     let age = Utc::now()
@@ -225,7 +256,7 @@ fn tip(node: &impl Rpc) -> Result<i64> {
             && header["confirmations"].as_i64().unwrap_or(0) > 0
             && (-300..=900).contains(&age),
         503,
-        "Stale Zebra tip",
+        "Stale Zcash node tip",
     )?;
     Ok(h)
 }
@@ -468,6 +499,34 @@ mod tests {
         })
         .is_err());
         assert!(rewind.1.get());
+    }
+    #[test]
+    fn zakura_branch_transition() {
+        assert_eq!(branch(3_684_999), "77190ad9");
+        assert_eq!(branch(3_685_000), "42e13092");
+        for height in [NU8 - 1, NU8, NU8 + 1] {
+            let (mut chain, _, _) = fixture(height);
+            assert_eq!(tip(&chain).unwrap(), height);
+            chain.0["getblockchaininfo"]["consensus"]["nextblock"] = json!("77190ad9");
+            assert!(tip(&chain).is_err());
+            chain.0["getblockchaininfo"]["consensus"]["nextblock"] = json!("42e13092");
+            chain.0["getblockchaininfo"]["consensus"]["chaintip"] = json!("bad0cafe");
+            assert!(tip(&chain).is_err());
+        }
+    }
+    #[test]
+    fn rpc_settings_are_paired() {
+        let u = "http://zakura:8232";
+        let c = "/rpc/.cookie";
+        assert!(rpc_pair(u, c, "", "").is_ok());
+        assert!(rpc_pair("", "", "http://zebra:8232", c).is_ok());
+        assert!(rpc_pair(u, c, u, c).is_ok());
+        assert!(rpc_pair(u, "", "", c).is_err());
+        assert!(rpc_pair("", c, u, "").is_err());
+        assert!(rpc_pair(u, c, "http://zebra:8232", c).is_err());
+        assert!(rpc_pair(u, c, u, "/other").is_err());
+        assert!(rpc_pair("http://zakura:8888", c, "", "").is_err());
+        assert!(rpc_pair(u, "relative", "", "").is_err());
     }
     #[test]
     fn nu7_branch_transition() {

@@ -1,6 +1,6 @@
 # Independent settlement observer
 
-The observer is a private, read-only CLI on an independently administered host. Its sole job is to bind an already approved payment to confirmed shielded transaction effects. It cannot sign a transfer or broadcast. Keep this executable, the full viewing key (FVK), the Zebra cookie, the observer signing key and its journal outside the web service. A full viewing key reveals confidential wallet activity. Use a dedicated observer account and encrypted local storage. The observer never needs a spending share.
+The observer is a private, read-only CLI on an independently administered host. Its sole job is to bind an already approved payment to confirmed shielded transaction effects. It cannot sign a transfer or broadcast. Keep this executable, the full viewing key (FVK), the Zcash RPC cookie, the observer signing key and its journal outside the web service. A full viewing key reveals confidential wallet activity. Use a dedicated observer account and encrypted local storage. The observer never needs a spending share.
 
 ## Setup
 
@@ -19,12 +19,14 @@ Copy only the public JWK `/private/observer/public.json` to the service at its c
 
 Get the package digest independently from the organization's authorized approvers. Compare the entire payment policy and package on the observer's trusted host. Check that the transaction was signed under that authorization. The observer requires an operator-authenticated digest, and has no independent copy of the organization's passkey approval ledger. Never expose it as a general signing endpoint. Never accept both package and digest from an untrusted submitter.
 
-Supply the exported payment JSON, original private PCZT retaining spend and output data, the vault's raw 96-byte FVK and a local mainnet Zebra authentication cookie. All input files must be private regular files owned by the observer OS user with mode 0600 or 0400 and only one link. For a separate Zebra user, provision a fresh owner-only cookie through a protected channel. Zebra RPC is restricted to loopback port 8232 with redirects and proxies disabled.
+Supply the exported payment JSON, original private PCZT retaining spend and output data, the vault's raw 96-byte FVK and a local mainnet Zakura RPC authentication cookie. All input files must be private regular files owned by the observer OS user with mode 0600 or 0400 and only one link. For a separate Zakura user, provision a fresh owner-only cookie through a protected channel. Keep the observer and its full viewing key outside the application stack. Use an independently administered node.
+
+The default RPC URL is `http://127.0.0.1:8232/`. The optional `ZWEB_ZCASH_RPC_URL` accepts only HTTP on port 8232 for IPv4 or IPv6 loopback, `localhost` (mapped to IPv4 loopback), or the exact service name `zakura` on the observer's private Compose network. Never use the service name outside that isolated network. Redirects and proxies are disabled. The observer checks a recent mainnet tip and the current and next consensus branches, including the NU8 transition at height 3,685,000. This RPC check alone does not prove PCZT support for a given branch.
 
 ```sh
 target/release/zweb-treasury-observer observe /private/observer \
   /private/payment.json "$REVIEWED_DIGEST" /private/payment.pczt \
-  /private/wallet.fvk /private/zebra.cookie
+  /private/wallet.fvk /private/zakura.cookie
 ```
 
 The [wallet verifier](../treasury-wallet/) checks an Ironwood-only transaction plan. The observer requires the vault's group key and incoming fingerprint, exactly one non-change payment, exact amount and recipient, fee within the approved ceiling and matching expiry height. For a [ZIP 244 transaction without transparent inputs](https://zips.z.cash/zip-0244) the shielded signature digest is the transaction identifier. The observer uses this digest in RPC display byte order to check inclusion and at least ten confirmations against the operator's synchronized mainnet node. The service independently checks its own configured depth, transaction inclusion and handoff state before settlement. Wall-clock expiry prevents new authorization but does not erase an already transmitted transaction.
@@ -43,7 +45,7 @@ Before signing, independently rescan the full predecessor wallet through the ind
 
 ```sh
 target/release/zweb-treasury-observer close /private/observer \
-  /private/closure.json "$REVIEWED_CLOSURE_DIGEST" /private/zebra.cookie \
+  /private/closure.json "$REVIEWED_CLOSURE_DIGEST" /private/zakura.cookie \
   --confirm-zero-balance
 ```
 

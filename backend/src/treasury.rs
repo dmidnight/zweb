@@ -157,7 +157,7 @@ fn closure(db: &V, old: &V, next: &V, height: i64) -> Result<V> {
     check(
         height > 0,
         409,
-        "A synchronized observer and Zebra are required.",
+        "A synchronized observer and Zcash node are required.",
     )?;
     let mut history = vec![];
     let mut balance = 0_i128;

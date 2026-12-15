@@ -18,7 +18,7 @@ function run(args:string[],input?:object):string{
   if(!result.success)throw Error('Docker command failed: '+args[0])
   return result.stdout?.toString().trim()??''
 }
-const compose=(...args:string[])=>run(['compose','--env-file','/dev/null','-p',project,'-f','compose.yaml','-f','compose.zec.yaml',...args])
+const compose=(...args:string[])=>run(['compose','--env-file','/dev/null','-p',project,'-f','compose.yaml','-f','compose.zec.yaml','-f','compose.zebra-external.yaml',...args])
 const client=['run','--rm','-i','--network','none','--read-only','--cap-drop','ALL','--security-opt','no-new-privileges',
   '-v',project+'_orchardipc:/orchard:ro','-e','WEB5_ORCHARD_SOCKET=/orchard/receiver.sock','web5-orchard:local']
 const query=(input:object):unknown=>JSON.parse(run([...client,'web5-orchard','query'],input))

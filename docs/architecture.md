@@ -101,7 +101,7 @@ Stream each private object through authenticated encryption with its own wrapped
 sequenceDiagram
     participant O as Organization owner
     participant I as Issuer node
-    participant Z as Shielded receiver and Zebra
+    participant Z as Shielded receiver and Zakura
     participant D as Discovery peers
     participant H as Holder wallet or agent
     O->>I: Passkey approval over offer terms

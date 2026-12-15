@@ -77,7 +77,7 @@ fn run() -> Result<(), String> {
             let outputs=plan.outputs.iter().map(|o|json!({"address":o.address,"amount":o.amount.to_string(),"change":o.change})).collect::<Vec<_>>();
             println!(
                 "{}",
-                json!({"vaultFingerprint":fingerprint(fvk)?,"sighash":hex::encode(plan.sighash),"fee":plan.fee.to_string(),"outputs":outputs,"expiryHeight":plan.expiry,"spends":plan.actions.len()})
+                json!({"vaultFingerprint":fingerprint(fvk)?,"consensusBranchId":format!("{:08x}",plan.branch_id),"sighash":hex::encode(plan.sighash),"fee":plan.fee.to_string(),"outputs":outputs,"expiryHeight":plan.expiry,"spends":plan.actions.len()})
             )
         }
         _ => return Err("Unknown operation".into()),

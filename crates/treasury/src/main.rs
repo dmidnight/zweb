@@ -424,7 +424,7 @@ fn run() -> Result<()> {
             let account = Account::parse(&read(view, 65536)?)?;
             let j = review(&account, p, tx)?;
             emit(
-                &json!({"digest":j.digest,"session":j.session,"package":j.package,"fee":j.plan.fee.to_string(),"sighash":hex::encode(j.plan.sighash)}),
+                &json!({"digest":j.digest,"session":j.session,"package":j.package,"fee":j.plan.fee.to_string(),"consensusBranchId":format!("{:08x}",j.plan.branch_id),"sighash":hex::encode(j.plan.sighash)}),
             )
         }
         ["sign", path, p, tx, consent] => {

@@ -1,6 +1,6 @@
 # Offline shielded treasury signer
 
-This Unix CLI runs one participant per device. It uses [Zcash Foundation RedPallas](https://github.com/ZcashFoundation/reddsa) 0.5.2 with [FROST rerandomization](https://docs.rs/frost-rerandomized/3.0.0/frost_rerandomized/) 3.0.0. It relies on the [wallet library](../treasury-wallet) to inspect NU7 Ironwood PCZTs. The DKG transport and account file format are Zweb-specific. No compatibility with Zodl's wallet format or other multisig coordinators is assumed. Obtain independent cryptographic and operational review before custody of real funds.
+This Unix CLI runs one participant per device. It uses [Zcash Foundation RedPallas](https://github.com/ZcashFoundation/reddsa) 0.5.2 with [FROST rerandomization](https://docs.rs/frost-rerandomized/3.0.0/frost_rerandomized/) 3.0.0. It relies on the [wallet library](../treasury-wallet) to inspect NU7 and NU8 V6 Ironwood PCZTs. The DKG transport and account file format are Zweb-specific. No compatibility with Zodl's wallet format or other multisig coordinators is assumed. Obtain independent cryptographic and operational review before custody of real funds.
 
 From this directory run `cargo +1.96.0 build --locked --release`. The executable is `target/release/zweb-treasury`. Test with `cargo +1.96.0 test --locked`. The integration test uses three separate processes on one machine with ephemeral keys, a synthetic Ironwood PCZT, and no broadcast.
 

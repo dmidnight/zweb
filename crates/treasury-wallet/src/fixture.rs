@@ -20,6 +20,17 @@ pub fn from_bytes(fvk: &[u8; 96]) -> Vec<u8> {
 }
 
 pub fn example(fvk: &FullViewingKey) -> Vec<u8> {
+    build(fvk, 3_685_000)
+}
+
+pub fn at_height(fvk: &[u8; 96], height: u32) -> Vec<u8> {
+    build(
+        &FullViewingKey::from_bytes(fvk).expect("valid test FVK"),
+        height,
+    )
+}
+
+fn build(fvk: &FullViewingKey, height: u32) -> Vec<u8> {
     let rho = Rho::from_bytes(&[3; 32]).unwrap();
     let note = Note::from_parts(
         fvk.address_at(0u32, Scope::External),
@@ -35,7 +46,7 @@ pub fn example(fvk: &FullViewingKey) -> Vec<u8> {
     );
     let mut builder = Builder::new(
         MainNetwork,
-        3_600_000.into(),
+        height.into(),
         BuildConfig::Standard {
             sapling_anchor: None,
             orchard_anchor: None,
@@ -50,7 +61,11 @@ pub fn example(fvk: &FullViewingKey) -> Vec<u8> {
     let payee = FullViewingKey::from(&SpendingKey::from_bytes([7; 32]).unwrap());
     for (recipient, amount, scope) in [
         (&payee, 900_000, Scope::External),
-        (fvk, 90_000, Scope::Internal),
+        (
+            fvk,
+            100_000 - u64::from(zip317::minimum_fee(&MainNetwork, height.into())),
+            Scope::Internal,
+        ),
     ] {
         builder
             .add_ironwood_output::<zip317::FeeRule>(

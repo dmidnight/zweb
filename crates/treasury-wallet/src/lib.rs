@@ -22,7 +22,7 @@ use pczt::{
 use sha2::{Digest, Sha256};
 use zcash_address::unified::{Address, Encoding, Receiver, Revision, Uitem};
 use zcash_note_encryption::Domain;
-use zcash_protocol::consensus::{BranchId, NetworkType};
+use zcash_protocol::consensus::{BranchId, MainNetwork, NetworkType};
 pub fn derive(group: [u8; 32], entropy: [u8; 32]) -> Result<[u8; 96]> {
     if group == [0; 32] || group[31] & 128 != 0 || entropy == [0; 32] {
         return Err("Invalid group or entropy".into());
@@ -72,6 +72,7 @@ pub fn receiver(fvk: &[u8; 96], index: [u8; 11]) -> Result<String> {
 }
 #[derive(Debug, Clone)]
 pub struct Plan {
+    pub branch_id: u32,
     pub sighash: [u8; 32],
     pub actions: Vec<Spend>,
     pub outputs: Vec<Output>,
@@ -90,11 +91,18 @@ pub struct Output {
     pub amount: u64,
     pub change: bool,
 }
+// An offline signer cannot establish chain freshness. Refuse packages whose
+// declared branch does not cover their mainnet expiry height.
+fn supported_branch(id: u32, expiry: u32) -> bool {
+    matches!(BranchId::try_from(id),
+        Ok(branch @ (BranchId::Nu7 | BranchId::Nu8))
+        if branch == BranchId::for_height(&MainNetwork, expiry.into()))
+}
 fn validated(p: &Pczt, fvk: &FullViewingKey) -> Result<Plan> {
     let g = p.global();
     if *g.coin_type() != 133
-        || *g.consensus_branch_id() != u32::from(BranchId::Nu7)
-        || *g.expiry_height() == 0
+        || !supported_branch(*g.consensus_branch_id(), *g.expiry_height())
+        || *g.tx_version() != zcash_protocol::constants::V6_TX_VERSION
         || !p.transparent().inputs().is_empty()
         || !p.transparent().outputs().is_empty()
         || !p.sapling().spends().is_empty()
@@ -102,12 +110,14 @@ fn validated(p: &Pczt, fvk: &FullViewingKey) -> Result<Plan> {
         || !p.orchard().actions().is_empty()
         || !(1..=64).contains(&p.ironwood().actions().len())
     {
-        return Err("Expected a bounded mainnet NU7 Ironwood-only PCZT".into());
+        return Err("Expected a bounded mainnet NU7 or NU8 V6 Ironwood-only PCZT".into());
     }
     let sighash = Signer::new(p.clone())
         .map_err(|_| "Invalid signing package")?
-        .shielded_sighash();
+        .shielded_sighash()
+        .map_err(|_| "Invalid shielded signing digest")?;
     let mut plan = Plan {
+        branch_id: *g.consensus_branch_id(),
         sighash,
         actions: vec![],
         outputs: vec![],
@@ -118,6 +128,7 @@ fn validated(p: &Pczt, fvk: &FullViewingKey) -> Result<Plan> {
     let mut sent = 0u64;
     let invalid = || OrchardError::Custom("Invalid action");
     Verifier::new(p.clone())
+        .map_err(|_| "Invalid PCZT structure")?
         .with_ironwood(|b| {
             b.verify_cross_address_restriction()?;
             for (index, a) in b.actions().iter().enumerate() {
@@ -222,6 +233,7 @@ pub fn apply(pczt: &[u8], fvk: &[u8; 96], signatures: &[(usize, [u8; 64])]) -> R
     if Signer::new(signed.clone())
         .map_err(|_| "Invalid result")?
         .shielded_sighash()
+        .map_err(|_| "Invalid shielded signing digest")?
         != plan.sighash
     {
         return Err("Signing digest changed".into());
@@ -234,6 +246,16 @@ pub fn apply(pczt: &[u8], fvk: &[u8; 96], signatures: &[(usize, [u8; 64])]) -> R
 mod tests {
     use super::*;
     use orchard::keys::SpendingKey;
+    #[test]
+    fn mainnet_branch_boundaries() {
+        assert!(supported_branch(0x7719_0ad9, 3_684_999));
+        assert!(supported_branch(0x42e1_3092, 3_685_000));
+        assert!(!supported_branch(0x42e1_3092, 3_684_999));
+        assert!(!supported_branch(0x7719_0ad9, 3_685_000));
+        assert!(!supported_branch(0x42e1_3092, 0));
+        assert!(!supported_branch(0xdead_beef, 3_700_000));
+        assert!(!supported_branch(0x37a5_165b, 3_543_404));
+    }
     #[test]
     fn viewing_key() {
         let sk = SpendingKey::from_bytes([1; 32]).unwrap();
@@ -260,30 +282,42 @@ mod tests {
         use orchard::keys::SpendAuthorizingKey;
         let sk = SpendingKey::from_bytes([1; 32]).unwrap();
         let f = FullViewingKey::from(&sk).to_bytes();
-        let raw = example(&f);
-        let plan = inspect(&raw, &f).unwrap();
-        assert_eq!(plan.fee, 10000);
-        assert_eq!(plan.actions.len(), 1);
-        assert!(plan.outputs.iter().any(|o| o.change && o.amount == 90000));
-        assert!(plan.outputs.iter().any(|o| !o.change && o.amount == 900000));
-        assert!(inspect(&raw, &derive(f[..32].try_into().unwrap(), [4; 32]).unwrap()).is_err());
-        let index = plan.actions[0].index;
-        assert!(apply(&raw, &f, &[(index, [0; 64])]).is_err());
-        let mut signer = Signer::new(parse(&raw).unwrap()).unwrap();
-        signer
-            .sign_ironwood(rand::rng(), index, &SpendAuthorizingKey::from(&sk))
-            .unwrap();
-        let sig = signer.finish().ironwood().actions()[index]
-            .spend()
-            .spend_auth_sig()
-            .unwrap();
-        let updated = apply(&raw, &f, &[(index, sig)]).unwrap();
-        assert!(inspect(&updated, &f).is_err());
-        assert_eq!(
-            parse(&updated).unwrap().ironwood().actions()[index]
+        for (height, branch, fee) in [
+            (3_550_000, BranchId::Nu7, 10_000),
+            (3_685_000, BranchId::Nu8, 2_000),
+        ] {
+            let raw = fixture::at_height(&f, height);
+            assert_eq!(
+                *parse(&raw).unwrap().global().consensus_branch_id(),
+                u32::from(branch)
+            );
+            let plan = inspect(&raw, &f).unwrap();
+            assert_eq!(plan.fee, fee);
+            assert_eq!(plan.actions.len(), 1);
+            assert!(plan
+                .outputs
+                .iter()
+                .any(|o| o.change && o.amount == 100_000 - fee));
+            assert!(plan.outputs.iter().any(|o| !o.change && o.amount == 900000));
+            assert!(inspect(&raw, &derive(f[..32].try_into().unwrap(), [4; 32]).unwrap()).is_err());
+            let index = plan.actions[0].index;
+            assert!(apply(&raw, &f, &[(index, [0; 64])]).is_err());
+            let mut signer = Signer::new(parse(&raw).unwrap()).unwrap();
+            signer
+                .sign_ironwood(rand::rng(), index, &SpendAuthorizingKey::from(&sk))
+                .unwrap();
+            let sig = signer.finish().ironwood().actions()[index]
                 .spend()
-                .spend_auth_sig(),
-            &Some(sig)
-        );
+                .spend_auth_sig()
+                .unwrap();
+            let updated = apply(&raw, &f, &[(index, sig)]).unwrap();
+            assert!(inspect(&updated, &f).is_err());
+            assert_eq!(
+                parse(&updated).unwrap().ironwood().actions()[index]
+                    .spend()
+                    .spend_auth_sig(),
+                &Some(sig)
+            );
+        }
     }
 }

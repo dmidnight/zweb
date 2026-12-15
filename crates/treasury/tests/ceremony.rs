@@ -51,7 +51,14 @@ fn cmd(args: &[&str], ok: bool) -> Vec<u8> {
     p.stdout
 }
 #[test]
-fn shielded_two_of_three() {
+fn shielded_two_of_three_nu7() {
+    shielded_two_of_three(3_600_000, "77190ad9");
+}
+#[test]
+fn shielded_two_of_three_nu8() {
+    shielded_two_of_three(3_685_000, "42e13092");
+}
+fn shielded_two_of_three(height: u32, branch: &str) {
     let tmp = tempfile::tempdir().unwrap();
     fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o700)).unwrap();
     let path = |s: &str| tmp.path().join(s).to_str().unwrap().to_string();
@@ -96,7 +103,7 @@ fn shielded_two_of_three() {
         summary[0]["vaultFingerprint"],
         hex::encode(Sha256::digest(fs::read(path("ivk")).unwrap()))
     );
-    let raw = wallet::example(&fvk);
+    let raw = wallet::fixture::at_height(&fvk, height);
     let plan = wallet::inspect(&raw, &fvk).unwrap();
     let o = plan.outputs.iter().find(|o| !o.change).unwrap();
     let p = path("payment");
@@ -106,6 +113,7 @@ fn shielded_two_of_three() {
     file(&tx, &raw);
     file(&p, proposal.to_string().as_bytes());
     let job: V = serde_json::from_slice(&cmd(&["inspect", &view, &p, &tx], true)).unwrap();
+    assert_eq!(job["consensusBranchId"], branch);
     let digest = job["digest"].as_str().unwrap();
     assert_eq!(
         digest,

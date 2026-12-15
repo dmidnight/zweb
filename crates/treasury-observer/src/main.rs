@@ -98,17 +98,45 @@ fn pinned(p: &V, expected: &str, fvk: &[u8; 96], pczt: &[u8]) -> R<V> {
         json!({"profile":"zweb.vault.settlement/1","digest":expected,"transaction":hex::encode(id),"fee":plan.fee.to_string()}),
     )
 }
+// Native Zakura mainnet. The last NU7 block already targets NU8 for new work.
+const NU7: u64 = 3_543_405;
+const NU8: u64 = 3_685_000;
+fn branch(h: u64) -> &'static str {
+    if h < NU8 {
+        "77190ad9"
+    } else {
+        "42e13092"
+    }
+}
 fn tip(mut call: impl FnMut(&str, V) -> R<V>) -> R<u64> {
     let info = call("getblockchaininfo", json!([]))?;
     let h = info["blocks"].as_u64().ok_or("Unknown height")?;
     ensure(
         info["chain"] == "main"
             && info["headers"] == h
-            && h >= 3_543_405
+            && h >= NU7
+            && info["initialblockdownload"] != true
             && h <= u32::MAX as u64
+            && info["consensus"]["chaintip"] == branch(h)
+            && info["consensus"]["nextblock"] == branch(h + 1)
             && info["estimatedheight"]
                 .as_u64()
                 .is_some_and(|e| (h..=h + 10).contains(&e)),
+    )?;
+    let hash = info["bestblockhash"].as_str().ok_or("Missing tip hash")?;
+    ensure(valid(hash))?;
+    let header = call("getblockheader", json!([hash, true]))?;
+    let now = std::time::UNIX_EPOCH
+        .elapsed()
+        .map_err(|_| "System clock unavailable")?
+        .as_secs();
+    ensure(
+        header["hash"] == hash
+            && header["height"] == h
+            && header["confirmations"].as_u64().is_some_and(|n| n > 0)
+            && header["time"]
+                .as_u64()
+                .is_some_and(|t| (now.saturating_sub(900)..=now + 300).contains(&t)),
     )?;
     Ok(h)
 }
@@ -139,7 +167,24 @@ fn confirm(mut call: impl FnMut(&str, V) -> R<V>, tx: &str, expiry: u64) -> R<()
             && call("getblockhash", json!([height]))? == block,
     )
 }
+fn endpoint(raw: Option<&str>) -> R<&'static str> {
+    match raw.map(|v| v.strip_suffix('/').unwrap_or(v)) {
+        None | Some("http://127.0.0.1:8232" | "http://localhost:8232") => {
+            Ok("http://127.0.0.1:8232/")
+        }
+        Some("http://[::1]:8232") => Ok("http://[::1]:8232/"),
+        Some("http://zakura:8232") => Ok("http://zakura:8232/"),
+        _ => Err("Unsupported private Zcash RPC endpoint"),
+    }
+}
 fn rpc(cookie: &Path) -> R<impl FnMut(&str, V) -> R<V>> {
+    let setting = env::var_os("ZWEB_ZCASH_RPC_URL");
+    let url = endpoint(
+        setting
+            .as_ref()
+            .map(|v| v.to_str().ok_or("Non-UTF8 URL"))
+            .transpose()?,
+    )?;
     let raw = read(cookie, 256)?;
     let password = std::str::from_utf8(&raw)
         .ok()
@@ -156,18 +201,18 @@ fn rpc(cookie: &Path) -> R<impl FnMut(&str, V) -> R<V>> {
     Ok(move |method: &str, params: V| {
         let id = hex::encode(rand::random::<[u8; 16]>());
         let response = client
-            .post("http://127.0.0.1:8232/")
+            .post(url)
             .basic_auth("__cookie__", Some(password.as_str()))
             .json(&json!({"jsonrpc":"2.0","method":method,"params":params,"id":id}))
             .send()
-            .map_err(|_| "Zebra unavailable")?;
+            .map_err(|_| "Zcash node unavailable")?;
         ensure(response.status().is_success())?;
         let mut data = Vec::new();
         response
             .take(32 * 1024 * 1024)
             .read_to_end(&mut data)
             .map_err(|_| "RPC read error")?;
-        let mut doc: V = serde_json::from_slice(&data).map_err(|_| "Invalid Zebra result")?;
+        let mut doc: V = serde_json::from_slice(&data).map_err(|_| "Invalid Zcash RPC result")?;
         ensure(doc["id"] == id && doc["error"].is_null() && !doc["result"].is_null())?;
         Ok(doc["result"].take())
     })
@@ -217,7 +262,7 @@ fn fingerprint(v: &V) -> bool {
         .and_then(|s| s.strip_prefix("sha256:"))
         .is_some_and(valid)
 }
-// Zebra can confirm a transaction, but only the operator's independent
+// A node can confirm a transaction, but only the operator's independent
 // full-wallet scan can establish the absence of unspent shielded notes.
 fn close(dir: &Path, statement: &V, pin: &str, mut call: impl FnMut(&str, V) -> R<V>) -> R<V> {
     let height = statement["height"].as_u64().ok_or("Missing scan height")?;
@@ -300,7 +345,7 @@ fn run(args: &[String]) -> R<V> {
             let statement:V=serde_json::from_slice(&read(Path::new(file), 1_048_576)?).map_err(|_|"Invalid closure statement")?;
             close(dir,&statement,pin,rpc(Path::new(cookie))?)
         }
-        _ => Err("Expected init NEW_DIR, observe DIR PACKAGE PIN PCZT RAW_FVK ZEBRA_COOKIE or close DIR STATEMENT PIN ZEBRA_COOKIE --confirm-zero-balance"),
+        _ => Err("Expected init NEW_DIR, observe DIR PACKAGE PIN PCZT RAW_FVK RPC_COOKIE or close DIR STATEMENT PIN RPC_COOKIE --confirm-zero-balance"),
     }
 }
 fn main() -> R<()> {
@@ -313,6 +358,66 @@ mod tests {
     use super::*;
     use orchard::keys::{FullViewingKey, SpendingKey};
     use p256::ecdsa::signature::Verifier;
+    fn info(h: u64) -> V {
+        json!({"chain":"main","blocks":h,"headers":h,"estimatedheight":h,
+            "bestblockhash":"ee".repeat(32),
+            "consensus":{"chaintip":branch(h),"nextblock":branch(h+1)}})
+    }
+    fn header(h: u64) -> V {
+        json!({"height":h,"hash":"ee".repeat(32),"confirmations":1,
+            "time":std::time::UNIX_EPOCH.elapsed().unwrap().as_secs()})
+    }
+    #[test]
+    fn zakura_mainnet_upgrade() {
+        for (h, current, next) in [
+            (NU8 - 2, "77190ad9", "77190ad9"),
+            (NU8 - 1, "77190ad9", "42e13092"),
+            (NU8, "42e13092", "42e13092"),
+        ] {
+            let mut i = info(h);
+            i["consensus"] = json!({"chaintip":current,"nextblock":next});
+            let check = |v: &V, b: &V| {
+                tip(|m, _| match m {
+                    "getblockchaininfo" => Ok(v.clone()),
+                    "getblockheader" => Ok(b.clone()),
+                    _ => Err("Unexpected method"),
+                })
+            };
+            assert_eq!(check(&i, &header(h)), Ok(h));
+            let mut stale = header(h);
+            stale["time"] = json!(0);
+            assert!(check(&i, &stale).is_err());
+            for key in ["chaintip", "nextblock"] {
+                let mut bad = i.clone();
+                bad["consensus"][key] = json!("deadbeef");
+                assert!(check(&bad, &header(h)).is_err());
+            }
+            i["initialblockdownload"] = json!(true);
+            assert!(check(&i, &header(h)).is_err());
+        }
+    }
+    #[test]
+    fn restricted_rpc() {
+        assert_eq!(endpoint(None), Ok("http://127.0.0.1:8232/"));
+        assert_eq!(endpoint(Some("http://localhost:8232/")), endpoint(None));
+        assert_eq!(
+            endpoint(Some("http://zakura:8232")),
+            Ok("http://zakura:8232/")
+        );
+        for raw in [
+            "",
+            "https://zakura:8232",
+            "http://zakura:9999",
+            "http://zakura:8232@evil.invalid",
+            "http://user@zakura:8232",
+            "http://zakura:8232/path",
+            "http://zakura:8232?query",
+            "http://zakura:8232#frag",
+            "http://zakura:8232//",
+        ] {
+            assert!(endpoint(Some(raw)).is_err());
+        }
+    }
     #[test]
     fn pczt_policy_binding() {
         let f = FullViewingKey::from(&SpendingKey::from_bytes([1; 32]).unwrap()).to_bytes();
@@ -321,7 +426,7 @@ mod tests {
         let external = plan.outputs.iter().find(|o| !o.change).unwrap();
         let p = json!({"profile":"zweb.vault.payment/1","asset":"ZEC","network":"zcash:mainnet","vaultFingerprint":zweb_treasury_wallet::fingerprint(&f).unwrap(),"groupKey":hex::encode(&f[..32]),"amount":"900000","recipient":external.address,"expiryHeight":plan.expiry,"maxFee":"10000"});
         let receipt = pinned(&p, &digest(&p), &f, &raw).unwrap();
-        assert_eq!(receipt["fee"], "10000");
+        assert_eq!(receipt["fee"], "2000");
         assert_eq!(
             receipt["transaction"],
             hex::encode(plan.sighash.iter().rev().copied().collect::<Vec<_>>())
@@ -354,9 +459,8 @@ mod tests {
             "height":3600020,"remaining":"0","sweeps":[tx]});
         let rpc = |method: &str, _: V| {
             Ok(match method {
-                "getblockchaininfo" => {
-                    json!({"chain":"main","blocks":3600020,"headers":3600020,"estimatedheight":3600020})
-                }
+                "getblockchaininfo" => info(3600020),
+                "getblockheader" => header(3600020),
                 "getrawtransaction" => {
                     json!({"height":3600000,"txid":tx,"blockhash":block,"confirmations":21,"vin":[],"vout":[]})
                 }
@@ -396,11 +500,16 @@ mod tests {
             assert!(close(&dir, &bad, &digest(&bad), rpc).is_err(), "{field}");
         }
         let mut tips = 0;
-        assert!(close(&dir,&statement,&pin,|method,params|{
-            if method=="getblockchaininfo" {tips+=1;}
-            if tips==3 {return Ok(json!({"chain":"main","blocks":3600021,"headers":3600021,"estimatedheight":3600021}));}
-            rpc(method,params)
-        }).is_err());
+        assert!(close(&dir, &statement, &pin, |method, params| {
+            if method == "getblockchaininfo" {
+                tips += 1;
+            }
+            if tips == 3 {
+                return Ok(info(3600021));
+            }
+            rpc(method, params)
+        })
+        .is_err());
         let mut empty = statement.clone();
         empty["sweeps"] = json!([]);
         close(&dir, &empty, &digest(&empty), rpc).unwrap();
@@ -418,9 +527,8 @@ mod tests {
             let result = confirm(
                 |m, _| {
                     Ok(match m {
-                        "getblockchaininfo" => {
-                            json!({"chain":"main","blocks":tip,"headers":tip,"estimatedheight":tip})
-                        }
+                        "getblockchaininfo" => info(tip),
+                        "getblockheader" => header(3600020),
                         "getrawtransaction" => {
                             json!({"height":3600000,"txid":tx,"blockhash":block,"confirmations":21,"vin":[],"vout":[]})
                         }

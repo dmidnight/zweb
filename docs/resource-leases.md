@@ -4,7 +4,7 @@ A DWN operator offers a total number of encrypted storage bytes for a fixed numb
 
 ## Operator setup
 
-Free storage defaults to 10 MiB. Paid leases are disabled until the operator supplies a shielded receiver, private Zebra connection and lease price. Use the [receiver setup](../apps/api/X402.md) and [shielded Compose overlay](../compose.zec.yaml). Set the following variables on the wallet service. The credential price is independent and can remain unset.
+Free storage defaults to 10 MiB. Paid leases are disabled until the operator supplies a shielded receiver, private Zcash node connection and lease price. Use the [receiver setup](../apps/api/X402.md) and [shielded Compose overlay](../compose.zec.yaml). Set the following variables on the wallet service. The credential price is independent and can remain unset.
 
 | Setting | Meaning | Default |
 | --- | --- | --- |

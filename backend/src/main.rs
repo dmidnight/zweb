@@ -114,7 +114,7 @@ fn run(args: &[String]) -> Result<V> {
  }
  ("ready","")=>return ready(),
  ("settlement-check","")=>return zebra::settlement_check(),
- ("zebra-tip","")=>return Ok(json!({"height":zebra::chain_tip()?})),
+ ("zcash-tip" | "zebra-tip","")=>return Ok(json!({"height":zebra::chain_tip()?})),
  ("keygen",_)=>return machine::keygen(Path::new(a(1))),
  ("prove-fragment",file)=>return assurance::prove_fragment(&load(file)?),
  ("runtime","")=>return Ok(json!({"runtime":RUNTIME})),
@@ -132,7 +132,7 @@ fn run(args: &[String]) -> Result<V> {
  ("recovery",action @ ("backup"|"inspect"|"restore"))=>return storage::recover(action,Path::new(a(2)),&dir,&database()?,&key),
  (action @ ("backup"|"inspect"|"restore"),file)=>return storage::recover(action,Path::new(file),&dir,&database()?,&key),
  _=>return Err(err(400,
-"zweb-node serve | custody | witness | ready | runtime | verify | prove-fragment | worker | dispatch | keygen | recovery | zebra-tip | settlement-check"))
+"zweb-node serve | custody | witness | ready | runtime | verify | prove-fragment | worker | dispatch | keygen | recovery | zcash-tip | zebra-tip | settlement-check"))
  }
     Ok(json!({"ok":true}))
 }

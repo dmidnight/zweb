@@ -28,14 +28,19 @@ function files(paths:string[]){
   return paths.sort().map(name=>({name,digest:{sha256:digest(read(name))}}))
 }
 type Crate={name:string,version:string,source?:string,checksum?:string}
-type Component={type:'library','bom-ref':string,name:string,version:string,purl:string,hashes:{alg:string,content:string}[]}
+type Component={type:'library','bom-ref':string,name:string,version:string,purl:string,hashes?:{alg:string,content:string}[],externalReferences?:{type:'vcs',url:string}[]}
+// The official zcash_primitives-0.32.0 release includes the NU8-aware PCZT.
+// A Git revision is provenance, not the SHA-256 of a registry archive.
+const zcashRev='99b07e291458c3c94e836471d707838632e8d620'
+const zcashRepo='https://github.com/zcash/librustzcash.git'
+const zcashSource='git+'+zcashRepo+'?rev='+zcashRev+'#'+zcashRev
 function inventory(){
   const entries=new Map<string,Component>()
   function add(kind:'cargo'|'npm',name:string,version:string,alg:string,content:string){
     if(!name||!version||!/^[a-f0-9]+$/.test(content))throw Error('Invalid dependency record')
     const purl='pkg:'+kind+'/'+name.replace('@','%40')+'@'+version
     const prior=entries.get(purl)
-    if(prior&&prior.hashes[0]?.content!==content)throw Error('Conflicting integrity for '+purl)
+    if(prior&&prior.hashes?.[0]?.content!==content)throw Error('Conflicting integrity for '+purl)
     entries.set(purl,{type:'library','bom-ref':purl,name,version,purl,hashes:[{alg,content}]})
   }
   for(const {dir,binary} of vaultCrates){
@@ -46,6 +51,14 @@ function inventory(){
     const lock=Bun.TOML.parse(read(dir+'/Cargo.lock').toString()) as {package:Crate[]}
     for(const c of lock.package){
       if(!c.source)continue
+      if(c.source===zcashSource&&vaultCrates.some(crate=>crate.dir===dir)){
+        const {name,version}=c
+        const vcs='git+'+zcashRepo+'@'+zcashRev
+        const purl='pkg:cargo/'+name+'@'+version+'?vcs_url='+encodeURIComponent(vcs)
+        entries.set(purl,{type:'library','bom-ref':purl,name,version,purl,
+          externalReferences:[{type:'vcs',url:'https://github.com/zcash/librustzcash/tree/'+zcashRev}]})
+        continue
+      }
       if(!c.source.startsWith('registry+')||!c.checksum||c.checksum.length!==64)throw Error('Unsupported crate source '+c.name)
       add('cargo',c.name,c.version,'SHA-256',c.checksum)
     }
@@ -64,7 +77,7 @@ function inventory(){
     components:[...entries.keys()].sort().map(id=>entries.get(id))},null,2)+'\n'
 }
 function paths(){
-  const inputs=files(['package.json','bun.lock','compose.yaml','compose.node.yaml','compose.zec.yaml','compose.age.yaml','compose.vaults.yaml','compose.observer.yaml','Dockerfile','.dockerignore',
+  const inputs=files(['package.json','bun.lock','compose.yaml','compose.node.yaml','compose.zec.yaml','compose.zakura.yaml','compose.zebra-external.yaml','compose.age.yaml','compose.vaults.yaml','compose.observer.yaml','Dockerfile','.dockerignore',
     ...['tsconfig.json','bunfig.toml'].filter(name=>existsSync(resolve(root,name))),
     ...[...vaultCrates.map(c=>c.dir),'backend','crates/identity','crates/discovery','crates/proofs','apps','packages','contracts','db','formal','examples','scripts','tools','.github/workflows']
       .filter(dir=>existsSync(resolve(root,dir))).flatMap(list).filter(p=>!p.includes('/dist/'))])

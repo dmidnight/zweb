@@ -507,7 +507,7 @@ fn order(r: &Request, issuer: &Issuer, config: &V) -> Result<V> {
     let jwt = text(&r.input["credential"]);
     eligible(&r.store.read()?["dcx"], issuer, owner, jwt)?;
     let nonce = hex::encode(rand::random::<[u8; 32]>());
-    let unavailable = |_| err(503, "Zebra or the Orchard receiver is unavailable.");
+    let unavailable = |_| err(503, "Zcash node or the Orchard receiver is unavailable.");
     let min_height = 1 + zebra::chain_tip().map_err(unavailable)?;
     let pay_to = zebra::address(&nonce[..22]).map_err(unavailable)?;
     r.store.update(|db| {

@@ -36,6 +36,7 @@ From the repository root use one command per deployment. The native and Compose 
 
 | Command | Result |
 | --- | --- |
+| `bun run compose:zakura` | Starts the network stack and [a private Zcash mainnet node](zakura.md). Payments remain off. |
 | `bun run compose:node` | Starts the database, isolated signer, witness and wallet with the network overlay. |
 | `bun run node` | Builds and starts the native services. Set PORT and ZWEB_LISTEN to avoid collisions with another local stack. |
 | `docker compose up --build` | Starts the base wallet without a peer listener. |
@@ -56,7 +57,7 @@ For a reachable Compose peer, bind ZWEB_BIND_IP to the intended host interface, 
 
 A lease grants a byte allowance until a recorded time. A customer with five days left on a 30-day term gets 35 days after a confirmed renewal. Renewing two days after a lapse gives 30 days from settlement. An expired account can still read, export and delete data. Each provider sets and collects its own rate. A multi-provider delivery needs room on each destination.
 
-Follow the [lease configuration](resource-leases.md) and [renewal wallet contract](renew-agent.md). To combine a configured receiver with peer discovery use `docker compose -f compose.yaml -f compose.node.yaml -f compose.zec.yaml up --build`. This needs an external Zebra network, cookie volume, viewing key and operator price. Keep spending keys off the provider. Payment never authorizes access to a record or publication of an identity.
+Follow the [lease configuration](resource-leases.md) and [renewal wallet contract](renew-agent.md). To combine a configured receiver with peer discovery use `docker compose -f compose.yaml -f compose.node.yaml -f compose.zakura.yaml -f compose.zec.yaml up --build`. This needs a synced [Zakura node](zakura.md), viewing key and operator price. Keep spending keys off the provider. Payment never authorizes access to a record or publication of an identity.
 
 The [Tachyon design](https://tachyon.z.cash/book/revisit.html) describes optional opaque payment data committed by the transaction and encrypted at the payment layer. This does not establish a general-purpose wallet memo API. The invoice design needs neither a human memo nor the payer's DID on chain. Track the [protocol roadmap](https://tachyon.z.cash/roadmap/) separately from the availability of production scanning and payment libraries.
 

@@ -1,0 +1,56 @@
+# Opt in explicitly. Hosts no RPC or peer ports and never reuses a Zebra data volume.
+services:
+  zakura-init:
+    image: zakuracore/zakura:1.10.0@sha256:984265446e90b9b8a12ad9f4834161314a0b29cfd185660a2ec55ad5abd29b31
+    network_mode: none
+    read_only: true
+    entrypoint: ["/bin/sh", "-ec"]
+    command: ["chmod 0700 /data /rpc && chown 1000:1000 /data /rpc"]
+    volumes:
+      - zakura-state:/data
+      - zakura-auth:/rpc
+  zakura:
+    image: zakuracore/zakura:1.10.0@sha256:984265446e90b9b8a12ad9f4834161314a0b29cfd185660a2ec55ad5abd29b31
+    user: "1000:1000"
+    entrypoint: ["/usr/local/bin/zakurad"]
+    command: ["start"]
+    init: true
+    read_only: true
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    restart: unless-stopped
+    stop_grace_period: 2m
+    depends_on:
+      zakura-init:
+        condition: service_completed_successfully
+    environment:
+      HOME: /data
+      ZAKURA_NETWORK__NETWORK: Mainnet
+      ZAKURA_STATE__CACHE_DIR: /data/state
+      ZAKURA_RPC__LISTEN_ADDR: "0.0.0.0:8232"
+      ZAKURA_RPC__ENABLE_COOKIE_AUTH: "true"
+      ZAKURA_RPC__COOKIE_DIR: /rpc
+    networks: [zakura-rpc]
+    volumes:
+      - zakura-state:/data
+      - zakura-auth:/rpc
+    tmpfs:
+      - /tmp:mode=1777,size=64m
+    healthcheck:
+      test: ["CMD-SHELL", "test -s /rpc/.cookie && printf 'user = \"%s\"\\n' \"$$(cat /rpc/.cookie)\" | curl --config - -fsS --max-time 5 -H 'Content-Type: application/json' -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getinfo\",\"params\":[]}' http://127.0.0.1:8232 | grep -q 'subversion'"]
+      interval: 15s
+      timeout: 8s
+      retries: 8
+      start_period: 2m
+  web:
+    environment:
+      ZWEB_ZCASH_RPC_URL: http://zakura:8232
+      ZWEB_ZCASH_COOKIE_FILE: /run/zakura/.cookie
+    networks: [default, zakura-rpc]
+    volumes:
+      - zakura-auth:/run/zakura:ro
+networks:
+  zakura-rpc:
+volumes:
+  zakura-state:
+  zakura-auth:

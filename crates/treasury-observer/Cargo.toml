@@ -18,4 +18,4 @@ libc="0.2"
 
 [dev-dependencies]
 zweb-treasury-wallet={path="../treasury-wallet",features=["fixture"]}
-orchard={version="0.16",default-features=false,features=["std","zeroize"]}
+orchard={version="0.17",default-features=false,features=["std","zeroize"]}

@@ -33,6 +33,8 @@ jobs:
           docker compose restart web
           curl -fsS --retry 8 --retry-all-errors --retry-delay 2 http://localhost:4180/api/ready
           bun scripts/attest.ts build "$(docker inspect --format '{{.Image}}' "$(docker compose ps -q web)")"
+      - name: Check isolated Zakura RPC and unsynced payment refusal
+        run: bun run test:zakura
       - name: Publish readiness matrix
         if: always()
         run: |

@@ -4,7 +4,7 @@ Use this read-only command to reconcile four **already paid** mainnet orders on 
 
 ## Inputs and trust
 
-Use the same independently administered [Zebra connection](../apps/api/X402.md), operator receiver and [provider vault receiver](provider-vaults.md) as the issuer. The isolated receiver reads incoming viewing keys. The verifier only needs the private receiver socket, authenticated RPC connection and public policy. A compromised receiver or node can lie. Repeat on independent infrastructure for independent confirmation.
+Use the same independently administered [Zcash node connection](../apps/api/X402.md), operator receiver and [provider vault receiver](provider-vaults.md) as the issuer. The isolated receiver reads incoming viewing keys. The verifier only needs the private receiver socket, authenticated RPC connection and public policy. A compromised receiver or node can lie. Repeat on independent infrastructure for independent confirmation.
 
 Collect the following four records from the original authorized sessions. Use a controlled test account and preserve evidence of the approved quotes independently of the issuer. Capture only these fields, never a HAR file or authentication headers.
 
@@ -38,12 +38,12 @@ Export the canonical HTTPS service origin with no trailing slash as `ZWEB_CHECK_
 From the repository root on an already configured installation, run
 
 ```sh
-docker compose -f compose.yaml -f compose.zec.yaml -f compose.vaults.yaml exec -T \
+docker compose -f compose.yaml -f compose.zakura.yaml -f compose.zec.yaml -f compose.vaults.yaml exec -T \
   -e ZWEB_CHECK_ORIGIN -e ZWEB_CHECK_VAULT -e ZWEB_CHECK_PURCHASE_ZATS \
   web zweb-node settlement-check < /private/path/to/observations/batch.json
 ```
 
-For a native installation set the same variables and use `backend/target/release/web5 settlement-check`. Run `zweb-node zebra-tip` separately to check node synchronization without disclosing receipts.
+For a native installation set the same variables and use `backend/target/release/web5 settlement-check`. Run `zweb-node zcash-tip` separately to check node synchronization without disclosing receipts.
 
 ## Interpret
 

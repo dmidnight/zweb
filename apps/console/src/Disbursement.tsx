@@ -119,7 +119,7 @@ function Panel({vault:v,successor,payments,userId,owner,refresh,observerReady,ch
           <label>Transaction expiry height<input name="expiryHeight" required type="number" min={Math.max(3428143,(chainHeight??0)+1)} max={chainHeight?chainHeight+1440:2147483647}/></label>
           <label>Approval window<select name="minutes" defaultValue="60"><option value="15">15 minutes</option><option value="60">1 hour</option><option value="360">6 hours</option><option value="1440">24 hours</option></select></label>
         </div>
-        <p>{chainHeight?'Zebra tip '+chainHeight+'. ':'Confirm the latest chain height. '}Select an expiry within 1,440 blocks. The signing window closes at the first expiry.</p>
+        <p>{chainHeight?'Zcash tip '+chainHeight+'. ':'Confirm the latest chain height. '}Select an expiry within 1,440 blocks. The signing window closes at the first expiry.</p>
         <label>Reason<input name="reason" required maxLength={240}/></label>
         {!draft&&<button className="btn" type="submit">Review payment</button>}
       </fieldset>
