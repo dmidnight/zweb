@@ -78,6 +78,7 @@ export default function OpenID({api,command}:SessionProps){
     {notice&&<p className="fed-info" role="status">{notice}</p>}
     {!data&&pending&&<p>Loading trusted issuers…</p>}
     {data&&!data.enabled&&<p className="fed-warning">OpenID exchange is disabled. Your operator must configure HTTPS and trusted partner origins.</p>}
+    {data?.enabled&&<p>Use a paired wallet with ML-DSA-65 support. Verify the issuer fingerprint with your partner before exchanging credentials.</p>}
     {data?.issuerPin&&<details className="card" style={{padding:16}}><summary>Local issuer fingerprint</summary><pre>{data.issuerPin}</pre></details>}
     {data?.enabled&&<>
       <section className="card stack">
@@ -111,7 +112,7 @@ export default function OpenID({api,command}:SessionProps){
             </select></label>}
             {credential&&<>
               <p className="fed-warning">The verifier receives the full signed credential. It can retain and correlate the subject identifier and other fields. Check the recipient independently.</p>
-              {claims?<details open><summary>Claims to share</summary><pre>{JSON.stringify(claims,null,2)}</pre></details>:<p role="alert">Unable to display this credential. Sharing is blocked.</p>}
+              {claims?<details open><summary>Claims to share</summary><pre tabIndex={0} aria-label="Claims to share" style={{maxHeight:'24rem',overflow:'auto'}}>{JSON.stringify(claims,null,2)}</pre></details>:<p role="alert">Unable to display this credential. Sharing is blocked.</p>}
             </>}
           </>}
           <label className="oid-consent"><input type="checkbox" checked={consent} disabled={pending} onChange={e=>agree(e.target.checked)}/>
@@ -173,7 +174,7 @@ export default function OpenID({api,command}:SessionProps){
         {data.requests.map(r=><article className="stack" key={r.id}>
           <div className="page-head"><b>{r.issuer}</b><span className="badge">{r.status}</span></div>
           <p>{r.id}</p><p>{r.verifiedAt?'Verified '+time(r.verifiedAt):'Expires '+time(r.expiresAt)}</p>
-          {r.subject&&<p>Subject · <code>{r.subject}</code></p>}
+          {r.subject&&<details><summary>Subject identifier</summary><pre>{r.subject}</pre></details>}
         </article>)}
       </section>
     </>}

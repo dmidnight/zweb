@@ -65,8 +65,8 @@ fn valid(channel: &str, address: &str) -> bool {
     }
 }
 
-fn protected(key: &str, data: V) -> String {
-    let mut h = Hmac::<sha2::Sha256>::new_from_slice(key.as_bytes()).expect("HMAC key");
+fn protected(key: &[u8; 32], data: V) -> String {
+    let mut h = Hmac::<sha2::Sha256>::new_from_slice(key).expect("HMAC key");
     h.update(canonical(&data).as_bytes());
     b64(&h.finalize().into_bytes())
 }
@@ -162,12 +162,6 @@ fn reserve(db: &mut V, record: V, at: i64) -> Result<()> {
     Ok(())
 }
 
-fn secret(r: &Request) -> Result<String> {
-    let key = r.store.read_key("zweb.contact.v1")?;
-    check(text(&key["d"]).len() >= 32, 503, FAILED)?;
-    Ok(text(&key["d"]).to_owned())
-}
-
 pub fn start(r: &Request) -> Result<V> {
     let app = text(&r.input["applicationId"]);
     let owner = text(&r.user["id"]);
@@ -179,7 +173,7 @@ pub fn start(r: &Request) -> Result<V> {
         "Expected an application and destination.",
     )?;
     let path = adapter()?;
-    let key = secret(r)?;
+    let key = r.store.read_mac_key("zweb.contact.v1")?;
     let id = uuid();
     let opening = token(32);
     let code = format!("{:08}", rand::rngs::OsRng.gen_range(0..100_000_000u32));
@@ -224,7 +218,7 @@ pub fn start(r: &Request) -> Result<V> {
 
 fn redeem(
     db: &mut V,
-    key: &str,
+    key: &[u8; 32],
     owner: &str,
     app: &str,
     channel: &str,
@@ -281,7 +275,7 @@ pub fn confirm(r: &Request) -> Result<V> {
             && r.input == json!({"applicationId":app,"code":code}),
         "Enter the eight-digit receipt code.",
     )?;
-    let key = secret(r)?;
+    let key = r.store.read_mac_key("zweb.contact.v1")?;
     // Incorrect guesses must commit the counter and consume the passkey approval.
     r.store
         .update(|db| {
@@ -304,7 +298,7 @@ mod tests {
     use super::*;
     fn row(at: i64) -> V {
         let mac = protected(
-            "key",
+            &[7; 32],
             json!([
                 "code",
                 "id",
@@ -337,7 +331,7 @@ mod tests {
         let mut db = json!({});
         reserve(&mut db, row(100), 100).unwrap();
         let mut attempt =
-            |who, app, channel, t| redeem(&mut db, "key", who, app, channel, "01342017", t);
+            |who, app, channel, t| redeem(&mut db, &[7; 32], who, app, channel, "01342017", t);
         assert!(attempt("user", "app", "EmailReceipt", 100 + 10 * MINUTE).is_none());
         assert!(attempt("user", "app", "SmsReceipt", 110).is_none());
         assert!(attempt("other", "app", "EmailReceipt", 110).is_none());
@@ -356,7 +350,7 @@ mod tests {
         for _ in 0..ATTEMPTS {
             assert!(redeem(
                 &mut db,
-                "key",
+                &[7; 32],
                 "user",
                 "app",
                 "EmailReceipt",
@@ -367,7 +361,7 @@ mod tests {
         }
         assert!(redeem(
             &mut db,
-            "key",
+            &[7; 32],
             "user",
             "app",
             "EmailReceipt",

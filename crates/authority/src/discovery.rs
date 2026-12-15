@@ -1,5 +1,5 @@
-//! Candidate public history exchange. Both lookup keys carry the SAME hybrid
-//! packet. The old address grants no permission to use an old payload format.
+//! Candidate public history exchange. Both lookup keys carry the same packet,
+//! authenticated by a single ML-DSA-65 signature profile.
 //!
 //! A transport must limit connection time and apply an absolute read deadline.
 //! Each callback returns one finite response stream, ending at EOF. A DHT can
@@ -7,7 +7,6 @@
 //! count nor global freshness can be inferred from two transport responses.
 //! Public advertisements are replayable until expiry. A caller must preserve
 //! checkpoint and quarantine state independently of any restorable client cache.
-//! Pilot KERI nodes cannot read these frames. Use a distinct exchange stream.
 
 use crate::identity::{self, Checkpoint, Event, Resolved};
 use crate::{canonical, Intent, Proof, Result};
@@ -30,7 +29,7 @@ pub type LookupKey = [u8; 32];
 
 fn keys(did: &str, network: &str) -> [LookupKey; 2] {
     [
-        // Existing Kademlia provider key. The DID itself uses a new namespace.
+        // DID-scoped and network-scoped provider lookups are independent.
         Sha256::new()
             .chain_update(b"zweb.discovery.v1\0")
             .chain_update(did)
@@ -79,7 +78,7 @@ pub fn locator(state: &Resolved, issued: u64, expires: u64) -> Result<Intent> {
         .chain_update(expires.to_be_bytes())
         .finalize();
     let intent = Intent {
-        profile: "zweb.intent/1".into(),
+        profile: crate::INTENT_PROFILE.into(),
         network: state.network.clone(),
         audience: "zweb.discovery".into(),
         purpose: "discovery.announce".into(),
@@ -590,11 +589,9 @@ mod tests {
         assert!(other.checkpoint().is_none());
         let valid = ad(&state, &new, 190);
         let mut broken = vec![valid.clone(); 4];
-        broken[0].proofs[0].signature.truncate(128);
-        broken[1].proofs[0].signature.drain(..128);
-        broken[2].proofs[0]
-            .key
-            .replace_range(..64, &crate::public(&old)[..64]);
+        broken[0].proofs[0].signature.pop();
+        broken[1].proofs[0].signature.push_str("00");
+        broken[2].proofs[0].key = crate::public(&old);
         broken[3].expires += 1;
         for invalid in broken {
             assert!(publish(did, "test", &history, Some(invalid), 125).is_err());

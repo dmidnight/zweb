@@ -4,10 +4,10 @@ import {strict as assert} from 'node:assert'
 import {execFileSync} from 'node:child_process'
 import {mkdtemp,rm,readFile,writeFile,lstat} from 'node:fs/promises'
 import {join} from 'node:path'
-import {p256} from '@noble/curves/p256'
+import {newPair,publicPair,checkPeer} from './factory-envelope.ts'
 import {launchLocal} from './local.ts'
 import {client,hash,signRequest,type Fields,type Wallet} from './decisive-client.ts'
-import {commandPath,publicKey,type run,type Stage,type Assignment} from './factory-worker.ts'
+import {commandPath,type run,type Stage,type Assignment} from './factory-worker.ts'
 import {verifyPasskeys} from '../apps/verifier/passkey.ts'
 import {replay} from '../packages/kernel/live.ts'
 import {definition as processFor} from './factory-operator.ts'
@@ -25,10 +25,7 @@ if (operators) {
 }
 const binary=join(import.meta.dir,'../backend/target',args.includes('--optimized')?'release':'debug','web5')
 const env={PATH:process.env.PATH}
-const secret=()=>Buffer.from(p256.utils.randomPrivateKey()).toString('hex')
-const pair=()=>({secret:secret(),exchange:secret()})
-const keys={implement:pair(),test:pair(),review:pair()}
-const pub=(stage:Stage)=>({signing:publicKey(keys[stage].secret),exchange:publicKey(keys[stage].exchange)})
+const keys={implement:newPair(),test:newPair(),review:newPair()}
 const stages:Stage[]=['implement','test','review']
 const workers={} as Assignment['keys']
 async function readMessage(file:string) {
@@ -38,12 +35,8 @@ async function readMessage(file:string) {
   return JSON.parse(await readFile(path,'utf8'))
 }
 for (const stage of stages) {
-  const key=operators ? await readMessage(stage+'.public.json') : pub(stage)
-  assert.deepEqual(Object.keys(key).sort(),['exchange','signing'])
-  for (const k of [key.signing,key.exchange]) {
-    assert(/^0[23][a-f0-9]{64}$/.test(k))
-    p256.Point.fromHex(k).assertValidity()
-  }
+  const key=operators ? await readMessage(stage+'.public.json') : publicPair(keys[stage])
+  checkPeer(key)
   workers[stage]=key
 }
 assert.equal(new Set(stages.flatMap(s=>Object.values(workers[s]))).size,6)
@@ -58,7 +51,7 @@ async function operate(origin:string){
   async function enroll(name:string):Promise<Wallet>{
     const c=client(origin)
     const {user}=await c.auth('register',{name:'Local validation '+name})
-    actors[user.id]=[user.devices[0].fingerprint]
+    actors[user.id]=[user.devices[0].bindingFingerprint]
     return {...c,id:user.id}
   }
   const owner=await enroll('owner')

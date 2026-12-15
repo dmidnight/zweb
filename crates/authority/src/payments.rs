@@ -1,4 +1,4 @@
-//! Hybrid consent before handing a single output to a separate spending wallet.
+//! ML-DSA-65 consent before handing a single output to a separate spending wallet.
 //! No custody, settlement, or assurance about the chain's own signature scheme.
 use crate::{digest, Intent, Proof, Quorum, Result};
 use rand::{rngs::OsRng, RngCore};
@@ -20,7 +20,7 @@ const STOP: &str = "payments.revoke";
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub enum Assurance {
-    HybridConsentOnly,
+    PqConsentOnly,
     RequirePostQuantumRail,
 }
 
@@ -128,7 +128,7 @@ fn seconds(s: &str) -> Result<u64> {
 
 impl Policy {
     fn check(&self) -> Result<()> {
-        if self.assurance != Assurance::HybridConsentOnly {
+        if self.assurance != Assurance::PqConsentOnly {
             return Err("no reviewed post-quantum Zcash rail");
         }
         if self.epoch == 0
@@ -139,12 +139,11 @@ impl Policy {
         {
             return Err("invalid policy binding");
         }
-        let mut classical = std::collections::HashSet::new();
-        let mut lattice = std::collections::HashSet::new();
+        let mut keys = std::collections::HashSet::new();
         for group in [&self.approvers, &self.operators, &self.observers] {
             group.validate()?;
             for k in &group.keys {
-                if !classical.insert(&k[..64]) || !lattice.insert(&k[64..]) {
+                if !keys.insert(k) {
                     return Err("independent payment roles required");
                 }
             }
@@ -273,7 +272,7 @@ impl Ledger {
             )?);
         }
         let i = Intent {
-            profile: "zweb.intent/1".into(),
+            profile: crate::INTENT_PROFILE.into(),
             network: p.network.clone(),
             audience: p.audience.clone(),
             purpose: purpose.into(),
@@ -538,7 +537,7 @@ mod tests {
                 network: "test".into(),
                 audience: "wallet".into(),
                 epoch: 1,
-                assurance: Assurance::HybridConsentOnly,
+                assurance: Assurance::PqConsentOnly,
                 approvers: group(0),
                 operators: group(1),
                 observers: group(2),
@@ -631,7 +630,7 @@ mod tests {
         let (mut p, k) = setup();
         p.assurance = Assurance::RequirePostQuantumRail;
         assert!(Ledger::new(p.clone(), 0).is_err());
-        p.assurance = Assurance::HybridConsentOnly;
+        p.assurance = Assurance::PqConsentOnly;
         let mut bad = p.clone();
         bad.operators = bad.approvers.clone();
         assert!(Ledger::new(bad, 0).is_err());

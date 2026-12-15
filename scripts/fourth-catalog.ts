@@ -10,6 +10,7 @@ import schema from '../contracts/process.schema.json' with {type:'json'}
 
 import {hash as digest,type Fields} from './decisive-client.ts'
 import {launchLocal,type LocalService} from './local.ts'
+import {browserProof} from './test-device.ts'
 import {verifyPasskeys} from '../apps/verifier/passkey.ts'
 import {replay} from '../packages/kernel/live.ts'
 
@@ -40,7 +41,7 @@ async function wallet(name:string){
     return result
   }
   const {user}=await post('/api/session',{})
-  actors[user.id]=user.devices.map((d:{fingerprint:string})=>d.fingerprint)
+  actors[user.id]=user.devices.map((d:{bindingFingerprint:string})=>d.bindingFingerprint)
   return async (action:string,input:Fields)=>{
     const path='/api/org/'+action
     if(action==='read')return post(path,input)
@@ -48,7 +49,8 @@ async function wallet(name:string){
     const ticket=await post('/api/auth/approve/options',{digest:digest(['web5.command.v1',path,bound])})
     const response=await page.evaluate(async opts=>(await navigator.credentials.get({
       publicKey:PublicKeyCredential.parseRequestOptionsFromJSON(opts)}) as PublicKeyCredential).toJSON(),ticket.options)
-    const {approvalId}=await post('/api/auth/approve/verify',{requestId:ticket.requestId,response})
+    const proof=await browserProof(page,'approve',ticket.requestId,ticket.options.challenge,response)
+    const {approvalId}=await post('/api/auth/approve/verify',{requestId:ticket.requestId,response,...proof})
     return post(path,{...input,approvalId})
   }
 }

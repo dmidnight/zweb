@@ -1,10 +1,11 @@
 import {test,afterEach} from 'bun:test'
 import assert from 'node:assert/strict'
-import {mkdtempSync,rmSync} from 'node:fs'
+import {mkdtempSync,readdirSync,rmSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import type {PaymentRequest,PaymentIntent} from '../apps/api/pay-agent.ts'
-import {renew} from './renew-lease.ts'
+import {renew,type ConsentMessage} from './renew-lease.ts'
+import {fixtureConsent} from './pq-payments.ts'
 
 const dirs:string[]=[]
 afterEach(()=>{for(const dir of dirs.splice(0))rmSync(dir,{recursive:true,force:true})})
@@ -53,8 +54,9 @@ function scenario(){
     if(state.ambiguous)throw Error('wallet timed out')
     return {transaction:tx(),fee:'10000',pool:'ironwood',orchardOnly:true}
   }
-  const options={now:()=>clock,directory,request,wallet}
-  return {run:()=>renew(grant,options),recover:()=>renew(grant,{...options,wallet:undefined,reconcile:tx()}),
+  const client={now:()=>clock,directory,request}
+  const options={...client,wallet,pq:fixtureConsent(directory)}
+  return {run:()=>renew(grant,options),recover:()=>renew(grant,{...client,reconcile:tx()}),
     grant,state,options,next:()=>{clock+=day;index++}}
 }
 test('lost response, pending, invalid receipt and bounded repeated settlement',async()=>{
@@ -145,12 +147,40 @@ test('concurrent recovery refuses a conflicting second settlement without sendin
   assert.equal(state.sends,1)
 })
 
-test('a missing hybrid checkpoint, stripped mode or substituted journal cannot reach the wallet',async()=>{
+test('a missing controller or substituted journal cannot reach the wallet',async()=>{
   const {options,state,grant,run}=scenario()
-  const hybrid={binary:'/missing/zweb-pay',journal:'/trusted/journal',controller:()=>({head:'wrong'})}
-  await assert.rejects(renew(grant,{...options,hybrid}),/checkpoint required/)
-  await assert.rejects(run(),/consent mode changed/)
-  await assert.rejects(renew(grant,{...options,hybrid:{...hybrid,journal:'/other'}}),/consent mode changed/)
-  await assert.rejects(renew(grant,{...options,hybrid:{...hybrid,controller:()=>({head:'a'.repeat(96)})}}),/declined or unavailable/)
+  // @ts-expect-error The runtime must also reject callers with no consent adapter.
+  await assert.rejects(renew(grant,{...options,pq:undefined}),/consent required/)
+  // @ts-expect-error A reconciliation may never be coupled with a new transfer.
+  await assert.rejects(renew(grant,{...options,reconcile:'e'.repeat(64)}),/Recovery accepts only/)
+  assert.equal(state.requests,0)
+  const pq={binary:'/missing/zweb-pay',journal:'/trusted/journal',controller:()=>({head:'wrong'})}
+  await assert.rejects(renew(grant,{...options,pq}),/checkpoint required/)
+  await assert.rejects(run(),/consent journal changed/)
+  await assert.rejects(renew(grant,{...options,pq:{...pq,journal:'/other'}}),/consent journal changed/)
+  await assert.rejects(renew(grant,{...options,pq:{...pq,controller:()=>({head:'a'.repeat(96)})}}),/declined or unavailable/)
+  assert.equal(state.sends,0)
+})
+test('consent must commit its independent checkpoint before the wallet can act',async()=>{
+  const {options,state,grant}=scenario()
+  const pq={...options.pq,controller:(message:ConsentMessage)=>
+    message.action==='commit'?{head:message.previous}:options.pq.controller(message)}
+  await assert.rejects(renew(grant,{...options,pq}),/checkpoint was not advanced/)
+  assert.equal(state.sends,0)
+})
+test('a journal receipt for a different approval intent cannot authorize the same invoice',async()=>{
+  const {options,state,grant}=scenario()
+  const pq={...options.pq,controller:(message:ConsentMessage)=>{
+    assert.notEqual(message.action,'commit')
+    if(message.action==='approve'){
+      const folder=readdirSync(options.directory).find(name=>name.startsWith('approval-'))
+      assert.ok(folder)
+      // The process returns the original invoice with a digest for a different request.
+      const changed={...message.intent,operation:'f'.repeat(64)}
+      writeFileSync(join(options.directory,folder,'intent'),JSON.stringify(changed))
+    }
+    return options.pq.controller(message)
+  }}
+  await assert.rejects(renew(grant,{...options,pq}),/Changed payment commitment/)
   assert.equal(state.sends,0)
 })

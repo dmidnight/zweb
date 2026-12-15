@@ -1,46 +1,20 @@
 import {test} from 'bun:test'
 import assert from 'node:assert/strict'
-import {mkdtempSync,writeFileSync,rmSync} from 'node:fs'
+import {chmodSync,linkSync,mkdtempSync,rmSync,statSync,symlinkSync,unlinkSync,writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {spawnSync} from 'node:child_process'
 import {fileURLToPath} from 'node:url'
-import {createCipheriv,pbkdf2Sync,createHash,generateKeyPairSync,randomBytes,sign} from 'node:crypto'
 import {Database} from 'bun:sqlite'
 import {create,execute} from '../kernel/live.ts'
 import type {Command,Data} from '../types.ts'
 import {hash as digest,keypair} from '../kernel/index.ts'
+import {origin,wallet} from '../../scripts/fixture-wallet.ts'
 import {sample} from './index.ts'
 import {sourceBody} from './live.ts'
 import {receiverId} from './continuation.ts'
+import {fingerprint,seal} from './archive.ts'
 
-const origin='http://localhost:4180'
-const hash=(bytes:string|Uint8Array)=>createHash('sha256').update(bytes).digest()
-
-// This independent source uses an ES256 authenticator fixture. The receiver
-// verifies actual signatures, exact input digests and external actor pins.
-function wallet(name:string){
-  const id=randomBytes(32).toString('base64url')
-  const credentialId=randomBytes(32).toString('base64url')
-  const keys=generateKeyPairSync('ec',{namedCurve:'P-256'})
-  const {x,y}=keys.publicKey.export({format:'jwk'})
-  assert(x && y)
-  // Canonical COSE_Key map {1:2,3:-7,-1:1,-2:x,-3:y} for ES256.
-  const cose=Buffer.concat([Buffer.from('a5010203262001215820','hex'),Buffer.from(x,'base64url'),
-    Buffer.from('225820','hex'),Buffer.from(y,'base64url')])
-  function approve(op:string,input:Data){
-    const checksum=digest(['web5.command.v1','/api/org/'+op,input])
-    const nonce=randomBytes(32).toString('base64url')
-    const challenge=hash(JSON.stringify(['web5.approve.v1',id,checksum,nonce])).toString('base64url')
-    const client=Buffer.from(JSON.stringify({type:'webauthn.get',challenge,origin}))
-    const auth=Buffer.concat([hash('localhost'),Buffer.from([5,0,0,0,0])])
-    const response={userHandle:id,clientDataJSON:client.toString('base64url'),authenticatorData:auth.toString('base64url'),
-      signature:sign('sha256',Buffer.concat([auth,hash(client)]),keys.privateKey).toString('base64url')}
-    return {type:'web5.approve.v1',userId:id,credentialId,nonce,origin,challenge,digest:checksum,rpID:'localhost',
-      publicKey:cose.toString('base64url'),assertion:{type:'public-key',id:credentialId,rawId:credentialId,response,clientExtensionResults:{}}}
-  }
-  return {user:{id,name},fingerprint:'sha256:'+hash(cose).toString('hex'),approve}
-}
 type Wallet=ReturnType<typeof wallet>
 
 test('A25 · signed import to offline independent receiving process with source storage closed',async()=>{
@@ -102,12 +76,28 @@ test('A25 · signed import to offline independent receiving process with source 
     await assert.rejects(send(owner,'case.open',{caseId:'new-review',process:'request',title:'Rejected after seal'}),/fenced/)
     store.close()
 
-    const password=randomBytes(32).toString('hex')
-    const salt=randomBytes(16),iv=randomBytes(12),profile='handover-review/1'
-    const aes=createCipheriv('aes-256-gcm',pbkdf2Sync(password,salt,600000,32,'sha256'),iv)
-    aes.setAAD(Buffer.from(profile))
-    const ciphertext=Buffer.concat([aes.update(JSON.stringify({book})),aes.final(),aes.getAuthTag()]).toString('base64')
-    const archive={profile,iterations:600000,kdf:'PBKDF2-SHA-256',algorithm:'AES-256-GCM',iv:iv.toString('base64'),salt:salt.toString('base64'),ciphertext}
+    const receiver=fileURLToPath(new URL('./receive.ts',import.meta.url))
+    function cli(...args:string[]){
+      return spawnSync(process.execPath,[receiver,...args],{encoding:'utf8',cwd:dir})
+    }
+    function success(...args:string[]){
+      const result=cli(...args)
+      assert.equal(result.status,0,result.stderr)
+      return JSON.parse(result.stdout)
+    }
+    function reject(...args:string[]){
+      const result=cli(...args)
+      assert.equal(result.status,1)
+      assert.equal(result.stdout,'')
+    }
+    const keyFile=join(dir,'recipient.seed')
+    const packet=success('keygen',destination,keyFile)
+    assert.deepEqual(Object.keys(packet).sort(),['fingerprint','recipient'])
+    assert.equal(await fingerprint(packet.recipient),packet.fingerprint)
+    assert.equal(statSync(keyFile).mode&0o777,0o600)
+    assert.equal(statSync(keyFile).size,64)
+    reject('keygen',destination,keyFile)
+    const archive=await seal({book},packet.recipient,'exit',destination)
     const save=(path:string,data:unknown)=>{writeFileSync(join(dir,path),JSON.stringify(data),{mode:0o600});return join(dir,path)}
     const actors=Object.fromEntries([owner,reviewer,publisher].map(({user,fingerprint})=>[user.id,[fingerprint]]))
     const pins={actors,fingerprint:digest(book.publicKey),head:book.head}
@@ -116,19 +106,31 @@ test('A25 · signed import to offline independent receiving process with source 
     const acceptance={type:'review.accept.v1',mandate:digest(mandate),at:new Date().toISOString()}
     const request={mandate:{body:mandate,publicKey:custodian.publicKey,signature:custodian.sign(mandate)},
       acceptance:{body:acceptance,signature:next.sign(acceptance)}}
-    const args=[fileURLToPath(new URL('./receive.ts',import.meta.url)),save('archive',archive),origin,destination,save('pins',pins)]
-    function receive(...extra:string[]){
-      const result=spawnSync(process.execPath,[...args,...extra],{input:password,encoding:'utf8',cwd:dir})
-      assert.equal(result.status,0,result.stderr)
-      return JSON.parse(result.stdout)
-    }
-    const summary=receive()
+    const path=save('archive',archive)
+    const args=[path,origin,destination,save('pins',pins)]
+    reject(...args)
+    const other=join(dir,'other.seed')
+    success('keygen',destination,other)
+    reject(...args,other)
+    reject(path,origin,'different-destination',args[3],keyFile)
+    reject(path,origin,destination,save('wrong-pins',{...pins,head:digest('untrusted')}),keyFile)
+    chmodSync(keyFile,0o644)
+    reject(...args,keyFile)
+    chmodSync(keyFile,0o600)
+    symlinkSync(keyFile,keyFile+'.link')
+    reject(...args,keyFile+'.link')
+    linkSync(keyFile,keyFile+'.copy')
+    reject(...args,keyFile)
+    unlinkSync(keyFile+'.copy')
+    writeFileSync(other,new Uint8Array(63))
+    reject(...args,other)
+    const summary=success(...args,keyFile)
     assert.equal(summary.pendingCents,8400)
     assert.equal(summary.duties[0].deadline,snapshot.rows[0].deadline)
     assert.equal(summary.duties[0].appeal,true)
     const file=save('request',request)
-    const first=receive(file,dir)
+    const first=success(...args,keyFile,file,dir)
     assert.equal(first.dispatch,false)
-    assert.deepEqual(receive(file,dir),first)
+    assert.deepEqual(success(...args,keyFile,file,dir),first)
   }finally{rmSync(dir,{recursive:true,force:true})}
 },15000)

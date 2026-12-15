@@ -1,14 +1,15 @@
-// WebAuthn RP. Only the RP's own origin and "none" attestation are requested.
-// Authentication is proof of control of a user-verified credential, not identity.
-mod hybrid;
+// A passkey supplies local user verification. Each credential also requires
+// proof of control of its pinned ML-DSA-65 key for the exact ceremony.
+mod witnessed;
 use crate::common::*;
 use ciborium::Value as Cbor;
 use p256::ecdsa::{Signature, VerifyingKey, signature::Verifier};
 use std::net::IpAddr;
 use unicode_normalization::UnicodeNormalization;
 const TTL: i64 = 28800;
+const DEVICE_PROFILE: &str = "zweb.device/1";
 fn denied() -> Error {
-    err(403, "Passkey verification failed. Start again.")
+    err(403, "Wallet verification failed. Start again.")
 }
 fn ensure(ok: bool) -> Result<()> {
     if ok { Ok(()) } else { Err(denied()) }
@@ -18,6 +19,113 @@ fn encoded(v: &V) -> Result<Vec<u8>> {
     let bytes = unb64(s).map_err(|_| denied())?;
     ensure(!bytes.is_empty() && b64(&bytes) == s)?;
     Ok(bytes)
+}
+fn verify_wallet_proof(key: &V, message: &V, signature: &V) -> Result<()> {
+    let message = canonical(message);
+    ensure(message.len() <= 1_048_576 && text(key).len() == 2603)?;
+    let public = json!({"kty":"AKP","alg":"ML-DSA-65","pub":key});
+    ensure(verify_ml_dsa(&public, message.as_bytes(), text(signature)))
+}
+fn verify_device(origin: &V, kind: &str, challenge: &V, response: &V, input: &V) -> Result<()> {
+    let message = json!([
+        DEVICE_PROFILE,
+        origin,
+        kind,
+        input["requestId"],
+        challenge,
+        response,
+        input["devicePublicKey"]
+    ]);
+    verify_wallet_proof(
+        &input["devicePublicKey"],
+        &message,
+        &input["deviceSignature"],
+    )
+}
+fn approval_challenge(user: &V, digest: &V, nonce: &V) -> String {
+    b64(&sha256(
+        json!(["web5.approve.v1", user, digest, nonce])
+            .to_string()
+            .as_bytes(),
+    ))
+}
+fn verify_approval_signature(proof: &V) -> Result<()> {
+    let assertion = &proof["assertion"];
+    // The exact assertion becomes durable evidence. Never export extension
+    // results (especially PRF output) or caller-injected auxiliary data.
+    ensure(
+        (assertion["clientExtensionResults"].is_null()
+            || assertion["clientExtensionResults"] == json!({}))
+            && assertion.as_object().is_some_and(|object| {
+                object.keys().all(|field| {
+                    matches!(
+                        field.as_str(),
+                        "id" | "rawId"
+                            | "type"
+                            | "response"
+                            | "authenticatorAttachment"
+                            | "clientExtensionResults"
+                    )
+                })
+            })
+            && (assertion["authenticatorAttachment"].is_null()
+                || matches!(
+                    text(&assertion["authenticatorAttachment"]),
+                    "platform" | "cross-platform"
+                ))
+            && assertion["response"].as_object().is_some_and(|object| {
+                object.keys().all(|field| {
+                    matches!(
+                        field.as_str(),
+                        "authenticatorData" | "clientDataJSON" | "signature" | "userHandle"
+                    )
+                })
+            }),
+    )?;
+    ensure(
+        proof["type"] == "web5.approve.v1"
+            && proof["origin"].is_string()
+            && proof["digest"].is_string()
+            && encoded(&proof["userId"])?.len() == 32
+            && encoded(&proof["nonce"])?.len() == 32
+            && encoded(&proof["requestId"])?.len() == 32
+            && assertion["type"] == "public-key"
+            && proof["credentialId"] == assertion["id"]
+            && assertion["rawId"] == assertion["id"]
+            && proof["challenge"]
+                == approval_challenge(&proof["userId"], &proof["digest"], &proof["nonce"]),
+    )?;
+    verify_device(
+        &proof["origin"],
+        "approve",
+        &proof["challenge"],
+        assertion,
+        proof,
+    )
+}
+// Detached receipts have no previous counter. Verify the signed assertion
+// against the embedded COSE key. Trust in the origin, actor binding and
+// command digest comes from the caller, independently of these signatures.
+pub(crate) fn verify_device_receipt(proof: &V) -> Result<()> {
+    verify_approval_signature(proof)?;
+    let origin = url::Url::parse(text(&proof["origin"])).map_err(|_| denied())?;
+    let rp = origin.host_str().ok_or_else(denied)?;
+    ensure(
+        proof["rpID"] == rp
+            && proof["origin"] == origin.origin().ascii_serialization()
+            && (origin.scheme() == "https" || (origin.scheme() == "http" && rp == "localhost")),
+    )?;
+    let assertion = &proof["assertion"];
+    let handle = &assertion["response"]["userHandle"];
+    ensure(handle.is_null() || handle == "" || *handle == proof["userId"])?;
+    let auth = encoded(&assertion["response"]["authenticatorData"])?;
+    let flags = auth.get(32).ok_or_else(denied)?;
+    let credential_key = json!({
+        "publicKey":proof["publicKey"], "counter":0,
+        "deviceType": if flags & 8 != 0 { "multiDevice" } else { "singleDevice" }
+    });
+    credential(assertion, proof, rp, Some(&credential_key))?;
+    Ok(())
 }
 fn digest(s: &str) -> String {
     hex::encode(sha256(s.as_bytes()))
@@ -29,10 +137,28 @@ fn fp(c: &V) -> String {
     )
 }
 fn user_view(user: &V) -> V {
-    let devices:Vec<V>=arr(&user["credentials"]).iter().map(|c|json!({"fingerprint":fp(c),"createdAt":c["createdAt"],"transports":c["transports"],"backedUp":c["backedUp"],"deviceType":c["deviceType"]})).collect();
+    let devices: Vec<V> = arr(&user["credentials"])
+        .iter()
+        .map(|c| {
+            let mut device = json!({
+                "fingerprint":fp(c), "createdAt":c["createdAt"], "transports":c["transports"],
+                "backedUp":c["backedUp"], "deviceType":c["deviceType"]
+            });
+            if let Ok(public) = encoded(&c["devicePublicKey"]) {
+                device["deviceFingerprint"] =
+                    json!(format!("sha256:{}", hex::encode(sha256(&public))));
+                device["bindingFingerprint"] = json!(hash(&json!([
+                    "zweb.device-binding/1",
+                    c["publicKey"],
+                    c["devicePublicKey"]
+                ])));
+            }
+            device
+        })
+        .collect();
     let mut result = json!({"id":user["id"],"name":user["name"],"createdAt":user["createdAt"],"devices":devices,"passkeys":devices.len()});
-    if !user["hybrid"].is_null() {
-        result["hybrid"] = hybrid::summary(user);
+    if !user["witnessed"].is_null() {
+        result["witnessed"] = witnessed::summary(user);
     }
     result
 }
@@ -76,7 +202,8 @@ fn current<'a>(db: &'a V, r: &Request) -> Option<&'a V> {
     if key.is_empty() {
         return None;
     }
-    let session = find(&db["auth"]["sessions"], "hash", &key).filter(|v| active(v))?;
+    let session = find(&db["auth"]["sessions"], "hash", &key)
+        .filter(|v| active(v) && v["profile"] == DEVICE_PROFILE)?;
     find(&db["auth"]["users"], "id", text(&session["userId"]))
 }
 pub fn session(db: &V, r: &Request) -> V {
@@ -96,10 +223,10 @@ fn consume_for(db: &mut V, r: &Request, action: &str, approval: &str) -> Result<
                 && v["session"] == key
                 && v["proof"]["userId"] == user["id"]
                 && v["proof"]["digest"] == action
-                && v["authority"] == user["hybrid"]["checkpoint"]
-                && (!hybrid::required()
-                    || !user["hybrid"].is_null()
-                    || (v["enrollment"] == true && r.path == "/api/auth/hybrid/verify"))
+                && v["authority"] == user["witnessed"]["checkpoint"]
+                && (!witnessed::required()
+                    || !user["witnessed"].is_null()
+                    || (v["enrollment"] == true && r.path == "/api/auth/witnessed/verify"))
                 && active(v)
         })
         .ok_or_else(|| {
@@ -284,19 +411,19 @@ fn set_recovery(db: &mut V, r: &Request) -> Result<V> {
         ensure(!user["recovery"].is_null())?;
         user["recovery"] = V::Null;
     } else {
-        ensure(key == &public_jwk(key))?;
+        ensure(
+            !arr(&user["credentials"])
+                .iter()
+                .any(|c| c["devicePublicKey"] == *key),
+        )?;
         let message = json!([
-            "zweb.recovery.enroll.v1",
+            "zweb.recovery.enroll.v2",
             r.origin,
             id,
             body["revision"],
             key
         ]);
-        ensure(verify_es256(
-            key,
-            canonical(&message).as_bytes(),
-            text(&body["proof"]),
-        ))?;
+        verify_wallet_proof(key, &message, &body["proof"])?;
         let fingerprint = json!(hash(key));
         ensure(!arr(&user["usedAuthorities"]).contains(&fingerprint))?;
         if user["usedAuthorities"].is_null() {
@@ -315,7 +442,7 @@ fn authorize_rebind(db: &V, r: &Request, ticket: &V) -> Result<()> {
         user["recovery"]["origin"] == r.origin && user["recoveryRevision"] == ticket["revision"],
     )?;
     let message = json!([
-        "zweb.recovery.replace.v1",
+        "zweb.recovery.replace.v2",
         r.origin,
         ticket["userId"],
         ticket["revision"],
@@ -323,13 +450,10 @@ fn authorize_rebind(db: &V, r: &Request, ticket: &V) -> Result<()> {
         ticket["challenge"],
         ticket["confirmation"],
         r.input["response"],
-        r.input["assertion"]
+        r.input["assertion"],
+        r.input["devicePublicKey"]
     ]);
-    ensure(verify_es256(
-        &user["recovery"]["key"],
-        canonical(&message).as_bytes(),
-        text(&r.input["signature"]),
-    ))
+    verify_wallet_proof(&user["recovery"]["key"], &message, &r.input["signature"])
 }
 
 fn options(r: &Request, kind: &str, rp: &str) -> Result<V> {
@@ -367,15 +491,9 @@ fn options(r: &Request, kind: &str, rp: &str) -> Result<V> {
             let user =
                 find(&db["auth"]["users"], "id", text(&r.input["userId"])).ok_or_else(denied)?;
             let start = &r.input["start"];
-            let message = json!(["zweb.recovery.start.v1", r.origin, user["id"], start]);
-            ensure(
-                user["recovery"]["origin"] == r.origin
-                    && verify_es256(
-                        &user["recovery"]["key"],
-                        canonical(&message).as_bytes(),
-                        text(&r.input["proof"]),
-                    ),
-            )?;
+            let message = json!(["zweb.recovery.start.v2", r.origin, user["id"], start]);
+            ensure(user["recovery"]["origin"] == r.origin)?;
+            verify_wallet_proof(&user["recovery"]["key"], &message, &r.input["proof"])?;
             ticket["userId"] = user["id"].clone();
             ticket["name"] = json!("Recovered wallet");
             ticket["revision"] = user["recoveryRevision"].clone();
@@ -411,11 +529,11 @@ fn options(r: &Request, kind: &str, rp: &str) -> Result<V> {
                     descriptors.retain(|c| c["id"] != ticket["excluded"]);
                 }
                 ticket["digest"] = json!(d);
-                ticket["challenge"] = json!(b64(&sha256(
-                    json!(["web5.approve.v1", user["id"], d, nonce])
-                        .to_string()
-                        .as_bytes()
-                )));
+                ticket["challenge"] = json!(approval_challenge(
+                    &user["id"],
+                    &ticket["digest"],
+                    &ticket["nonce"]
+                ));
             } else {
                 check(descriptors.len() < 10, 409, "Passkey limit reached.")?;
                 let action = hash(&json!(["web5.add-passkey.v1", user["id"]]));
@@ -424,7 +542,7 @@ fn options(r: &Request, kind: &str, rp: &str) -> Result<V> {
         }
         if matches!(kind, "approve" | "recover" | "add") {
             let u = find(&db["auth"]["users"], "id", text(&ticket["userId"])).ok_or_else(denied)?;
-            hybrid::options(db, r, &mut ticket, u)?;
+            witnessed::options(db, r, &mut ticket, u)?;
         }
         push(&mut db["auth"]["requests"], ticket.clone());
         Ok(())
@@ -438,11 +556,11 @@ fn options(r: &Request, kind: &str, rp: &str) -> Result<V> {
         json!({"rpId":rp,"challenge":ticket["challenge"],"timeout":120000,"allowCredentials":descriptors,"userVerification":"required"})
     };
     let mut result = json!({"requestId":ticket["id"],"options":opts});
-    if let Some(v) = ticket.get("hybrid") {
-        result["hybrid"] = v.clone();
+    if let Some(v) = ticket.get("witnessed") {
+        result["witnessed"] = v.clone();
     }
-    if let Some(v) = ticket.get("hybridIntent") {
-        result["hybridIntent"] = v.clone();
+    if let Some(v) = ticket.get("witnessedIntent") {
+        result["witnessedIntent"] = v.clone();
     }
     if kind == "recover" {
         result["revision"] = ticket["revision"].clone();
@@ -658,9 +776,36 @@ fn verify(r: &mut Request, kind: &str, rp: &str) -> Result<V> {
         user_id = user["id"].clone();
         let handle = &data["userHandle"];
         ensure(handle == &user_id || (kind == "approve" && (handle.is_null() || handle == "")))?;
+        check(
+            cred["devicePublicKey"].is_string(),
+            403,
+            "This passkey has no enrolled ML-DSA-65 key. Use another enrolled device or create a new wallet.",
+        )?;
+        ensure(cred["devicePublicKey"] == r.input["devicePublicKey"])?;
         Some(cred.clone())
     };
-    let verified = credential(response, &ticket, rp, previous.as_ref())?;
+    let mut verified = credential(response, &ticket, rp, previous.as_ref())?;
+    verified["devicePublicKey"] = r.input["devicePublicKey"].clone();
+    let approval = if kind == "approve" {
+        let proof = json!({
+            "type":"web5.approve.v1", "userId":user_id, "digest":ticket["digest"],
+            "nonce":ticket["nonce"], "challenge":ticket["challenge"], "origin":r.origin,
+            "rpID":rp, "publicKey":verified["publicKey"], "credentialId":verified["id"],
+            "requestId":ticket["id"], "devicePublicKey":verified["devicePublicKey"],
+            "deviceSignature":r.input["deviceSignature"], "assertion":response, "verifiedAt":now()
+        });
+        verify_approval_signature(&proof)?;
+        Some(proof)
+    } else {
+        verify_device(
+            &ticket["origin"],
+            kind,
+            &ticket["challenge"],
+            response,
+            &r.input,
+        )?;
+        None
+    };
     // A "none" attestation alone is not proof of possession. Require the
     // freshly generated credential to sign a separate user-verified challenge.
     let verified = if kind == "recover" {
@@ -679,7 +824,7 @@ fn verify(r: &mut Request, kind: &str, rp: &str) -> Result<V> {
     let commit = |db: &mut V| -> Result<V> {
         clean(db);
         ensure(active(&ticket))?;
-        hybrid::validate(db, r, &ticket)?;
+        witnessed::validate(db, r, &ticket)?;
         if !ticket["session"].is_null() {
             ensure(
                 ticket["session"] == session_key(r)
@@ -690,15 +835,18 @@ fn verify(r: &mut Request, kind: &str, rp: &str) -> Result<V> {
             ensure(current(db, r).is_none())?;
             authorize_rebind(db, r, &ticket)?;
             revoke_user(&mut db["auth"], &user_id);
-            hybrid::revoke_grants(db, &user_id);
+            witnessed::revoke_grants(db, &user_id);
         }
         let a = &mut db["auth"];
         let users = a["users"].as_array_mut().ok_or_else(denied)?;
         if create {
             check(
-                !users
-                    .iter()
-                    .any(|u| find(&u["credentials"], "id", text(&response["id"])).is_some()),
+                !users.iter().any(|u| {
+                    arr(&u["credentials"]).iter().any(|c| {
+                        c["id"] == response["id"]
+                            || c["devicePublicKey"] == verified["devicePublicKey"]
+                    })
+                }),
                 409,
                 "Passkey already registered.",
             )?;
@@ -713,6 +861,11 @@ fn verify(r: &mut Request, kind: &str, rp: &str) -> Result<V> {
             .iter_mut()
             .find(|u| u["id"] == user_id)
             .ok_or_else(denied)?;
+        if create {
+            ensure(
+                !arr(&user["usedAuthorities"]).contains(&json!(hash(&verified["devicePublicKey"]))),
+            )?;
+        }
         if kind == "recover" {
             ensure(
                 !arr(&user["credentials"])
@@ -720,6 +873,9 @@ fn verify(r: &mut Request, kind: &str, rp: &str) -> Result<V> {
                     .any(|c| fp(c) == fp(&verified)),
             )?;
             user["credentials"] = json!([]);
+            // A response lost after commit must not strand the recovered
+            // browser. Only an authenticated session can check the kit pin.
+            user["lastRecoveryFingerprint"] = json!(hash(&user["recovery"]["key"]));
             user["recovery"] = V::Null;
             user["recoveryRevision"] = json!(token(32));
             user["lastRecoveryAt"] = json!(now());
@@ -737,23 +893,7 @@ fn verify(r: &mut Request, kind: &str, rp: &str) -> Result<V> {
             )?;
             creds.push(verified.clone());
         }
-        if kind == "approve" {
-            let assertion = json!({
-                "id":response["id"], "rawId":response["id"], "type":"public-key",
-                "clientExtensionResults":{},
-                "response":{
-                    "authenticatorData":data["authenticatorData"],
-                    "clientDataJSON":data["clientDataJSON"],
-                    "signature":data["signature"],
-                    "userHandle":data["userHandle"]
-                }
-            });
-            let proof = json!({
-                "type":"web5.approve.v1", "userId":user_id, "digest":ticket["digest"],
-                "nonce":ticket["nonce"], "challenge":ticket["challenge"], "origin":r.origin,
-                "rpID":rp, "publicKey":verified["publicKey"], "credentialId":verified["id"],
-                "assertion":assertion, "verifiedAt":now()
-            });
+        if let Some(proof) = approval {
             push(
                 &mut a["approvals"],
                 json!({"id":digest(&secret),"session":ticket["session"],"expires":millis()+120000,"proof":proof,"authority":ticket["prior"],"enrollment":ticket["enrollment"]}),
@@ -764,7 +904,7 @@ fn verify(r: &mut Request, kind: &str, rp: &str) -> Result<V> {
             revoke(a, &session_key(r));
             push(
                 &mut a["sessions"],
-                json!({"hash":digest(&secret),"userId":user_id,"expires":millis()+TTL*1000}),
+                json!({"hash":digest(&secret),"userId":user_id,"expires":millis()+TTL*1000,"profile":DEVICE_PROFILE}),
             );
             Ok(result)
         }
@@ -795,8 +935,16 @@ pub fn handle(r: &mut Request) -> Result<V> {
             push(&mut db["auth"]["requests"],json!({"id":start,"kind":"recover-start","origin":r.origin,"expires":millis()+60000}));
             Ok(json!({"start":start}))
         }),
-        action @ ("hybrid/options"|"hybrid/verify"|"hybrid/recovery-intent") => hybrid::handle(r,action),
-        "recovery/status" => Ok(recovery_status(member(&r.store.read()?, r)?)),
+        action @ ("witnessed/options"|"witnessed/verify"|"witnessed/recovery-intent") => witnessed::handle(r,action),
+        "recovery/status" => {
+            let db = r.store.read()?;
+            let user = member(&db, r)?;
+            let mut status = recovery_status(user);
+            if let Some(pin) = user.get("lastRecoveryFingerprint") {
+                status["lastRecoveryFingerprint"] = pin.clone();
+            }
+            Ok(status)
+        },
         "recovery/set" => r.store.update(|db| {
             clean(db);
             set_recovery(db, r)
@@ -831,8 +979,9 @@ pub fn handle(r: &mut Request) -> Result<V> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use ml_dsa::{Keypair as _, MlDsa65};
     use p256::ecdsa::{SigningKey, signature::Signer};
     use p256::elliptic_curve::Generate;
 
@@ -981,38 +1130,104 @@ mod tests {
         assert!(throttle(&mut db["auth"], "192.0.2.1").is_ok());
     }
 
-    fn ceremony(r: &mut Request, key: &SigningKey, kind: &str, input: V) -> Result<V> {
+    type DeviceKey = ml_dsa::SigningKey<MlDsa65>;
+    fn device_key(key: &SigningKey) -> DeviceKey {
+        // Stable per-fixture signer, never used outside this test module.
+        DeviceKey::from_seed(&ml_dsa::Seed::try_from(key.to_bytes().as_slice()).unwrap())
+    }
+    fn public_key(key: &DeviceKey) -> V {
+        json!(b64(&key.verifying_key().encode()))
+    }
+    fn sign_message(key: &DeviceKey, message: &V) -> V {
+        let signature: ml_dsa::Signature<MlDsa65> =
+            ml_dsa::Signer::try_sign(key, canonical(message).as_bytes()).unwrap();
+        json!(b64(&signature.encode()))
+    }
+    fn device_proof(input: &mut V, key: &DeviceKey, kind: &str, challenge: &V) {
+        let public = public_key(key);
+        let message = json!([
+            "zweb.device/1",
+            "https://example.org",
+            kind,
+            input["requestId"],
+            challenge,
+            input["response"],
+            public
+        ]);
+        input["devicePublicKey"] = public;
+        input["deviceSignature"] = sign_message(key, &message);
+    }
+    pub(crate) fn signed_approval(user_id: &str, digest: &str) -> V {
+        let first = SigningKey::from_slice(&sha256(user_id.as_bytes())).unwrap();
+        let ticket = json!({"origin":"https://example.org","challenge":"nonce"});
+        let registered =
+            credential(&assertion(&first, true, 5, 0), &ticket, "example.org", None).unwrap();
+        let nonce = json!(token(32));
+        let challenge = approval_challenge(&json!(user_id), &json!(digest), &nonce);
+        let mut response = assertion_at(&first, false, 5, 1, &challenge);
+        response["response"]["userHandle"] = json!(user_id);
+        response["clientExtensionResults"] = json!({});
+        let mut input = json!({"requestId":token(32), "response":response});
+        device_proof(
+            &mut input,
+            &device_key(&first),
+            "approve",
+            &json!(challenge),
+        );
+        json!({
+            "type":"web5.approve.v1", "userId":user_id, "digest":digest,
+            "nonce":nonce, "challenge":challenge, "origin":ticket["origin"],
+            "rpID":"example.org", "publicKey":registered["publicKey"], "credentialId":registered["id"],
+            "requestId":input["requestId"], "devicePublicKey":input["devicePublicKey"],
+            "deviceSignature":input["deviceSignature"], "assertion":response, "verifiedAt":now()
+        })
+    }
+    fn prepare(r: &mut Request, key: &SigningKey, kind: &str, input: V) -> Result<V> {
         r.path = format!("/api/auth/{kind}/options");
         r.input = input;
         let options = handle(r)?;
-        let response = assertion_at(
+        let mut response = assertion_at(
             key,
             matches!(kind, "register" | "add"),
             5,
             0,
             text(&options["options"]["challenge"]),
         );
+        if kind == "login" {
+            response["response"]["userHandle"] = r.input["userId"].clone();
+        }
         r.path = format!("/api/auth/{kind}/verify");
         r.input = json!({"requestId":options["requestId"],"response":response});
+        device_proof(
+            &mut r.input,
+            &device_key(key),
+            kind,
+            &options["options"]["challenge"],
+        );
+        Ok(options["options"]["challenge"].clone())
+    }
+    fn ceremony(r: &mut Request, key: &SigningKey, kind: &str, input: V) -> Result<V> {
+        prepare(r, key, kind, input)?;
         let result = handle(r)?;
         if kind != "approve" {
-            let cookie = r
-                .response_headers
-                .get("set-cookie")
-                .unwrap()
-                .to_str()
-                .unwrap()
-                .split(';')
-                .next()
-                .unwrap()
-                .to_string();
-            r.headers.insert("cookie", cookie.parse().unwrap());
+            accept_cookie(r);
         }
         Ok(result)
     }
-    #[test]
-    fn one_time_approvals_rotation_and_revocation() {
-        let dir = tempfile::tempdir().unwrap();
+    fn accept_cookie(r: &mut Request) {
+        let cookie = r
+            .response_headers
+            .get("set-cookie")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+        r.headers.insert("cookie", cookie.parse().unwrap());
+    }
+    fn request(dir: &tempfile::TempDir) -> Request {
         let path = dir.path().join("data");
         let mut r = Request {
             store: Store::open(&path, "", "").unwrap(),
@@ -1031,12 +1246,142 @@ mod tests {
         r.headers.insert("host", "example.org".parse().unwrap());
         r.headers
             .insert("origin", "https://example.org".parse().unwrap());
+        r
+    }
+    #[test]
+    fn device_proofs_cover_the_exact_ceremony_and_pinned_key() -> Result<()> {
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = request(&dir);
+        let first = SigningKey::generate();
+        let device = device_key(&first);
+        let other = DeviceKey::from_seed(&[9; 32].into());
+        let register = json!({"name":"Account"});
+        for field in ["devicePublicKey", "deviceSignature"] {
+            prepare(&mut r, &first, "register", register.clone())?;
+            let original = r.input.clone();
+            r.input.as_object_mut().unwrap().remove(field);
+            assert_eq!(handle(&mut r).unwrap_err().status, 403);
+            r.input = original;
+            assert_eq!(handle(&mut r).unwrap_err().status, 403);
+        }
+        assert!(arr(&r.store.read()?["auth"]["users"]).is_empty());
+        let user = ceremony(&mut r, &first, "register", register)?["user"].clone();
+        let login = json!({"userId":user["id"]});
+        let stored = r.store.read()?;
+        let pinned = &stored["auth"]["users"][0]["credentials"][0];
+        assert_eq!(pinned["devicePublicKey"], public_key(&device));
+        assert_eq!(
+            user["devices"][0]["bindingFingerprint"],
+            hash(&json!([
+                "zweb.device-binding/1",
+                pinned["publicKey"],
+                pinned["devicePublicKey"]
+            ]))
+        );
+        r.headers.remove("cookie");
+        let challenge = prepare(&mut r, &first, "login", login.clone())?;
+        // A valid signature and correct passkey fail under a substituted key.
+        device_proof(&mut r.input, &other, "login", &challenge);
+        assert_eq!(handle(&mut r).unwrap_err().status, 403);
+        let challenge = prepare(&mut r, &first, "login", login.clone())?;
+        device_proof(&mut r.input, &device, "approve", &challenge);
+        assert_eq!(handle(&mut r).unwrap_err().status, 403);
+        prepare(&mut r, &first, "login", login.clone())?;
+        r.input["response"]["authenticatorAttachment"] = json!("platform");
+        assert_eq!(handle(&mut r).unwrap_err().status, 403);
+        assert_eq!(
+            ceremony(&mut r, &first, "login", login.clone())?["user"],
+            user
+        );
+        assert_eq!(session(&r.store.read()?, &r), user);
+        r.store.update(|db| {
+            for session in db["auth"]["sessions"].as_array_mut().unwrap() {
+                session.as_object_mut().unwrap().remove("profile");
+            }
+            db["auth"]["users"][0]["credentials"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("devicePublicKey");
+            Ok(())
+        })?;
+        assert!(session(&r.store.read()?, &r).is_null());
+        let error = ceremony(&mut r, &first, "login", login).unwrap_err();
+        assert_eq!(error.status, 403);
+        assert!(error.message.contains("no enrolled ML-DSA-65 key"));
+        assert_eq!(r.store.read()?["auth"]["users"][0]["id"], user["id"]);
+        Ok(())
+    }
+    #[test]
+    fn approval_receipts_are_self_contained_and_exclude_extension_results() -> Result<()> {
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = request(&dir);
+        let first = SigningKey::generate();
+        ceremony(&mut r, &first, "register", json!({"name":"Account"}))?;
+        let action = json!({"digest":hash(&json!("transfer"))});
+        let challenge = prepare(&mut r, &first, "approve", action.clone())?;
+        r.input["response"]["clientExtensionResults"] =
+            json!({"prf":{"results":{"first":"private"}}});
+        device_proof(&mut r.input, &device_key(&first), "approve", &challenge);
+        assert_eq!(handle(&mut r).unwrap_err().status, 403);
+        let challenge = prepare(&mut r, &first, "approve", action.clone())?;
+        device_proof(
+            &mut r.input,
+            &DeviceKey::from_seed(&[29; 32].into()),
+            "approve",
+            &challenge,
+        );
+        assert_eq!(handle(&mut r).unwrap_err().status, 403);
+        assert!(arr(&r.store.read()?["auth"]["approvals"]).is_empty());
+        ceremony(&mut r, &first, "approve", action)?;
+        let db = r.store.read()?;
+        let proof = &db["auth"]["approvals"][0]["proof"];
+        verify_device_receipt(proof)?;
+        let unrelated = signed_approval(&token(32), text(&proof["digest"]));
+        verify_device_receipt(&unrelated)?;
+        for field in [
+            "requestId",
+            "nonce",
+            "userId",
+            "challenge",
+            "digest",
+            "origin",
+            "deviceSignature",
+            "devicePublicKey",
+        ] {
+            let mut modified = proof.clone();
+            modified[field] = json!(token(32));
+            assert!(verify_device_receipt(&modified).is_err(), "{field}");
+        }
+        let mut modified = proof.clone();
+        modified["assertion"]["response"]["userHandle"] = json!("");
+        assert!(verify_device_receipt(&modified).is_err());
+        let mut modified = proof.clone();
+        modified["publicKey"] = unrelated["publicKey"].clone();
+        assert!(verify_device_receipt(&modified).is_err());
+        let mut modified = proof.clone();
+        modified["rpID"] = json!("different.example.org");
+        assert!(verify_device_receipt(&modified).is_err());
+        Ok(())
+    }
+    #[test]
+    fn one_time_approvals_rotation_and_revocation() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = request(&dir);
         let first = SigningKey::generate();
         let spare = SigningKey::generate();
         let user = ceremony(&mut r, &first, "register", json!({"name":"Account"})).unwrap()["user"]
             .clone();
         assert_eq!(session(&r.store.read().unwrap(), &r), user);
         let add = hash(&json!(["web5.add-passkey.v1", user["id"]]));
+        let approval = ceremony(&mut r, &first, "approve", json!({"digest":add})).unwrap();
+        prepare(&mut r, &spare, "add", approval).unwrap();
+        r.input["deviceSignature"] = V::Null;
+        assert_eq!(handle(&mut r).unwrap_err().status, 403);
+        let approval = ceremony(&mut r, &first, "approve", json!({"digest":add})).unwrap();
+        let challenge = prepare(&mut r, &spare, "add", approval).unwrap();
+        device_proof(&mut r.input, &device_key(&first), "add", &challenge);
+        assert_eq!(handle(&mut r).unwrap_err().status, 409);
+        assert_eq!(session(&r.store.read().unwrap(), &r), user);
         let approval = ceremony(&mut r, &first, "approve", json!({"digest":add})).unwrap();
         assert!(handle(&mut r).is_err());
         assert_eq!(
@@ -1070,21 +1415,25 @@ mod tests {
         assert_eq!(arr(&db["auth"]["users"][0]["credentials"]).len(), 1);
     }
 
-    fn set_authority(r: &mut Request, key: &SigningKey, authority: Option<&V>) -> Result<V> {
+    fn set_authority(
+        r: &mut Request,
+        key: &SigningKey,
+        authority: Option<&DeviceKey>,
+    ) -> Result<V> {
         let db = r.store.read()?;
         let user = member(&db, r)?;
         let revision = &user["recoveryRevision"];
         let mut body = json!({"revision":revision,"publicKey":null});
         if let Some(sk) = authority {
-            let public = public_jwk(sk);
+            let public = public_key(sk);
             let msg = json!([
-                "zweb.recovery.enroll.v1",
+                "zweb.recovery.enroll.v2",
                 r.origin,
                 user["id"],
                 revision,
                 public
             ]);
-            body["proof"] = json!(sign_es256(sk, canonical(&msg).as_bytes())?);
+            body["proof"] = sign_message(sk, &msg);
             body["publicKey"] = public;
         }
         let digest = hash(&json!(["web5.command.v1", "/api/auth/recovery/set", body]));
@@ -1094,22 +1443,22 @@ mod tests {
         r.input = body;
         handle(r)
     }
-    fn replacement(r: &mut Request, uid: &V, sk: &V, device: &SigningKey) -> Result<V> {
+    fn replacement(r: &mut Request, uid: &V, sk: &DeviceKey, device: &SigningKey) -> Result<V> {
         r.path = "/api/auth/recover/start".into();
         let start = handle(r)?["start"].clone();
         r.path = "/api/auth/recover/options".into();
-        let proof = sign_es256(
-            sk,
-            canonical(&json!(["zweb.recovery.start.v1", r.origin, uid, start])).as_bytes(),
-        )?;
+        let proof = sign_message(sk, &json!(["zweb.recovery.start.v2", r.origin, uid, start]));
         r.input = json!({"userId":uid,"proof":proof,"start":start});
         let opts = handle(r)?;
         assert!(handle(r).is_err());
         let challenge = &opts["options"]["challenge"];
         let response = assertion_at(device, true, 5, 0, text(challenge));
         let assertion = assertion_at(device, false, 5, 1, text(&opts["confirmation"]));
+        let mut input =
+            json!({"requestId":opts["requestId"], "response":response, "assertion":assertion});
+        device_proof(&mut input, &device_key(device), "recover", challenge);
         let message = json!([
-            "zweb.recovery.replace.v1",
+            "zweb.recovery.replace.v2",
             r.origin,
             uid,
             opts["revision"],
@@ -1117,45 +1466,28 @@ mod tests {
             challenge,
             opts["confirmation"],
             response,
-            assertion
+            assertion,
+            input["devicePublicKey"]
         ]);
-        let signature = sign_es256(sk, canonical(&message).as_bytes())?;
-        Ok(
-            json!({"requestId":opts["requestId"],"response":response,"assertion":assertion,"signature":signature}),
-        )
+        input["signature"] = sign_message(sk, &message);
+        Ok(input)
     }
 
     #[test]
     fn recovery_requires_pre_enrollment_and_invalidates_prior_authority() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("data");
-        let mut r = Request {
-            store: Store::open(&path, "", "").unwrap(),
-            data_dir: path,
-            path: String::new(),
-            input: V::Null,
-            user: V::Null,
-            origin: "https://example.org".into(),
-            headers: Default::default(),
-            ip: "127.0.0.1".into(),
-            approval_id: String::new(),
-            digest: String::new(),
-            status: 200,
-            response_headers: Default::default(),
-        };
-        r.headers.insert("host", "example.org".parse().unwrap());
-        r.headers
-            .insert("origin", "https://example.org".parse().unwrap());
+        let mut r = request(&dir);
         let first = SigningKey::generate();
         let new = SigningKey::generate();
         let uid = ceremony(&mut r, &first, "register", json!({"name":"Recover"})).unwrap()["user"]
             ["id"]
             .clone();
         let cookie = r.headers.remove("cookie").unwrap();
-        let old = gen_jwk();
-        let sk = gen_jwk();
+        let old = DeviceKey::from_seed(&[11; 32].into());
+        let sk = DeviceKey::from_seed(&[12; 32].into());
         assert!(replacement(&mut r, &uid, &sk, &new).is_err());
         r.headers.insert("cookie", cookie.clone());
+        assert!(set_authority(&mut r, &first, Some(&device_key(&first))).is_err());
         assert_eq!(
             set_authority(&mut r, &first, Some(&old)).unwrap()["enabled"],
             true
@@ -1185,7 +1517,23 @@ mod tests {
         let valid = replacement(&mut r, &uid, &sk, &new).unwrap();
         let concurrent = replacement(&mut r, &uid, &sk, &new).unwrap();
         let tampered = replacement(&mut r, &uid, &sk, &new).unwrap();
+        let mut substituted = replacement(&mut r, &uid, &sk, &new).unwrap();
+        let db = r.store.read().unwrap();
+        let ticket = find(
+            &db["auth"]["requests"],
+            "id",
+            text(&substituted["requestId"]),
+        )
+        .unwrap();
+        device_proof(
+            &mut substituted,
+            &DeviceKey::from_seed(&[13; 32].into()),
+            "recover",
+            &ticket["challenge"],
+        );
         r.path = "/api/auth/recover/verify".into();
+        r.input = substituted;
+        assert_eq!(handle(&mut r).unwrap_err().status, 403);
         r.input = tampered.clone();
         r.input["signature"] = json!("invalid");
         assert!(handle(&mut r).is_err());
@@ -1199,6 +1547,13 @@ mod tests {
         r.input = concurrent;
         assert!(handle(&mut r).is_err());
         assert!(replacement(&mut r, &uid, &sk, &new).is_err());
+        r.path = "/api/auth/recovery/status".into();
+        assert_eq!(handle(&mut r).unwrap_err().status, 401);
+        accept_cookie(&mut r);
+        assert_eq!(
+            handle(&mut r).unwrap()["lastRecoveryFingerprint"],
+            hash(&public_key(&sk))
+        );
         r.headers.insert("cookie", cookie);
         let db = r.store.read().unwrap();
         assert!(session(&db, &r).is_null());
@@ -1210,6 +1565,6 @@ mod tests {
             assertion(&new, true, 5, 0)["id"]
         );
         assert_eq!(recovery_status(user)["enabled"], false);
-        assert!(!db.to_string().contains(text(&sk["d"])));
+        assert!(!db.to_string().contains(&b64(&[12; 32])));
     }
 }

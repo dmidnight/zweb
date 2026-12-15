@@ -145,16 +145,10 @@ impl Constitution {
         if self.witnesses.threshold <= self.witnesses.keys.len() / 2 {
             return Err("disjoint witness quorums");
         }
-        let mut components = BTreeSet::new();
+        let mut keys = BTreeSet::new();
         for key in self.offices() {
-            // A shared component would collapse independence if the other suite broke.
-            let (ed, ml) = key.split_at(64);
-            if !components.insert(ed)
-                || !components.insert(ml)
-                || retired.contains(ed)
-                || retired.contains(ml)
-            {
-                return Err("reused authority or witness component");
+            if !keys.insert(key) || retired.contains(key) {
+                return Err("reused authority or witness key");
             }
         }
         if let Some(old) = previous {
@@ -166,11 +160,8 @@ impl Constitution {
                 (&old.witnesses, &self.witnesses),
             ] {
                 for key in &outgoing.keys {
-                    if !incoming.keys.contains(key) {
-                        let (ed, ml) = key.split_at(64);
-                        if components.contains(ed) || components.contains(ml) {
-                            return Err("authority role switch or key splice");
-                        }
+                    if !incoming.keys.contains(key) && keys.contains(key) {
+                        return Err("authority role switch");
                     }
                 }
             }
@@ -334,7 +325,7 @@ impl Ledger {
         header.body = json!({"previous":self.checkpoint,"evaluator":self.policy.evaluator,
                           "command":cmd,"state":state_root(&policy,&cases)?});
         header.validate(now)?;
-        // Leave room for the maximum four quorums of eight hybrid proofs each.
+        // Leave room for the maximum four quorums of eight ML-DSA-65 proofs each.
         if canonical(&header)?.len() > MAX_LINE / 2 {
             return Err("oversize governance proposal");
         }
@@ -431,9 +422,7 @@ impl Ledger {
             )?;
             for key in self.policy.offices() {
                 if !successor.offices().any(|k| k == key) {
-                    let (ed, ml) = key.split_at(64);
-                    retired.insert(ed.to_owned());
-                    retired.insert(ml.to_owned());
+                    retired.insert(key.clone());
                 }
             }
             policy = *successor;
@@ -789,8 +778,8 @@ mod tests {
                 2 => r.witnesses.clear(),
                 3 => r.incoming_witnesses.clear(),
                 4 => r.incoming_witnesses = r.witnesses.clone(),
-                5 => r.decision.approvals[0].signature.truncate(128),
-                6 => r.witnesses[0].signature.drain(..128).for_each(drop),
+                5 => r.decision.approvals[0].signature.clear(),
+                6 => r.witnesses[0].signature.push_str("00"),
                 7 => r.decision.proposal.body["state"] = json!("changed"),
                 _ => r.decision.proposal.body["unknown"] = json!(1),
             }
@@ -882,7 +871,7 @@ mod tests {
         g.constitution.witnesses = g.constitution.controllers.clone();
         assert!(Ledger::start(g.clone(), &digest(&g).unwrap()).is_err());
         let mut mixed = k.genesis();
-        mixed.constitution.witnesses.keys[0].replace_range(..64, &public(&k.board)[..64]);
+        mixed.constitution.witnesses.keys[0].insert_str(0, &"00".repeat(32));
         assert!(Ledger::start(mixed.clone(), &digest(&mixed).unwrap()).is_err());
         let mut rules = k.genesis();
         rules

@@ -1,28 +1,29 @@
 // Lost-device exercise. Requires a built browser console and debug backend.
 import assert from 'node:assert/strict'
-import {mkdtemp,readFile,rm} from 'node:fs/promises'
+import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {chromium,type Browser,type Page} from 'playwright'
+import {extract} from './recovery-wallet-offline.ts'
 import {launchLocal,type LocalService} from './local.ts'
-import {open,unlockStorage,type Part} from '../packages/identity/wallet-archive.ts'
-import type {Recovery} from '../apps/console/src/account-recovery.ts'
+import {open,seal,type Part} from '../packages/identity/wallet-archive.ts'
+import {base64url,recoverySeed,validateBackup} from '../apps/console/src/wallet-backup.ts'
 
 const root=await mkdtemp(join(tmpdir(),'wallet-recovery-'))
 let service:LocalService|undefined,browser:Browser|undefined
 const posted:string[]=[],errors:string[]=[]
-const secret=crypto.randomUUID(),password=crypto.randomUUID(),replacement=crypto.randomUUID()
+const secret=crypto.randomUUID(),title=crypto.randomUUID()
 const click=(p:Page,name:string)=>p.getByRole('button',{name,exact:true}).click()
 const label=(p:Page,name:string)=>p.getByLabel(name,{exact:true})
 const put=(p:Page,name:string,file:unknown)=>label(p,name).setInputFiles({name:'key.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(file))})
 async function device(browser:Browser,url:string){
   const page=await browser.newPage({serviceWorkers:'block'})
-  page.setDefaultTimeout(12000)
+  page.setDefaultTimeout(20000)
   page.on('pageerror',e=>errors.push(e.name))
+  page.on('request',req=>posted.push([req.url(),JSON.stringify(req.headers()),req.postData()].join('\n')))
   await page.route('**/*',route=>{
     const req=route.request()
     if(new URL(req.url()).origin!==url){errors.push('External traffic');return route.abort()}
-    posted.push([req.url(),JSON.stringify(req.headers()),req.postData()].join('\n'))
     return route.continue()
   })
   const cdp=await page.context().newCDPSession(page)
@@ -35,17 +36,24 @@ async function download(page:Page,name:string){
   const [file]=await Promise.all([page.waitForEvent('download'),click(page,'Download '+name)])
   return JSON.parse(await readFile(await file.path(),'utf8'))
 }
-async function enter(page:Page,password:string){
-  await label(page,'New daily key passphrase').fill(password)
-  await label(page,'Repeat daily key passphrase').fill(password)
+async function kit(page:Page){
+  const archive=await download(page,'wallet-archive')
+  const shares:Part[]=[]
+  for(const n of [1,2,3])shares.push(await download(page,'wallet-share-'+n))
+  const backup=validateBackup(await open(archive,shares.slice(0,2)),new URL(page.url()).origin)
+  return {archive,shares,backup}
 }
-async function unlock(page:Page,url:string,daily:unknown,password:string){
-  await page.goto(url+'/#/storage')
-  await click(page,'Unlock private vault')
-  await put(page,'Daily key',daily)
-  await label(page,'Daily key passphrase').fill(password)
-  await click(page,'Unlock daily key')
-  await label(page,'Private note').waitFor()
+async function load(page:Page,{archive,shares}:{archive:unknown,shares:Part[]}){
+  await put(page,'Wallet archive',archive)
+  await put(page,'First wallet share',shares[0])
+  await put(page,'Second wallet share',shares[2])
+}
+async function activate(page:Page){
+  await click(page,'Verify and activate with passkey')
+  await page.getByText(/Wallet recovery enabled/).waitFor()
+}
+async function noPassword(page:Page){
+  assert.equal(await page.locator('input[type=password]').count(),0)
 }
 try{
   service=await launchLocal({port:0,reuse:false,build:false,dataDir:join(root,'wallet'),env:{PATH:process.env.PATH}})
@@ -55,58 +63,45 @@ try{
   await label(owner,'Display name').fill('Recovery exercise')
   await click(owner,'Create wallet')
   await owner.getByText('No organizations yet').waitFor()
-  await owner.goto(url+'/#/identity')
-  await click(owner,'Create portable DID')
-  await label(owner,'Passphrase').fill(password)
-  await label(owner,'Confirm passphrase').fill(password)
-  await click(owner,'Continue')
-  const history=await download(owner,'public history')
-  await download(owner,'encrypted key')
-  const didShares=[await download(owner,'share 1'),await download(owner,'share 2')]
-  await download(owner,'share 3')
-  await owner.getByRole('checkbox',{name:/I saved all five files/}).check()
-  await click(owner,'Save with passkey')
-  await owner.getByRole('button',{name:'Rotate key'}).waitFor()
+  // Files written before enrollment must use the same key as the recovery archive.
+  await owner.goto(url+'/#/storage')
+  await click(owner,'New note')
+  await noPassword(owner)
+  await label(owner,'Title').fill(title)
+  await label(owner,'Note').fill(secret)
+  await click(owner,'Save note')
+  await owner.getByText('Note saved.',{exact:true}).waitFor()
   await owner.goto(url+'/#/security')
   await owner.getByText('Set up wallet recovery',{exact:true}).click()
-  await enter(owner,password)
-  await owner.locator('.recovery-kit select option').nth(1).waitFor({state:'attached'})
-  await owner.locator('.recovery-kit select').selectOption(history.did)
-  await put(owner,'First DID share',didShares[0])
-  await put(owner,'Second DID share',didShares[1])
+  await noPassword(owner)
+  await owner.route('**/api/auth/approve/verify',route=>route.fulfill({status:403,json:{error:'Declined'}}),{times:1})
   await click(owner,'Prepare wallet kit')
-  const daily=await download(owner,'daily-key'),archive=await download(owner,'wallet-archive')
-  const shares:Part[]=[]
-  for(const n of [1,2,3])shares.push(await download(owner,'wallet-share-'+n))
-  const original=await open(archive,shares.slice(0,2)) as {account:Recovery,storage:string}
-  const user=original.account.userId
-  async function load(page:Page){
-    await put(page,'Wallet archive',archive)
-    await put(page,'First wallet share',shares[0])
-    await put(page,'Second wallet share',shares[2])
-  }
-  await load(owner)
-  await click(owner,'Verify and activate with passkey')
-  await owner.getByText(/Wallet recovery enabled/).waitFor()
-  await unlock(owner,url,daily,password)
-  await label(owner,'Private title').fill('Disaster recovery')
-  await label(owner,'Private note').fill(secret)
-  await click(owner,'Encrypt and save privately')
-  await owner.getByText(/Saved private record/).waitFor()
+  await owner.getByText(/Could not prepare a kit/).waitFor()
+  assert.equal(await owner.getByRole('button',{name:'Download wallet-archive'}).count(),0)
+  await click(owner,'Prepare wallet kit')
+  const original=await kit(owner)
+  const user=original.backup.account.userId
+  await load(owner,original)
+  await activate(owner)
+
   const fresh=await device(browser,url)
   await click(fresh,'Recover with wallet kit')
-  await load(fresh)
-  await enter(fresh,replacement)
-  await put(fresh,'Second wallet share',shares[0])
+  await noPassword(fresh)
+  await load(fresh,original)
+  await put(fresh,'Second wallet share',original.shares[0])
   await click(fresh,'Open wallet archive')
   await fresh.getByRole('alert').waitFor()
-  await put(fresh,'Second wallet share',shares[2])
+  // A genuine re-sealing with substituted storage material must not consume
+  // the recovery authority, install a storage key or revoke the owner session.
+  const changed=await seal({...original.backup,storage:base64url(crypto.getRandomValues(new Uint8Array(32)))})
+  await load(fresh,changed)
   await click(fresh,'Open wallet archive')
-  const restored=await download(fresh,'daily-key')
-  assert.equal(await unlockStorage(user,restored,replacement),original.storage)
-  assert.deepEqual(await download(fresh,'history'),history)
-  assert.deepEqual(await download(fresh,'did-share-1'),didShares[0])
-  assert.deepEqual(await download(fresh,'did-share-2'),didShares[1])
+  await click(fresh,'Replace all passkeys')
+  await fresh.getByText(/Passkey replacement was not confirmed/).waitFor()
+  await click(fresh,'Cancel')
+  await click(fresh,'Recover with wallet kit')
+  await load(fresh,original)
+  await click(fresh,'Open wallet archive')
   await click(fresh,'Replace all passkeys')
   await fresh.getByRole('heading',{name:'Wallet security'}).waitFor()
   await fresh.getByText('Set up wallet recovery',{exact:true}).waitFor()
@@ -114,33 +109,74 @@ try{
   assert.equal((await (await request(fresh,'/api/session')).json()).user.id,user)
   assert.equal((await (await request(fresh,'/api/auth/recovery/status')).json()).enabled,false)
   assert.equal((await request(owner,'/api/dwn/list')).status(),401)
+
+  await fresh.getByRole('main').getByRole('button',{name:'Sign out',exact:true}).click()
+  await click(fresh,'Sign in with passkey')
+  await fresh.getByText('No organizations yet').waitFor()
+  await fresh.goto(url+'/#/security')
   await fresh.getByText('Set up wallet recovery',{exact:true}).click()
-  assert(await fresh.getByLabel('Keep my current daily key').isChecked())
-  await put(fresh,'Current daily key',restored)
-  await label(fresh,'Current daily key passphrase').fill(replacement)
-  await enter(fresh,replacement)
   await click(fresh,'Prepare wallet kit')
-  const dailyAgain=await download(fresh,'daily-key')
-  assert.equal(await unlockStorage(user,dailyAgain,replacement),original.storage)
-  const nextArchive=await download(fresh,'wallet-archive')
-  const nextShares:Part[]=[]
-  for(const n of [1,2,3])nextShares.push(await download(fresh,'wallet-share-'+n))
-  await put(fresh,'Wallet archive',nextArchive)
-  await put(fresh,'First wallet share',nextShares[1])
-  await put(fresh,'Second wallet share',nextShares[2])
-  await click(fresh,'Verify and activate with passkey')
-  await fresh.getByText(/Wallet recovery enabled/).waitFor()
-  await fresh.getByText('Disable account recovery',{exact:true}).click()
-  await click(fresh,'Disable with passkey')
-  await fresh.getByText('Account recovery disabled.',{exact:true}).waitFor()
-  await unlock(fresh,url,dailyAgain,replacement)
-  await click(fresh,'Open privately')
+  const next=await kit(fresh)
+  assert(next.backup.storage===original.backup.storage,'Recovered wallet changed the storage key')
+  assert(next.backup.account.salt!==original.backup.account.salt,'Recovery entropy was reused')
+  await load(fresh,next)
+  await activate(fresh)
+  await fresh.goto(url+'/#/storage')
+  await fresh.getByText(title,{exact:true}).click()
   await fresh.getByText(secret,{exact:true}).waitFor()
+  await noPassword(fresh)
+  await label(fresh,'Details for '+title).click()
+  const [exported]=await Promise.all([fresh.waitForEvent('download'),click(fresh,'Export ciphertext')])
+  const materials=await Promise.all([original.archive,...original.shares.slice(0,2)].map(async(value,i)=>{
+    const path=join(root,'kit-'+i+'.json')
+    await writeFile(path,JSON.stringify(value),{mode:0o600,flag:'wx'})
+    return path
+  }))
+  const recovered=join(root,'note.txt')
+  await extract([...materials,await exported.path(),recovered])
+  assert(await readFile(recovered,'utf8')===secret,'Offline recovery did not restore the original note')
+
+  // The server commits and sends the new cookie but the body is lost before
+  // the app saves the storage key. Finish locally without a second rebind.
+  const interrupted=await device(browser,url)
+  await click(interrupted,'Recover with wallet kit')
+  await load(interrupted,next)
+  await click(interrupted,'Open wallet archive')
+  let committed=false
+  await interrupted.route('**/api/auth/recover/verify',async route=>{
+    const response=await route.fetch()
+    committed=response.ok()
+    await route.fulfill({response,status:503,json:{error:'Lost response'}})
+  },{times:1})
+  await click(interrupted,'Replace all passkeys')
+  await interrupted.getByText(/Passkey replacement was not confirmed/).waitFor()
+  assert(committed,'Recovery should have committed before the response was lost')
+  await interrupted.reload()
+  await interrupted.goto(url+'/#/security')
+  await interrupted.getByText('Restore files from wallet kit',{exact:true}).waitFor()
+  await load(interrupted,changed)
+  await click(interrupted,'Restore storage key')
+  await interrupted.getByText(/Could not verify or save/).waitFor()
+  await load(interrupted,next)
+  await click(interrupted,'Restore storage key')
+  await interrupted.getByText(/Storage restored on this device/).waitFor()
+  assert.equal((await (await request(interrupted,'/api/auth/recovery/status')).json()).enabled,false)
+  await interrupted.getByText('Set up wallet recovery',{exact:true}).click()
+  await click(interrupted,'Prepare wallet kit')
+  const finalKit=await kit(interrupted)
+  assert(finalKit.backup.storage===original.backup.storage,'Interrupted recovery changed the storage key')
+  await load(interrupted,finalKit)
+  await activate(interrupted)
+  await interrupted.getByText('Disable account recovery',{exact:true}).click()
+  await click(interrupted,'Disable with passkey')
+  await interrupted.getByText('Account recovery disabled.',{exact:true}).waitFor()
   assert.deepEqual(errors,[])
-  for(const value of [secret,password,replacement,original.account.privateJwk.d!,original.storage,...shares.flatMap(s=>s.pieces),...didShares.flatMap(s=>s.pieces)]){
-    assert(!posted.some(body=>body.includes(value)),'Private material left the browser')
+  const sensitive=[title,secret,...changed.shares.flatMap(s=>s.pieces)]
+  for(const {backup,shares} of [original,next,finalKit]){
+    sensitive.push(backup.storage,backup.account.salt,base64url(await recoverySeed(backup)),...shares.flatMap(s=>s.pieces))
   }
-  console.log('Verified lost-device recovery, DID backup, new passkey, session revocation and encrypted private vault continuity.')
+  for(const value of sensitive)assert(!posted.some(body=>body.includes(value)),'Private material left the browser')
+  console.log('Verified wallet recovery, ML-DSA key replacement, session revocation and private file continuity.')
 }finally{
   await browser?.close()
   await service?.close()

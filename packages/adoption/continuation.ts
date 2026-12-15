@@ -1,9 +1,9 @@
 // A destination exclusively for accepting review responsibility. No action
 // in this receiver can disburse funds, publish a process or inherit a session.
-import {createHash,createPublicKey,verify} from 'node:crypto'
+import {createHash,randomUUID} from 'node:crypto'
 import {join} from 'node:path'
 import {lstatSync,openSync,readFileSync,writeFileSync,linkSync,unlinkSync,fsyncSync,closeSync} from 'node:fs'
-import {randomUUID} from 'node:crypto'
+import {validKey,verifyJwk} from '../pq/index.ts'
 
 import type {Data} from '../types.ts'
 type PriorReport={targetRealm:string,sourceRealm:string,cutoff:string,head:string,duties:{source:string,key:string}[]}
@@ -16,15 +16,12 @@ const sorted=(x:unknown):unknown=>Array.isArray(x)?x.map(sorted):x&&typeof x==='
 const bytes=(x:unknown)=>Buffer.from(JSON.stringify(sorted(x)))
 const digest=(x:unknown)=>createHash('sha256').update(bytes(x)).digest('hex')
 function key(raw:JsonWebKey){
-  check(raw?.kty==='EC'&&raw.crv==='P-256'&&typeof raw.x==='string'&&typeof raw.y==='string'&&!raw.d,'Expected a P-256 public key.')
-  const out={kty:'EC',crv:'P-256',x:raw.x,y:raw.y}
-  check(digest(out)===digest(raw),'Use only kty, crv, x and y for the receiver key.')
-  return out
+  check(validKey(raw)&&Object.keys(raw).length===3,'Expected a public ML-DSA-65 JWK with only kty, alg and pub.')
+  return raw
 }
 export const receiverId=(publicKey:JsonWebKey)=>'review-'+digest(key(publicKey))
 function authenticate(doc:Signed,publicKey:JsonWebKey){
-  const ok=verify('sha256',bytes(doc.body),{key:createPublicKey({key:key(publicKey),format:'jwk'}),dsaEncoding:'ieee-p1363'},Buffer.from(doc.signature,'base64url'))
-  check(ok,'Signature does not match fresh authority.')
+  check(verifyJwk(key(publicKey),bytes(doc.body),doc.signature),'Signature does not match fresh authority.')
 }
 function exact(value:unknown,names:string){
   check(value&&Object.keys(value).sort().join(',')===names.split(' ').sort().join(','),'Unsupported fields or operation.')

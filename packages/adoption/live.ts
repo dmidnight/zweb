@@ -1,7 +1,6 @@
 // Signed offline cutovers. All transitions are pure, and both sign-offs enter
 // the same passkey journal as ordinary work. A transfer never imports grants.
-import {p256} from '@noble/curves/p256'
-import {sha256} from '@noble/hashes/sha256'
+import {validKey,verifyJwk} from '../pq/index.ts'
 import {initial,apply as transition} from './index.ts'
 
 import type {Actor,Adoption,Batch,Context,Manifest} from './index.ts'
@@ -20,7 +19,6 @@ type Receipt={signature:string,body:Data,publicKey?:JsonWebKey,keyHistory?:KeyEn
 function demand(ok:unknown,m:string):asserts ok {if(!ok)throw Error(m)}
 const pin=(v:unknown):v is string=>typeof v==='string'&&/^sha256:[a-f0-9]{64}$/.test(v)
 const member=(a:Actor|undefined,r:string):a is Actor=>a?.kind==='person'&&a.roles.includes(r)&&!a.suspended&&!a.revoked
-const bytes=(v:string)=>Uint8Array.from(atob(v.replaceAll('-','+').replaceAll('_','/')),c=>c.charCodeAt(0))
 function canonical(v:unknown):unknown{
   if(Array.isArray(v))return v.map(canonical)
   if(v&&typeof v==='object')return Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical((v as Data)[k])]))
@@ -29,9 +27,9 @@ function canonical(v:unknown):unknown{
 export function validateSignature(raw:unknown,expected:unknown,hash:Hash){
   const receipt=raw as Receipt
   const {publicKey:k,signature,body}=receipt??{}
-  demand(pin(expected)&&hash(k)===expected&&k?.kty==='EC'&&k.crv==='P-256'&&k.x&&k.y&&!k.d,'Wrong source signing key.')
-  const digest=sha256(new TextEncoder().encode(JSON.stringify(canonical(body))))
-  demand(p256.verify(bytes(signature),digest,Uint8Array.of(4,...bytes(k.x),...bytes(k.y)),{lowS:false}),'Invalid source signature.')
+  demand(pin(expected)&&validKey(k)&&Object.keys(k).length===3&&hash(k)===expected,'Wrong source signing key.')
+  const message=new TextEncoder().encode(JSON.stringify(canonical(body)))
+  demand(verifyJwk(k,message,signature),'Invalid source signature.')
   return body
 }
 

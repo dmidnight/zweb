@@ -15,10 +15,13 @@ export type ConsentMessage=
   | {action:'head',journal:string}
   | {action:'approve',journal:string,intent:Obj}
   | {action:'commit',journal:string,previous:string,head:string,event:string}
-export type HybridRenewal={
+export type PqRenewal={
   binary:string,journal:string,controller:(message:ConsentMessage)=>unknown
 }
-type Options={wallet?:Wallet,hybrid?:HybridRenewal,request?:PaymentRequest,now?:()=>number,directory?:string,reconcile?:string}
+type Options={request?:PaymentRequest,now?:()=>number,directory?:string}&(
+  | {wallet:Wallet,pq:PqRenewal,reconcile?:never}
+  | {reconcile:string,wallet?:never,pq?:never}
+)
 const hash=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex')
 const hex=(v:unknown):v is string=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v)
 const zats=(v:unknown):v is string=>typeof v==='string'&&/^[1-9][0-9]{0,15}$/.test(v)&&BigInt(v)<=2100000000000000n
@@ -75,12 +78,12 @@ function invoke(file:string,args:string[],input?:string){
   check(isAbsolute(file),'Supply a trusted absolute executable')
   const result=spawnSync(file,args,{shell:false,env:{PATH:'/usr/bin:/bin'},encoding:'utf8',
     timeout:30000,killSignal:'SIGKILL',maxBuffer:2*1024*1024,stdio:['pipe','pipe','ignore'],input:input??''})
-  check(!result.error&&result.status===0,'Hybrid consent declined or unavailable')
+  check(!result.error&&result.status===0,'Payment consent declined or unavailable')
   return obj(JSON.parse(result.stdout))
 }
 const pin=(v:unknown):v is string=>typeof v==='string'&&/^[0-9a-f]{96}$/.test(v)
-async function consent(hybrid:HybridRenewal,directory:string,intent:Obj){
-  const {binary,journal,controller}=hybrid
+async function consent(pq:PqRenewal,directory:string,intent:Obj){
+  const {binary,journal,controller}=pq
   const previous=obj(await controller({action:'head',journal})).head
   check(pin(previous),'Independent payment checkpoint required')
   const dir=mkdtempSync(join(directory,'approval-'))
@@ -92,33 +95,40 @@ async function consent(hybrid:HybridRenewal,directory:string,intent:Obj){
     }
     const prepared=invoke(binary,['prepare',journal,previous,'payments.renew',save('payload',intent)])
     const path=save('intent',prepared)
-    check(prepared.purpose==='payments.renew'&&same(obj(prepared.body).payload,intent)&&pos(prepared.expires),
+    const proposal=obj(prepared.body)
+    check(prepared.profile==='zweb.intent/2'&&prepared.purpose==='payments.renew'&&
+      obj(proposal.policy).assurance==='PqConsentOnly'&&proposal.previous===previous&&same(proposal.payload,intent)&&
+      pos(prepared.issued)&&pos(prepared.expires)&&prepared.expires>prepared.issued&&prepared.expires-prepared.issued<=60,
       'Changed payment proposal')
+    const expectedEvent=createHash('sha384').update(canonical(prepared)).digest('hex')
     const expires=prepared.expires*1000
     const proofs=await controller({action:'approve',journal,intent:prepared})
     const applied=invoke(binary,['apply',journal,previous,path,save('proofs',proofs)])
     const {event,head}=applied
-    check(applied.purpose==='payments.renew'&&same(applied.payload,intent)&&pin(event)&&pin(head)&&head!==previous,
+    check(applied.purpose==='payments.renew'&&same(applied.payload,intent)&&event===expectedEvent&&pin(head)&&head!==previous,
       'Changed payment commitment')
     check(same(await controller({action:'commit',journal,previous,head,event}),{head}),
       'Independent payment checkpoint was not advanced')
-    check(Date.now()<expires,'Hybrid payment authorization expired')
+    check(Date.now()<expires,'Post-quantum payment authorization expired')
   }finally{rmSync(dir,{recursive:true,force:true})}
 }
-function hybridWallet(file:string){
+function pqWallet(file:string){
   const raw=obj(JSON.parse(privateText(file)))
   const {wallet,binary,journal,controller}=raw
   check(typeof wallet==='string'&&typeof binary==='string'&&typeof journal==='string'&&
-    typeof controller==='string'&&isAbsolute(controller)&&same(raw,{wallet,binary,journal,controller}),'Invalid hybrid configuration')
-  return {wallet:externalWallet(wallet),hybrid:{binary,journal,controller:(msg:ConsentMessage)=>invoke(controller,[],canonical(msg))}}
+    typeof controller==='string'&&isAbsolute(controller)&&same(raw,{wallet,binary,journal,controller}),'Invalid payment configuration')
+  return {wallet:externalWallet(wallet),pq:{binary,journal,controller:(msg:ConsentMessage)=>invoke(controller,[],canonical(msg))}}
 }
 
-export async function renew(raw:unknown,{wallet,hybrid,request=fetch,now=Date.now,
-    directory=join(homedir(),'.zweb-renewals'),reconcile}:Options={}){
+export async function renew(raw:unknown,{wallet,pq,request=fetch,now=Date.now,
+    directory=join(homedir(),'.zweb-renewals'),reconcile}:Options){
   const grant=policy(raw)
   const {origin,token,terms,maxFee,period,cycles,deadline}=grant
   check(deadline>now()&&deadline<=now()+period*(cycles+1)+60000,'Invalid grant lifetime')
-  check(reconcile!==undefined?hex(reconcile)&&!wallet:typeof wallet==='function','Select a wallet or recover a known payment')
+  if(reconcile===undefined){
+    check(typeof wallet==='function'&&pq&&isAbsolute(pq.binary)&&isAbsolute(pq.journal)&&typeof pq.controller==='function',
+      'Post-quantum payment consent required')
+  }else check(hex(reconcile)&&!wallet&&!pq,'Recovery accepts only a known payment')
   const id=hash(token)
   check(isAbsolute(directory),'Use an absolute state directory')
   mkdirSync(directory,{mode:0o700,recursive:true})
@@ -139,16 +149,13 @@ export async function renew(raw:unknown,{wallet,hybrid,request=fetch,now=Date.no
     db.query('INSERT OR IGNORE INTO grants VALUES (?,?)').run(id,hash(grant))
     check(db.query<{policy:string},[string]>('SELECT policy FROM grants WHERE id=?').get(id)?.policy===hash(grant),
       'Policy changed. Review the grant.')
-    // Pin the grant to one mode and journal even across failed signing attempts.
-    // Recovery only resubmits evidence and never invokes the spending wallet.
-    if(wallet){
-      check(hybrid===undefined||(hybrid&&isAbsolute(hybrid.binary)&&isAbsolute(hybrid.journal)&&
-        typeof hybrid.controller==='function'),'Invalid hybrid consent configuration')
-      db.exec('CREATE TABLE IF NOT EXISTS consent(grant_id TEXT PRIMARY KEY,mode TEXT NOT NULL)')
-      const mode=hybrid?hash(['hybrid/1',hybrid.journal]):'pilot'
-      db.query('INSERT OR IGNORE INTO consent VALUES (?,?)').run(id,mode)
-      check(db.query<{mode:string},[string]>('SELECT mode FROM consent WHERE grant_id=?').get(id)?.mode===mode,
-        'Payment consent mode changed. Review the grant.')
+    // Pin even on the first failed approval. Recovery only resubmits evidence.
+    if(pq){
+      db.exec('CREATE TABLE IF NOT EXISTS consent(grant_id TEXT PRIMARY KEY,journal TEXT NOT NULL)')
+      const journal=hash(['zweb.intent/2','payments.renew',pq.journal])
+      db.query('INSERT OR IGNORE INTO consent VALUES (?,?)').run(id,journal)
+      check(db.query<{journal:string},[string]>('SELECT journal FROM consent WHERE grant_id=?').get(id)?.journal===journal,
+        'Payment consent journal changed. Review the grant.')
     }
     const rows=db.query<Row,[string]>('SELECT invoice,receiver,terms,tx,until FROM orders WHERE grant_id=? ORDER BY cycle').all(id)
     const last=rows.at(-1)
@@ -197,8 +204,9 @@ export async function renew(raw:unknown,{wallet,hybrid,request=fetch,now=Date.no
       const intent=Object.freeze({idempotencyKey:hash(['zweb.lease.v1',origin,invoice]),orchardOnly:true as const,
         pool:'ironwood' as const,network,payTo,amount,maxFee,dcxNonce,minHeight,confirmations,
         expiresAt:new Date(expiry).toISOString(),provider:origin,invoice,cycle:rows.length+1,cycles,lease:terms})
-      if(hybrid)await consent(hybrid,directory,intent)
-      check(wallet&&expiry-now()>=30000,'Wallet unavailable or quote expired')
+      check(wallet&&pq,'Post-quantum payment consent required')
+      await consent(pq,directory,intent)
+      check(expiry-now()>=30000,'Quote expired')
       // Reserve a unique cycle and destination before crossing the external wallet boundary.
       check(db.query('INSERT OR IGNORE INTO orders VALUES(?,?,?,?,?,NULL,NULL,NULL)')
         .run(id,rows.length+1,invoice,hash(payTo),JSON.stringify(order)).changes===1,'Already reserved or reused invoice')
@@ -259,10 +267,10 @@ if(import.meta.main){
   try{
     const watch=Bun.argv[2]==='--watch'
     const [flag,file,mode,arg,...extra]=Bun.argv.slice(watch?3:2)
-    check(!watch||mode==='--wallet'||mode==='--hybrid-wallet','Reconciliation is single-use')
-    check(flag==='--grant'&&file&&arg&&!extra.length&&(mode==='--wallet'||mode==='--hybrid-wallet'||mode==='--recover-tx-file'),'Invalid arguments')
+    check(!watch||mode==='--pq-wallet','Reconciliation is single-use')
+    check(flag==='--grant'&&file&&arg&&!extra.length&&(mode==='--pq-wallet'||mode==='--recover-tx-file'),'Invalid arguments')
     const grant=JSON.parse(privateText(file))
-    const options=mode==='--hybrid-wallet'?hybridWallet(arg):mode==='--wallet'?{wallet:externalWallet(arg)}:{reconcile:privateText(arg)}
+    const options=mode==='--pq-wallet'?pqWallet(arg):{reconcile:privateText(arg)}
     const tick=async()=>{
       const result=await renew(grant,options)
       console.log(JSON.stringify(result))

@@ -1,6 +1,6 @@
-# Offline hybrid identity ceremony
+# Offline identity ceremony
 
-The experimental command creates a separate `did:zwebpq` identity and a signed history file. It does not publish an identity, reassign a pilot account or transfer an office. Each signing key consists of an Ed25519 seed and an ML-DSA-65 seed. A quorum counts distinct hybrid keys.
+The command creates a `did:zwebpq` identity and a signed history file locally. Publication is a separate step. Each custodian uses an independent ML-DSA-65 seed and signs the canonical `zweb.intent/2` request. A quorum counts distinct public keys.
 
 Build the executable and run the end-to-end process checks from the repository root.
 
@@ -12,7 +12,7 @@ export PATH="$PWD/crates/authority/target/release:$PATH"
 
 ## Key custody
 
-Run key operations on Unix in a private directory outside the checkout. Use encrypted storage. The key file itself contains **64 unencrypted bytes**. The program creates it once with mode 0600, syncs it and the parent directory, and prints the public key as a single canonical JSON string. It rejects symlinks, additional hard links and inappropriate permissions when reading the key. Protect the host, its backups and the directory tree independently. The command uses a software signer and cannot enforce physical separation or prevent copying.
+Run key operations on Unix in a private directory outside the checkout. Use encrypted storage. The key file itself contains **32 unencrypted bytes**. The program creates it once with mode 0600, syncs it and the parent directory, and prints the public key as a single canonical JSON string. It rejects symlinks, additional hard links and inappropriate permissions when reading the key. Protect the host, its backups and the directory tree independently. The command uses a software signer and cannot enforce physical separation or prevent copying.
 
 Each custodian runs their own command on their own machine, replacing the example filename with their role. Exchange public files using an authenticated channel. A separate current controller, successor, three recovery holders and four witnesses give nine keys for the example. The successor keeps its signing key offline until rotation.
 

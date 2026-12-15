@@ -4,7 +4,7 @@
 // so this is a recovery backup, not a distributed signing protocol.
 import {commitment, verify, type Bundle} from './index.ts'
 
-const profile = 'web5.recovery/1'
+const profile = 'zweb.solo.recovery/1'
 const indices = [1, 2, 3] as const
 const pairs = {1:[0,1], 2:[1,2], 3:[2,0]} as const
 

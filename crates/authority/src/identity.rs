@@ -1,20 +1,20 @@
-//! Distinct experimental method. A DID commits to an inception intent, never a
+//! ML-DSA-65 identity method. A DID commits to an inception intent, never a
 //! particular proof ordering or quorum subset. Verification checks history, not
 //! freshness of the latest published head. Keep a checkpoint independently of
 //! the history source and require a fresh challenge for liveness.
 //!
 //! Sign `identity.incept` at epoch 1, audience INCEPTION, with empty previous.
 //! Later events target the DID and extend the previous intent's digest.
-//! Existing pilot identities cannot enter this history as inception events.
+//! Controllers, successors, recovery holders and witnesses use the same suite.
 
-use crate::{canonical, digest, public, sign, Authority, Intent, Proof, Quorum, Result};
+use crate::{Authority, Intent, Proof, Quorum, Result, canonical, digest, public, sign};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs::File;
 use std::io::Write;
 use std::path::Path;
 
-pub const INCEPTION: &str = "zweb.identity/1";
+pub const INCEPTION: &str = "zweb.identity/2";
 pub const MAX_EVENTS: usize = 128;
 pub const MAX_HISTORY_BYTES: usize = 8 * 1024 * 1024;
 const EVENT_BYTES: usize = 512 * 1024;
@@ -61,10 +61,11 @@ pub struct Resolved {
 }
 
 pub fn head(intent: &Intent) -> Result<String> {
-    digest(&("zweb.identity.head/1", intent))
+    digest(&("zweb.identity.head/2", intent))
 }
 
 pub fn did(inception: &Intent) -> Result<String> {
+    inception.validate(inception.issued)?;
     if inception.purpose != "identity.incept"
         || inception.epoch != 1
         || inception.audience != INCEPTION
@@ -81,7 +82,7 @@ pub fn commitment(q: &Quorum) -> Result<String> {
     }
     let mut normalized = q.clone();
     normalized.keys.sort_unstable();
-    digest(&("zweb.identity.successor/1", normalized))
+    digest(&("zweb.identity.successor/2", normalized))
 }
 
 impl Policy {
@@ -102,9 +103,8 @@ impl Policy {
         let mut usage = Usage::default();
         usage.check(&policy, None)?;
         for key in &successor.keys {
-            let (a, b) = key.split_at_checked(64).ok_or("invalid successor key")?;
-            if usage.classical.contains(a) || usage.lattice.contains(b) {
-                return Err("successor key component reused");
+            if usage.keys.contains(key) {
+                return Err("successor key reused");
             }
         }
         Ok(policy)
@@ -117,15 +117,14 @@ impl Policy {
 
 #[derive(Default)]
 struct Usage {
-    classical: HashSet<String>,
-    lattice: HashSet<String>,
+    keys: HashSet<String>,
     disclosed: HashSet<String>,
     reserved: HashSet<String>,
 }
 
 impl Usage {
     // Retained recovery and witness keys can stay in the same role. Every
-    // other addition, including a replacement device, needs two fresh halves.
+    // other addition, including a replacement device, needs a fresh key.
     fn check(&mut self, new: &Policy, old: Option<&Policy>) -> Result<()> {
         if new.recovery.threshold > 6
             || new.witnesses.threshold > 6
@@ -152,9 +151,8 @@ impl Usage {
                 if keep.is_some_and(|prior| prior.keys.contains(key)) {
                     continue;
                 }
-                let (a, b) = key.split_at_checked(64).ok_or("invalid hybrid key")?;
-                if !self.classical.insert(a.into()) || !self.lattice.insert(b.into()) {
-                    return Err("identity key component reused");
+                if !self.keys.insert(key.clone()) {
+                    return Err("identity key reused");
                 }
             }
         }
@@ -215,7 +213,7 @@ fn authorize(
     // signatures are attached. Never expose this intermediate state to readers.
     match witness {
         Some(key) if !witnesses.iter().any(|w| w.keys.iter().any(|k| k == key)) => {
-            return Err("unrecognized witness")
+            return Err("unrecognized witness");
         }
         Some(_) => {}
         None => roles.extend(witnesses),
@@ -382,7 +380,7 @@ pub fn witness(
     last.intent.validate(now)?;
     replay(history, did, network, None, now, Some(&public(key)))?;
     let folder = File::open(journal).map_err(|_| "witness directory unavailable")?;
-    let prefix = digest(&("zweb.identity.witness/1", did))?;
+    let prefix = digest(&("zweb.identity.witness/2", did))?;
     for event in history {
         let path = journal.join(format!("{}-{}", prefix, event.intent.epoch));
         let expected = head(&event.intent)?;
@@ -522,251 +520,9 @@ pub fn fork_fixture() -> (Vec<Event>, Vec<Event>, Authority, Authority) {
     (vec![inc.clone(), left], vec![inc, right], a, b)
 }
 
-/// Trusted ceremony inputs. Obtain the pilot head and its four prior witness
-/// keys independently. The relying party chooses the target, challenge and
-/// validity interval before collecting signatures. Do not use this procedure
-/// for a suspected compromise of the old suite.
-#[derive(Clone, Debug, Serialize, Deserialize, Eq, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct Cutover {
-    pub source: Checkpoint,
-    pub witnesses: [String; 4],
-    pub target: String,
-    pub network: String,
-    pub audience: String,
-    pub operation: String,
-    pub challenge: String,
-    pub issued: u64,
-    pub expires: u64,
-}
-
-/// Source contains a verified pilot history followed by exactly one KERI
-/// rotation opening its committed successor. The detached cutover is a new
-/// authorization by that successor, the old 3/4 witnesses, and the target
-/// hybrid controller and witness quorums.
-#[derive(Clone, Debug, Serialize, Deserialize, Eq, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct Migration {
-    pub source: serde_json::Value,
-    pub inception: Event,
-    /// URL-safe unpadded Ed25519 keys and signatures, like pilot checkpoint receipts.
-    pub classical: Vec<Proof>,
-    pub hybrid: Vec<Proof>,
-}
-
-impl Cutover {
-    pub fn intent(&self, source: &serde_json::Value, inception: &Event) -> Result<Intent> {
-        use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
-        use serde_json::json;
-        // Migration is an explicit cutover to a fresh identity. A prior
-        // historical inception could have been rotated or retired elsewhere.
-        inception.intent.validate(self.issued)?;
-        let opened = web5_identity::verify(source).map_err(|_| "invalid pilot opening")?;
-        let mut previous = source.clone();
-        previous["events"]
-            .as_array_mut()
-            .and_then(Vec::pop)
-            .ok_or("no rotation")?;
-        let prior = web5_identity::verify(&previous).map_err(|_| "invalid pilot history")?;
-        if prior["did"] != self.source.did
-            || prior["version"] != self.source.epoch
-            || prior["head"] != self.source.head
-        {
-            return Err("incorrect pilot checkpoint");
-        }
-        let state = verify(
-            std::slice::from_ref(inception),
-            &self.target,
-            &self.network,
-            None,
-            self.issued,
-        )?;
-        let policy = state.policy.ok_or("missing target policy")?;
-        let mut retired = HashSet::new();
-        for k in opened["keys"].as_array().ok_or("missing pilot keys")? {
-            retired.insert(k.as_str().ok_or("invalid pilot key")?);
-        }
-        for w in &self.witnesses {
-            if !retired.insert(w.as_str())
-                || B64.decode(w).map_err(|_| "invalid pilot witness")?.len() != 32
-            {
-                return Err("invalid or repeated pilot witness");
-            }
-        }
-        for q in [&policy.current, &policy.recovery, &policy.witnesses] {
-            for k in &q.keys {
-                let bytes = hex::decode(k.get(..64).ok_or("invalid target key")?)
-                    .map_err(|_| "invalid target key")?;
-                if retired.contains(B64.encode(bytes).as_str()) {
-                    return Err("pilot key reused by migrated identity");
-                }
-            }
-        }
-        let intent = Intent {
-            profile: "zweb.intent/1".into(),
-            network: self.network.clone(),
-            audience: self.audience.clone(),
-            purpose: "identity.cutover".into(),
-            epoch: self.source.epoch + 1,
-            operation: self.operation.clone(),
-            challenge: self.challenge.clone(),
-            issued: self.issued,
-            expires: self.expires,
-            body: json!({
-                "prior":self.source, "opening":opened["head"],
-                "successor":opened["keys"][self.source.epoch as usize],
-                "sourceProfile":web5_identity::PROFILE,
-                "sourcePolicy":digest(&("web5.kel.checkpoint/1",3,&self.witnesses))?,
-                "target":state.checkpoint, "targetProfile":INCEPTION,
-                "targetPolicy":digest(&(INCEPTION,&policy))?
-            }),
-        };
-        intent.validate(self.issued)?;
-        Ok(intent)
-    }
-
-    /// A signer must first authenticate this request and independently check
-    /// the pilot checkpoint against its own witness log. Pin exactly one target
-    /// for a given pilot DID before releasing either type of signature. Multiple
-    /// relying parties can ask for the same transition with separate challenges.
-    fn reserve(&self, journal: &Path, intent: &Intent, now: u64) -> Result<()> {
-        intent.validate(now)?;
-        let directory = File::open(journal).map_err(|_| "unavailable witness journal")?;
-        let path = journal.join(digest(&("zweb.identity.endorse/1", &self.source.did))?);
-        reserve(
-            &path,
-            &digest(&(&intent.network, intent.epoch, &intent.body))?,
-        )?;
-        directory
-            .sync_all()
-            .map_err(|_| "cannot persist migration pin")
-    }
-
-    pub fn endorse_pilot(
-        &self,
-        journal: &Path,
-        key: &ed25519_dalek::SigningKey,
-        source: &serde_json::Value,
-        inception: &Event,
-        now: u64,
-    ) -> Result<Proof> {
-        use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
-        use ed25519_dalek::Signer;
-        let intent = self.intent(source, inception)?;
-        let id = B64.encode(key.verifying_key().as_bytes());
-        if !self.witnesses.contains(&id) && intent.body["successor"] != id {
-            return Err("unrecognized pilot signer");
-        }
-        self.reserve(journal, &intent, now)?;
-        let sig = key.sign(&Self::pilot_message(&intent)?);
-        Ok(Proof {
-            key: id,
-            signature: B64.encode(sig.to_bytes()),
-        })
-    }
-
-    pub fn endorse_target(
-        &self,
-        journal: &Path,
-        key: &Authority,
-        source: &serde_json::Value,
-        inception: &Event,
-        now: u64,
-    ) -> Result<Proof> {
-        let intent = self.intent(source, inception)?;
-        let change: Change = serde_json::from_value(inception.intent.body.clone())
-            .map_err(|_| "malformed target")?;
-        let policy = change.policy.ok_or("missing target policy")?;
-        let id = public(key);
-        if !policy.current.keys.contains(&id) && !policy.witnesses.keys.contains(&id) {
-            return Err("unrecognized target signer");
-        }
-        self.reserve(journal, &intent, now)?;
-        sign(key, &intent)
-    }
-
-    /// The legacy signing payload is deliberately separate from both KERI events
-    /// and checkpoint requests. The hybrid side signs this same typed intent.
-    pub fn pilot_message(intent: &Intent) -> Result<Vec<u8>> {
-        if intent.purpose != "identity.cutover" {
-            return Err("not a migration");
-        }
-        let mut bytes = b"zweb.identity.cutover/1\0".to_vec();
-        bytes.extend(canonical(intent)?);
-        Ok(bytes)
-    }
-
-    pub fn verify(&self, evidence: &Migration, now: u64) -> Result<Checkpoint> {
-        if evidence.classical.len() > 5 || evidence.hybrid.len() > 12 {
-            return Err("too many migration proofs");
-        }
-        let intent = self.intent(&evidence.source, &evidence.inception)?;
-        intent.validate(now)?;
-        let raw = Self::pilot_message(&intent)?;
-        let successor = intent.body["successor"]
-            .as_str()
-            .ok_or("missing pilot successor")?;
-        let mut signers = HashSet::new();
-        for p in &evidence.classical {
-            if !(p.key == successor || self.witnesses.contains(&p.key))
-                || !signers.insert(p.key.as_str())
-                || !web5_identity::verify_signature(&p.key, &raw, &p.signature)
-            {
-                return Err("invalid pilot migration signature");
-            }
-        }
-        if !signers.contains(successor) || signers.len() < 4 {
-            return Err("missing pilot succession or witnesses");
-        }
-        // The target inception was fully verified by intent(), including
-        // enrollment of its own recovery authorities. Bind this transition
-        // to that same current authority and target witness policy.
-        let change: Change = serde_json::from_value(evidence.inception.intent.body.clone())
-            .map_err(|_| "invalid target change")?;
-        let policy = change.policy.ok_or("missing target policy")?;
-        let mut counted = 0;
-        for q in [&policy.current, &policy.witnesses] {
-            let proofs: Vec<_> = evidence
-                .hybrid
-                .iter()
-                .filter(|p| q.keys.contains(&p.key))
-                .cloned()
-                .collect();
-            q.verify(&intent, &proofs, now)?;
-            counted += proofs.len();
-        }
-        if counted != evidence.hybrid.len() {
-            return Err("unrecognized migration signer");
-        }
-        Ok(Checkpoint {
-            did: self.target.clone(),
-            epoch: 1,
-            head: head(&evidence.inception.intent)?,
-        })
-    }
-
-    /// Seal the complete signed evidence before exposing continuity to this
-    /// relying party. One source may have at most one cutover, even if another
-    /// successor, target or operation is later offered. Keep the journal off
-    /// the restorable wallet. This does not transfer assets, grants or offices.
-    pub fn accept(&self, journal: &Path, evidence: &Migration, now: u64) -> Result<Checkpoint> {
-        let target = self.verify(evidence, now)?;
-        let name = digest(&("zweb.identity.cutover/1", &self.source.did))?;
-        let directory = File::open(journal).map_err(|_| "unavailable migration journal")?;
-        let mut file = File::create_new(journal.join(name))
-            .map_err(|_| "prior migration or unavailable journal")?;
-        serde_json::to_writer(&mut file, &(self, evidence))
-            .map_err(|_| "cannot write migration")?;
-        file.sync_all()
-            .and_then(|_| directory.sync_all())
-            .map_err(|_| "cannot persist migration")?;
-        Ok(target)
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::fixtures::{group, resolve, single, Kit};
+    use super::fixtures::{Kit, group, resolve, single};
     use super::*;
     use crate::{canonical, decode, generate};
 
@@ -784,10 +540,10 @@ mod tests {
             )
         };
         assert_eq!(enroll(&successor).unwrap(), p);
-        successor.keys[0].replace_range(..64, &p.witnesses.keys[0][..64]);
+        successor.keys[0] = p.witnesses.keys[0].clone();
         assert!(enroll(&successor).is_err());
         let mut successor = single(&kit.successor);
-        successor.keys[0].replace_range(64.., &p.recovery.keys[0][64..]);
+        successor.keys[0] = p.recovery.keys[0].clone();
         assert!(enroll(&successor).is_err());
     }
 
@@ -894,74 +650,18 @@ mod tests {
     }
 
     #[test]
-    fn pilot_successor_and_both_witness_policies_bind_one_cutover() {
-        use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
-        use ed25519_dalek::SigningKey;
-        let old = |b| SigningKey::from_bytes(&[b; 32]);
-        let encode = |b| B64.encode(old(b).verifying_key().as_bytes());
-        let prior = web5_identity::create(&[1; 32], old(2).verifying_key().as_bytes()).unwrap();
-        let anchor = web5_identity::verify(&prior).unwrap();
-        let source =
-            web5_identity::rotate(&prior, &[2; 32], old(3).verifying_key().as_bytes()).unwrap();
+    fn reject_other_profiles_and_migration_events() {
         let kit = Kit::new();
-        let inception = kit.inception();
-        let request = Cutover {
-            source: Checkpoint {
-                did: prior["did"].as_str().unwrap().to_owned(),
-                epoch: 1,
-                head: anchor["head"].as_str().unwrap().to_owned(),
-            },
-            witnesses: [encode(4), encode(5), encode(6), encode(7)],
-            target: did(&inception.intent).unwrap(),
-            network: "test".into(),
-            audience: "wallet".into(),
-            operation: "ab".repeat(32),
-            challenge: "cd".repeat(32),
-            issued: 110,
-            expires: 210,
-        };
-        assert!(request.intent(&prior, &inception).is_err());
-        let book = tempfile::tempdir().unwrap();
-        let classical = [2, 4, 5, 6]
-            .map(|b| {
-                request
-                    .endorse_pilot(book.path(), &old(b), &source, &inception, 120)
-                    .unwrap()
-            })
-            .to_vec();
-        let hybrid = std::iter::once(&kit.current)
-            .chain(kit.witnesses.iter().take(3))
-            .map(|k| {
-                request
-                    .endorse_target(book.path(), k, &source, &inception, 120)
-                    .unwrap()
-            })
-            .collect();
-        let alternate = Kit::new().inception();
-        let mut fork = request.clone();
-        fork.target = did(&alternate.intent).unwrap();
-        assert!(fork
-            .endorse_pilot(book.path(), &old(4), &source, &alternate, 120)
-            .is_err());
-        let evidence = Migration {
-            source,
-            inception,
-            classical,
-            hybrid,
-        };
-        let journal = tempfile::tempdir().unwrap();
-        let target = request.accept(journal.path(), &evidence, 120).unwrap();
-        assert_eq!(target.did, request.target);
-        assert!(request.accept(journal.path(), &evidence, 120).is_err());
-        assert!(request.verify(&evidence, 210).is_err());
-        let mut bad = evidence.clone();
-        bad.classical.remove(0);
-        assert!(request.verify(&bad, 120).is_err());
-        let mut bad = evidence.clone();
-        bad.hybrid.pop();
-        assert!(request.verify(&bad, 120).is_err());
-        let mut swapped = request.clone();
-        swapped.audience = "other".into();
-        assert!(swapped.verify(&evidence, 120).is_err());
+        let inc = kit.inception();
+        let id = did(&inc.intent).unwrap();
+        let mut invalid = inc.clone();
+        invalid.intent.profile = "zweb.intent/1".into();
+        assert!(did(&invalid.intent).is_err());
+        assert!(verify(&[invalid], &id, "test", None, 120).is_err());
+        let mut invalid = inc.clone();
+        invalid.intent.audience = "zweb.identity/1".into();
+        assert!(did(&invalid.intent).is_err());
+        let change = kit.transition(&inc, &kit.successor, "identity.migrate");
+        assert!(verify(&[inc, change], &id, "test", None, 120).is_err());
     }
 }

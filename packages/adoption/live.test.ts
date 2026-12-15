@@ -1,7 +1,7 @@
 import {type Definition,initial as initialCases} from '../cases/index.ts'
 import {test} from 'bun:test'
 import assert from 'node:assert/strict'
-import {init,apply,guard,sourceBody} from './live.ts'
+import {init,apply,guard,sourceBody,validateSignature} from './live.ts'
 import {hash,keypair} from '../kernel/index.ts'
 import {sample} from './index.ts'
 import permit from '../../examples/permit.json' with {type:'json'}
@@ -22,6 +22,24 @@ function setup(realm:string){
   return {send,state}
 }
 function sign<T>(key:ReturnType<typeof keypair>,body:T){return {publicKey:key.publicKey,signature:key.sign(body),body}}
+test('handover requires an exact public ML-DSA-65 key and a signature over the full body',()=>{
+  const key=keypair()
+  const receipt=sign(key,{source:'provider',cutoff:now})
+  const pin=hash(receipt.publicKey)
+  assert.deepEqual(validateSignature(receipt,pin,hash),receipt.body)
+  for(const publicKey of [
+    {...receipt.publicKey,priv:'invalid'},
+    {...receipt.publicKey,kid:'unbound'},
+    {...receipt.publicKey,alg:'ES256'},
+    {kty:'EC',crv:'P-256',x:'a'.repeat(43),y:'b'.repeat(43)}
+  ]){
+    assert.throws(()=>validateSignature({...receipt,publicKey},hash(publicKey),hash),/Wrong source/)
+    assert.throws(()=>receiverId(publicKey),/ML-DSA-65/)
+  }
+  for(const signature of ['A'.repeat(86),receipt.signature+'=',key.sign({...receipt.body,source:'other'})]){
+    assert.throws(()=>validateSignature({...receipt,signature},pin,hash),/Invalid source signature/)
+  }
+})
 test('adoption · rejects false source stops, fences old writer and resumes one fresh review with retained uncertainty',()=>{
   const source=setup('sender-01'),snapshot=sample(now)
   const key=keypair(), sourcePin=hash(key.publicKey)
@@ -63,8 +81,8 @@ test('adoption · rejects false source stops, fences old writer and resumes one 
 })
 
 import {unpack,reconcile} from './receive.ts'
-import {createCipheriv,pbkdf2Sync,randomBytes} from 'node:crypto'
-test('offline reader · encrypted archive preserves unresolved duties and rejects mismatches',()=>{
+import {recipient,seal,open,fingerprint} from './archive.ts'
+test('offline reader · encrypted archive preserves unresolved duties and rejects mismatches',async()=>{
   const {send,state}=setup('sender-01')
   const k=keypair(),sourcePin=hash(k.publicKey)
   send('owner','stage',{snapshot:sample(now),sourcePin})
@@ -76,18 +94,33 @@ test('offline reader · encrypted archive preserves unresolved duties and reject
   const {id:proposal,manifest}=state.adoption.exit!
   const command=send('reconciler','seal',{proposal,destination,manifest})
   const book={realm:'sender-01',state,events:[{body:{command}}]}
-  const salt=randomBytes(16),iv=randomBytes(12),profile='handover-review/1'
-  const cipher=createCipheriv('aes-256-gcm',pbkdf2Sync('secure test phrase',salt,600000,32,'sha256'),iv)
-  cipher.setAAD(Buffer.from(profile))
-  const ciphertext=Buffer.concat([cipher.update(JSON.stringify({book})),cipher.final(),cipher.getAuthTag()]).toString('base64')
-  const doc={profile,iterations:600000,kdf:'PBKDF2-SHA-256',algorithm:'AES-256-GCM',iv:iv.toString('base64'),salt:salt.toString('base64'),ciphertext}
-  const received=unpack(doc,'secure test phrase')
+  const seed=crypto.getRandomValues(new Uint8Array(64))
+  const invite=recipient(seed,destination)
+  const doc=await seal({book},invite,'exit',destination)
+  const received=await unpack(doc,seed,destination)
   const report=reconcile(received,destination)
   assert.equal(report.pendingCents,8400)
   assert.equal(report.dispatch,false)
   assert.equal(report.duties.length,2)
   assert.throws(()=>reconcile(received,'wrong-target'))
-  assert.throws(()=>unpack(doc,'bad passphrase'))
+  await assert.rejects(unpack(doc,crypto.getRandomValues(new Uint8Array(64)),destination))
+  await assert.rejects(unpack(doc,seed,'wrong-target'))
+  await assert.rejects(seal({book},invite,'exit','wrong-target'))
+  await assert.rejects(open(doc,seed,destination,'review'))
+  await assert.rejects(unpack({...doc,profile:'handover-review/1'},seed,destination))
+  await assert.rejects(unpack({...doc,unknown:true},seed,destination))
+  for(const field of ['salt','iv','ciphertext','encapsulation'] as const){
+    const original=doc[field]
+    const altered=(original[0]==='A'?'B':'A')+original.slice(1)
+    await assert.rejects(unpack({...doc,[field]:altered},seed,destination))
+  }
+  const copy=await seal(b,invite,'review',destination)
+  assert.deepEqual(JSON.parse(await open(copy,seed,destination,'review')),b)
+  await assert.rejects(unpack(copy,seed,destination))
+  assert.match(await fingerprint(invite),/^sha256:[0-9a-f]{64}$/)
+  assert.notEqual(await fingerprint(invite),await fingerprint(recipient(seed,'another-realm')))
+  assert.notEqual((await seal({book},invite,'exit',destination)).encapsulation,doc.encapsulation)
+  seed.fill(0)
 })
 
 test('authenticated kernel · membership, effects and process actions stay frozen after exit and replay',async()=>{
@@ -131,6 +164,11 @@ test('independent receiver · one fresh assignment survives restart with no disp
     assert.throws(()=>acceptReview(report,assignment(reviewer,-1000),dir),/unexpired/)
     assert.throws(()=>acceptReview(report,assignment(custodian,60000),dir),/independent/)
     const packet=assignment(reviewer,60000)
+    for(const field of ['mandate','acceptance'] as const){
+      const corrupt=structuredClone(packet)
+      corrupt[field].signature=other.sign(corrupt[field].body)
+      assert.throws(()=>acceptReview(report,corrupt,dir),/Signature does not match/)
+    }
     const first=acceptReview(report,packet,dir)
     assert.equal(first.dispatch,false)
     assert.deepEqual(acceptReview(report,packet,dir),first)

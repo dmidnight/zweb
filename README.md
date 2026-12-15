@@ -12,13 +12,15 @@ docker compose up --build
 
 Open <http://localhost:4180/> and create a passkey. A new installation starts empty. For local development with Bun and Rust, see the startup options below. The [public site](https://dmidnight.github.io/zweb/) runs independently of your wallet.
 
-**Private pilot only.** Public launch requires [post-quantum coverage](docs/post-quantum.md) and [safe protocol evolution](docs/evolution.md). Wallet security supports [opt-in hybrid approvals and sealed files](docs/hybrid-operations.md). Unbound wallets and legacy protocols retain classical trust assumptions. This repository has not undergone an independent security audit. Use disposable data for evaluation. Keep real funds out of experimental custody software.
+**Private evaluation only.** Every wallet enrollment, sign-in and approval requires a browser-held ML-DSA-65 key and WebAuthn user verification. Start with a fresh wallet. This build cannot sign in to accounts created before device signing. Public launch remains blocked on [post-quantum coverage](docs/post-quantum.md), [protocol review](docs/evolution.md) and independent audit. Use disposable data and keep real funds out of tests.
+
+**Before clearing browser data**, set up [wallet recovery](docs/wallet-recovery.md) in **Passkeys**. A synced passkey cannot restore the local signing or storage keys. Back up the encrypted files separately.
 
 ## Production readiness
 
 Run `bun run readiness` to see which [acceptance gates](docs/production-readiness.md) have automated evidence for this checkout and which require independent review. `bun run check:production` exits unsuccessfully until the release passes qualification, deployment checks, independent approvals, signature verification and the public launch requirements.
 
-- [Recover a wallet and encrypted records](docs/wallet-recovery.md)
+- [Exercise device signing, witnessed approvals and sealed transfers](docs/pq-operations.md)
 - [Migrate storage between providers](docs/dwn-replication.md) and [separate signing and witness custody](docs/independent-custody.md)
 - [Review the Zcash integration and reproduce local tests](docs/zcash-review.md)
 - [Recheck previously funded orders without sending another payment](docs/settlement.md)
@@ -26,7 +28,7 @@ Run `bun run readiness` to see which [acceptance gates](docs/production-readines
 
 ## How Zweb works
 
-**Specification 1.4 · 14 December 2026**
+**Specification 1.4 · 15 December 2026**
 
 An organization defines the outcomes it wants, the actions that may advance them, who may act, and what evidence counts. The system coordinates execution and preserves enough history for an independent party to explain a decision, challenge it and verify what changed. A replacement model, employee or application can pick up the work without inheriting unbounded authority.
 
@@ -55,39 +57,41 @@ Open <http://localhost:4180/#/market> after starting the node. Browse local issu
 - [Email, SMS, WhatsApp and postal challenges](docs/contact.md)
 - [Private age proofs and derived credentials](docs/private-proofs.md)
 
-Open <http://localhost:4180/#/proofs> to enroll with an independent issuer, prove eligibility or verify a presentation. The browser uses the bundled Rust WebAssembly prover. Keep issuer keys outside the wallet host.
+Open <http://localhost:4180/#/proofs> to evaluate the Rust WebAssembly prover. Keep issuer keys outside the wallet host. The current CL age proof cannot meet the post-quantum release policy.
 
 ## Run the wallet
 
 To run the [combined storage and discovery node](docs/node.md) use **`bun run compose:node`** or **`bun run node`** for a native build. Open **Network** at <http://localhost:4180/#/network>. Both start on loopback. Configure [peer addresses](crates/discovery/README.md) to join other nodes. Publication requires separate approval for each DID.
 
-Each user gets [encrypted storage](docs/dwn.md). Applications can [deliver to multiple providers](packages/dwn/README.md). Operators can configure [recurring x402 storage leases](docs/resource-leases.md). Users can renew manually or authorize a [bounded renewal agent](docs/renew-agent.md) backed by their own shielded wallet. The project-specific x402 scheme supports Ironwood. Automated tests use isolated fixtures. Funded settlement remains unverified. Tachyon payments are disabled.
+Open **Private storage** to select multiple files or a folder. The wallet encrypts file names, paths and content locally using a random wallet key, with one approval per batch. No file password is needed. A private loopback installation has no lease or plan quota. [File, batch and history limits](docs/dwn.md) still apply. Applications can [deliver to multiple providers](packages/dwn/README.md). Operators serving other tenants can configure [recurring x402 storage leases](docs/resource-leases.md). Users can renew manually or authorize a [bounded renewal agent](docs/renew-agent.md) backed by their own shielded wallet. The project-specific x402 scheme supports Ironwood. Automated tests use isolated fixtures. Funded settlement remains unverified. Tachyon payments are disabled.
 
-Run `docker compose up --build` in this directory and open <http://localhost:4180/>. Compose starts PostgreSQL, the wallet API, an isolated signing service and a separate checkpoint witness. The first run creates empty storage and a random database password. The signer and witness have private storage and no network access. Existing simulation volumes are untouched. Preserve the database, application secrets, vault keys, signing keys, witness ledger and IPC pins across upgrades. Follow the [recovery guide](docs/recovery.md) before moving data. Removing them can permanently destroy access to your wallet and credentials.
+Run `docker compose up --build` in this directory and open <http://localhost:4180/>. Compose starts PostgreSQL, the wallet API, an isolated signing service and a separate checkpoint witness. The first run creates empty storage and a random database password. The signer and witness have private storage and no network access.
+
+**Storage boundary.** Compose opens a new set of wallet, database, key and witness volumes ending in `-pq`. Prior test volumes stay offline. There is no in-place import or sign-in fallback. Keep earlier volumes separate and preserve the new database, application secrets, vault keys, signing keys, witness ledger and IPC pins together. Follow the [recovery guide](docs/recovery.md) before moving data. Removing them can permanently destroy access to your wallet and credentials.
 
 | Command | Environment |
 | --- | --- |
 | `docker compose up --build` | Loopback deployment with PostgreSQL. Stop with Ctrl+C or `docker compose down`. |
-| `bun start` | Browser and API with encrypted SQLite in `.local/wallet` when starting a new server. |
+| `bun start` | Browser and API with encrypted SQLite in `.local/wallet-pq` when starting a new server. |
 | `bun run desktop` | Open the [desktop wallet](apps/desktop/README.md) in its own Chromium app window. Build a macOS app with `bun run build:desktop`. |
 | `bun run simulator` | The same web app in Safari on a simulated iPhone, using Xcode and an installed iOS runtime. Falls back to the desktop browser if the device is unavailable. A simulator may lack a usable passkey provider. |
 
-Use Bun 1.4.5 and Rust 1.96.0 via rustup for local launchers. They install locked dependencies as needed and reuse the running wallet service on the selected port, including Compose. Set `PORT=4181` for another server or `WEB5_NO_OPEN=1` to suppress browser opening. SQLite and PostgreSQL have separate accounts. Use a stable origin. An existing service from the simulation build must be replaced with the new Compose build.
+Use Bun 1.4.5 and Rust 1.96.0 via rustup for local launchers. They install locked dependencies as needed and reuse the running wallet service on the selected port, including Compose. Set `PORT=4181` for another server or `WEB5_NO_OPEN=1` to suppress browser opening. SQLite and PostgreSQL have separate accounts. Use a stable origin and a fresh native data directory. Set `DATA_DIR` explicitly if you have an earlier native wallet.
 
 ### Wallet identity
 
-Open **My wallet → DID & keys** to create, import, rotate or recover a portable identifier under Zweb’s restricted `did:keri` profile. This identifier is separate from the passkey account. Save the signed public history, encrypted signing key and three separate recovery shares. **Any two shares can take control.** Move them out of Downloads into separate secure locations before relying on the identity. Publishing a mirror is optional. The [offline CLI](docs/identity-cli.md) also works without a passkey account or server.
+Open **DID & keys → Create portable DID** to create a [single-controller identity](docs/wallet-identity.md) beginning with `did:zweb:solo:I`. Inspect the DID document, export the signed history and record its latest digest separately. Keep your private DID backup and store each successor share in a different safe place. Two shares can rotate the key without changing the DID. **These DID shares are separate from your wallet recovery kit.**
 
-Read the [identity protocol and limitations](docs/wallet-identity.md), [independent checkpoint policy](docs/identity-witness.md) and [hosted compatibility guide](docs/hosted-identity.md). Existing accounts retain their previous passkeys, credentials and organization memberships.
+For a `did:zwebpq` group with independent witnesses, create an [offline identity](crates/authority/operator.md) and connect its public history under **Passkeys → Offline co-approval**. A [hosted identifier](docs/hosted-identity.md) uses the service’s ML-DSA-65 key and depends on its domain. None of these identifiers replaces the enrolled browser signing key or grants an office.
 
 ### First sign-in
 
 1. Open **Create your wallet**, enter your display name and approve the passkey prompt in your browser or OS. Access requires a discoverable credential with user verification. No preset users, organizations, cases, balances or credentials exist.
-2. In **Passkeys**, add a spare device or security key. Removing a key requires another enrolled key and terminates all sessions. Losing all keys can lock you out. A wallet identifier remains stable across key changes.
+2. In **Passkeys**, activate a recovery kit. Store the encrypted archive and three shares separately. Anyone with the archive and two shares can unlock your file key and initiate account recovery. You can enroll a spare passkey in this browser. Removing a key requires another enrolled key and terminates all sessions.
 3. In **Credentials**, request a signed passkey enrollment credential. Check its issuer and status, export the JWT or revoke it. The [credential contract](apps/api/DCX.md) describes the limited claims. The [x402 setup](apps/api/X402.md) and [payment agent guide](apps/api/PAY-AGENT.md) cover paid issuance. Paid orders are disabled until the operator configures the issuer’s ZEC price, dedicated incoming viewing key and synced [Zakura connection](docs/zakura.md).
 4. Choose **My wallet → New organization** to sign as the sole initial owner, or **Found together** for [joint formation](apps/api/FOUNDING.md). Pick the latter to establish constitutional succession, protected appointments and an independent recovery electorate. Only enable self-managed publication if you need to sign your own low-risk internal note processes.
 5. Invite collaborators in **Members**. A code grants its listed roles to the first enrolled wallet that accepts it. Send codes privately. Every member can read the organizational journal, so keep sensitive files in the [access-controlled vault](apps/api/VAULT.md). Use **Process studio** to publish a process before opening cases. Independent publication requires three different controllers.
-6. Use **Evidence** to replay a journal and export the full plaintext record. Store independent trust pins separately. Check the export with `bun run verify:passkeys export.json http://localhost:4180 pins.json`. The optional file contains `{ "fingerprint": "sha256:…", "head": "sha256:…", "witness": "sha256:…", "actors": { "wallet-id": ["sha256:…"] } }`. Obtain the service fingerprint, expected head and participant key fingerprints independently. Embedded keys alone cannot authenticate the original enrollment or exclude rollback.
+6. Use **Evidence** to replay a journal and export the full plaintext record. Store independent trust pins separately. Check the export with `bun run verify:passkeys export.json http://localhost:4180 pins.json`. The optional file contains `{ "fingerprint": "sha256:…", "head": "sha256:…", "witness": "sha256:…", "actors": { "wallet-id": ["sha256:…"] } }`. Obtain the service fingerprint, expected head and each participant’s [device binding fingerprints](apps/verifier/PASSKEY.md) independently. Embedded keys alone cannot authenticate the original enrollment or exclude rollback.
 
 ### Operator guides
 
@@ -103,11 +107,11 @@ Read the [identity protocol and limitations](docs/wallet-identity.md), [independ
 
 ### Deployment boundary
 
-This is a wallet and credential issuer with separately operated signing and witnessing processes. The browser uses WebAuthn for enrollment and transaction approvals. The issuer and journal have separate service keys. The service can decrypt its database, including organization records. Files encrypted in the browser under a separate client-held key remain ciphertext inside that database. Passkeys protect account access and attest to command digests. They do not encrypt the database or authorize on-chain transfers. A separate shielded Zcash wallet authorizes payments.
+This is a wallet and credential issuer with separately operated signing and witnessing processes. WebAuthn confirms that the authenticator verified the user. An independent ML-DSA-65 key signs the wallet ceremony. The issuer, journal, witness and storage receipts use separate ML-DSA-65 keys. [Federation](apps/api/FEDERATION.md) uses ML-KEM-768 for recipient key establishment. The service can decrypt its database, including organization records. Files encrypted in the browser under a separate client-held key remain ciphertext inside that database. The wallet origin can serve code that accesses decrypted data. A separate shielded Zcash wallet authorizes payments. WebAuthn authenticators, transport security, the CL proof system and Zcash retain their own cryptographic assumptions.
 
 The default is for local operation. An external deployment requires a fixed HTTPS `WEB5_ORIGIN` without a trailing slash, a TLS proxy preserving the exact Host header, secure key and backup management, and operator review of registration, traffic limits, recovery and payment reconciliation. Keep loopback ports private. See [storage](packages/storage/README.md) and [coverage and outstanding gates](docs/local-coverage.md). The Rust service runs the authoritative evaluator. The console uses strict TypeScript for projections and replay. The independent Rust verifier checks a narrower set of claims independently. A single-host deployment does not protect against a compromised host administrator. A user fingerprint, organization root and witness pin are only as reliable as the independent path used to obtain them. Configure peer trust and [watch-only ZEC receipts](apps/api/X402.md) explicitly. The acceptance matrix distinguishes reproducible tests from real-world qualification.
 
-For an upgrade from the earlier wallet build, follow the [journal migration procedure](apps/api/JOURNAL.md) before enrolling an existing journal with a new witness. A blank witness must never certify an old history by default.
+Keep independent [journal checkpoints](apps/api/JOURNAL.md). A blank witness must never certify a supplied history by default.
 
 The isolated command `bun run simulate` runs historical synthetic test vectors. It cannot access the wallet database. No browser route starts the simulation.
 

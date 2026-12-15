@@ -5,10 +5,9 @@
 .kel-setup input:not([type=checkbox]){font-weight:400;width:100%;font-size:16px}
 .kel-setup input[type=file]{font-size:14px}
 .kel-setup input::file-selector-button{font:inherit;border:0;border-radius:5px;padding:5px 9px;color:#075d51;background:#def3ee;margin-right:10px;cursor:pointer}
-.kel-setup .kel-pair,.kel-setup .kel-downloads{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,225px),1fr));gap:12px}
-.kel-setup .kel-downloads{grid-template-columns:repeat(6,minmax(0,1fr))}
+.kel-setup .kel-downloads{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px}
 .kel-setup .kel-downloads button{grid-column:span 2}
-.kel-setup .kel-downloads button:nth-child(-n+2){grid-column:span 3}
+.kel-setup .kel-downloads button:first-child{grid-column:span 6}
 .kel-setup .kel-pass h3,.kel-setup .kel-hint{display:flex;gap:8px;align-items:center}
 .kel-setup .kel-pass h3{margin-bottom:4px}
 .kel-setup .kel-hint{border-radius:8px;padding:12px;background:#f2f6fa;font-size:13px;align-items:flex-start}

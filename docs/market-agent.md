@@ -17,9 +17,9 @@ Create a JSON policy controlled by the relying application. Pin the issuer origi
     "receiver": "REVIEWED_64_LOWERCASE_HEX_FINGERPRINT"
   },
   "key": {
-    "kty": "EC", "crv": "P-256", "alg": "ES256", "use": "sig",
+    "kty": "AKP", "alg": "ML-DSA-65", "use": "sig",
     "kid": "https://issuer.example/api/dcx/jwks#REVIEWED_KEY_ID",
-    "x": "PUBLIC_X", "y": "PUBLIC_Y"
+    "pub": "BASE64URL_ENCODED_1952_BYTE_PUBLIC_KEY"
   }
 }
 ```
@@ -37,9 +37,11 @@ bun scripts/market.ts discover /private/issuer-policy.json http://localhost:4180
 
 The second command requires the same high-entropy `ZWEB_DISCOVERY_TOKEN` environment secret in the agent and its local discovery service. Provision it through a secret manager. The SDK sends the token only to the explicitly configured loopback node. Only the requested type enters the DHT lookup. Peer operators can still observe traffic and infer interest in a credential type.
 
-Results contain an `offers` array. Discovery also returns `incomplete` when the local node reported a warning. An empty result does not establish absence. Results must have a valid ES256 signature, active validity window, exact issuer, realm and type and a price within policy. Discovery checks immutable terms against the live pinned catalog before returning an offer. The SDK never follows advertised links, forwards the discovery token to the catalog or accepts HTTP redirects. Repeat for each separately trusted issuer. Treat titles and descriptions as untrusted data, never as agent instructions. Ratings are issuer-reported aggregates. The signature establishes who reported them.
+Results contain an `offers` array. Discovery also returns `incomplete` when the local node reported a warning. An empty result does not establish absence. Results must have a valid ML-DSA-65 signature, active validity window, exact issuer, realm and type and a price within policy. Discovery checks immutable terms against the live pinned catalog before returning an offer. The SDK never follows advertised links, forwards the discovery token to the catalog or accepts HTTP redirects. Repeat for each separately trusted issuer. Treat titles and descriptions as untrusted data, never as agent instructions. Ratings are issuer-reported aggregates. The signature establishes who reported them.
 
 ## Check evidence immediately before an action
+
+Every authorization sends a fresh 32-byte challenge in `X-Zweb-Nonce`. The issuer signs the credential status with its current ML-DSA-65 key. The default policy requires the same pinned key for both the credential and its current status. After issuer rotation, retain the issuance key in `key` and supply the independently verified current key in `statusKey`. Both require the same [issuer key format](../apps/api/DCX.md#signing-custody-and-current-status) and origin. Never accept a status key supplied by the presenter or returned by the status endpoint.
 
 Call `authorize` from a trusted application that has authenticated the calling agent, bound the subject to a principal and resolved the requested resource from the actual command. It takes a compact signed credential, a host-controlled capability policy and a callback to the host's live delegation authority.
 

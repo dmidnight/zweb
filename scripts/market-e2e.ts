@@ -4,14 +4,19 @@ import {cp,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {chromium,type Browser,type Page} from 'playwright'
-import {bytes,hash} from '../packages/kernel/index.ts'
+import {validAddress} from '../apps/console/src/uaddress.ts'
+import {verifyJwk} from '../packages/pq/index.ts'
+import {bytes,hash,keypair} from '../packages/kernel/index.ts'
 import {launchLocal,type LocalService} from './local.ts'
+import {browserProof} from './test-device.ts'
 import {checkDiscovery} from './discover-e2e.ts'
-import {authorize,receiptCommitment,type Issuer,type ResolveGrant} from '../packages/marketplace/index.ts'
+import {authorize,validIssuerKey,receiptCommitment,type Issuer,type ResolveGrant} from '../packages/marketplace/index.ts'
 type Vault={id:string,digest:string,receiver:string,address:string,approvals:string[],status:string,migrationReady?:boolean,closureStatement?:{sweeps:string[]},closureDigest?:string,closureBlock?:string}
 type Treasury={organizations:{realm:string,members:{id:string,name:string}[]}[],vaults:Vault[],revenues:{vault:string,invoice:string,amount:string,transaction:string}[]}
 type Offer={id:string,credentialType:string,origin:string,signature:string,key:JsonWebKey,ratingCount:number,ratingSum:number,beneficiary:{id:string,receiver:string}}
 type Status={listingZats:string|null,organizations:{realm:string}[],applications:{id:string,status:string,subject:string}[],credentials:{id:string,jwt:string,revoked:boolean}[]}
+const optimized=Bun.argv.includes('--optimized')
+const binary=join(import.meta.dir,'../backend/target',optimized?'release':'debug','web5')
 const base='/api/market/'
 const errors:string[]=[]
 let other:LocalService|undefined
@@ -57,7 +62,8 @@ async function approved(page:Page,path:string,body:Body){
   const ticket=await ok<{requestId:string,options:PublicKeyCredentialRequestOptionsJSON}>(page,'/api/auth/approve/options',{digest})
   const response=await page.evaluate(async opts=>(await navigator.credentials.get({
     publicKey:PublicKeyCredential.parseRequestOptionsFromJSON(opts)}) as PublicKeyCredential).toJSON(),ticket.options)
-  const {approvalId}=await ok<{approvalId:string}>(page,'/api/auth/approve/verify',{requestId:ticket.requestId,response})
+  const proof=await browserProof(page,'approve',ticket.requestId,ticket.options.challenge,response)
+  const {approvalId}=await ok<{approvalId:string}>(page,'/api/auth/approve/verify',{requestId:ticket.requestId,response,...proof})
   return post(page,path,{...body,approvalId})
 }
 
@@ -82,17 +88,15 @@ try{
   const adapter=join(dir,'deliver.ts')
   const sink=join(dir,'message.json')
   const observer=join(dir,'observer.json')
-  const keys=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify'])
-  const {kty,crv,x,y}=await crypto.subtle.exportKey('jwk',keys.publicKey)
-  await writeFile(observer,JSON.stringify({kty,crv,x,y}),{mode:0o600})
-  const sign=async(value:unknown)=>Buffer.from(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},keys.privateKey,bytes(value))).toString('base64url')
+  const {publicKey,sign}=keypair()
+  await writeFile(observer,JSON.stringify(publicKey),{mode:0o600})
   const registry=join(dir,'registry.json')
   await writeFile(registry,'{}',{mode:0o600})
   await writeFile(adapter,`#!${process.execPath}
 await Bun.write(${JSON.stringify(sink)},await Bun.stdin.text())
 `,{mode:0o700})
   const env={PATH:process.env.PATH,HOME:dir,TMPDIR:dir,WEB5_STATIC_DIR:dist,ZWEB_NETWORK:'1',ZWEB_MODE:'server'}
-  service=await launchLocal({port:0,build:!prebuilt,dataDir:join(dir,'wallet'),reuse:false,
+  service=await launchLocal({port:0,binary,build:!prebuilt&&!optimized,dataDir:join(dir,'wallet'),reuse:false,
     env:{...env,ZWEB_OBSERVER_JWK_FILE:observer,ZWEB_VAULT_REGISTRY_FILE:registry,WEB5_ZEBRA_RPC_URL:rpc,WEB5_ZEBRA_COOKIE_FILE:join(dir,'rpc.cookie'),
       WEB5_ORCHARD_SOCKET:join(dir,'orchard.sock'),ZWEB_LISTING_ZATS:'10000',ZWEB_CONTACT_ADAPTER:adapter}})
   assert.ok(service.owned)
@@ -177,8 +181,9 @@ await Bun.write(${JSON.stringify(sink)},await Bun.stdin.text())
   const members=(await treasury(owner)).organizations.find(o=>o.realm===realm)!.members
   const signers=members.map(m=>m.id).sort()
   assert.equal(new Set(signers).size,2)
+  // The test receiver probe encodes these 32 bytes as a compressed Pallas point.
   const receiver='aa'.repeat(32)
-  const replacement='bb'.repeat(32)
+  const replacement='22'.repeat(32)
   const groupKey='114f1378df1fb0cbe36b75272d6ad7176a2c3995edd8df173236561703e07732'
   const nextKey='262473baab7c8fbf24c39e0b2d2dd4736f7b74d7f3b6d32d1e8c62421368ad0e'
   const shared={realm,threshold:2,signers}
@@ -225,16 +230,17 @@ await Bun.write(${JSON.stringify(sink)},await Bun.stdin.text())
   assert.equal(items[0].id,offerId)
   assert.deepEqual(items[0].beneficiary,beneficiary)
   const {signature,...unsigned}=items[0]
-  const key=await crypto.subtle.importKey('jwk',unsigned.key,{name:'ECDSA',namedCurve:'P-256'},false,['verify'])
-  const valid=(body:unknown)=>crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},key,Buffer.from(signature,'base64url'),bytes(body))
-  assert.ok(await valid(unsigned))
-  assert.equal(await valid({...unsigned,amount:'0'}),false)
+  assert.ok(validIssuerKey(url,unsigned.key))
+  assert.equal(Buffer.from(signature,'base64url').length,3309)
+  const valid=(body:unknown)=>verifyJwk(unsigned.key,bytes(body),signature)
+  assert.ok(valid(unsigned))
+  assert.equal(valid({...unsigned,amount:'0'}),false)
 
   const node=await ok<{addresses:string[]}>(owner,'/api/network/status')
   const bootstrap=node.addresses.find(v=>v.includes('/tcp/'))
   assert.ok(bootstrap)
   const token=crypto.randomUUID().replaceAll('-','')
-  other=await launchLocal({port:0,reuse:false,build:false,dataDir:join(dir,'peer','wallet'),
+  other=await launchLocal({port:0,binary,reuse:false,build:false,dataDir:join(dir,'peer','wallet'),
     env:{...env,ZWEB_BOOTSTRAP:bootstrap,ZWEB_DISCOVERY_TOKEN:token}})
   const remote=await wallet(browser,other.url,'Marketplace resolver')
   async function search(){
@@ -311,12 +317,21 @@ await Bun.write(${JSON.stringify(sink)},await Bun.stdin.text())
   const jwks=await (await fetch(url+'/api/dcx/jwks')).json() as {keys:Issuer['key'][]}
   const issuerKey=jwks.keys.find(k=>k.kid===JSON.parse(Buffer.from(header,'base64url').toString()).kid)
   assert.ok(issuerKey)
-  const issuer=await crypto.subtle.importKey('jwk',issuerKey,{name:'ECDSA',namedCurve:'P-256'},false,['verify'])
-  assert.ok(await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},issuer,Buffer.from(sig,'base64url'),Buffer.from(header+'.'+payload)))
+  assert.ok(validIssuerKey(url,issuerKey))
+  assert.equal(JSON.parse(Buffer.from(header,'base64url').toString()).alg,'ML-DSA-65')
+  assert.ok(verifyJwk(issuerKey,Buffer.from(header+'.'+payload),sig))
+  const statusUrl=url+base+'status/'+credential.id
+  assert.equal((await fetch(statusUrl)).status,422)
+  assert.equal((await fetch(statusUrl,{headers:{'X-Zweb-Nonce':'invalid'}})).status,422)
   const credentialStatus=async()=>{
-    const res=await fetch(url+base+'status/'+credential.id)
+    const nonce=Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url')
+    const res=await fetch(statusUrl,{headers:{'X-Zweb-Nonce':nonce}})
     assert.equal(res.status,200)
-    return await res.json() as {revoked:boolean}
+    const {signature,...status}=await res.json() as {signature:string,revoked:boolean,nonce:string}
+    assert.equal(status.nonce,nonce)
+    assert.ok(verifyJwk(issuerKey,bytes(status),signature))
+    assert.ok(!verifyJwk(issuerKey,bytes({...status,revoked:!status.revoked}),signature))
+    return status
   }
   assert.equal((await credentialStatus()).revoked,false)
   const policy={beneficiary,origin:url,key:issuerKey,realm:offer.realm,offerId,credentialType,subject:applications[0].subject,
@@ -356,6 +371,7 @@ await Bun.write(${JSON.stringify(sink)},await Bun.stdin.text())
   await rejected(owner,'publish',offer)
   const replacementVault=await act(owner,'create',{...successor,predecessor:vault.id})
   assert.notEqual(replacementVault.address,vault.address)
+  assert.ok(validAddress(vault.address)&&validAddress(replacementVault.address))
   const next=binding(replacementVault)
   for(const signer of [owner,officer])assert.equal((await act(signer,'approve',next)).status,'pending')
   assert.equal((await act(owner,'succeed',next)).status,'pending')
@@ -377,21 +393,42 @@ await Bun.write(${JSON.stringify(sink)},await Bun.stdin.text())
   assert.ok((await approved(owner,spendPath+'handoff',item)).ok())
   assert.equal((await replacementStatus()).closureStatement,undefined)
   const receipt={transaction:'bc'.repeat(32),fee:'1000'}
-  const observerSignature=await sign({profile:'zweb.vault.settlement/1',digest:item.digest,...receipt})
+  const observerSignature=sign({profile:'zweb.vault.settlement/1',digest:item.digest,...receipt})
   assert.ok(!(await approved(owner,spendPath+'reconcile',{...item,...receipt,signature:observerSignature})).ok(),'Accepted unmined sweep')
   await writeFile(join(dir,'sweep.confirmed'),'fixture')
-  assert.ok((await approved(owner,spendPath+'reconcile',{...item,...receipt,signature:observerSignature})).ok())
+  await owner.goto(url+'/#/treasuries')
+  await click(owner,'Payments')
+  await owner.locator('summary',{hasText:'exported'}).click()
+  await field(owner,'Transaction ID').fill(receipt.transaction)
+  await field(owner,'Actual fee in zatoshis').fill(receipt.fee)
+  const observerInput=field(owner,'Observer signature')
+  await observerInput.fill(observerSignature.slice(0,86))
+  assert.ok(await observerInput.evaluate(input=>input.matches(':invalid')))
+  await observerInput.fill(observerSignature)
+  assert.ok(await observerInput.evaluate(input=>input.matches(':valid')))
+  const [reconciled]=await Promise.all([owner.waitForResponse(url+spendPath+'reconcile'),click(owner,'Verify settlement')])
+  assert.equal(reconciled.status(),200)
   const authorization=await replacementStatus()
   const statement=authorization.closureStatement!
   assert.deepEqual(statement.sweeps,[receipt.transaction])
   assert.equal(hash(statement),authorization.closureDigest)
-  const closure={...next,statement,signature:await sign(statement)}
+  const closure={...next,statement,signature:sign(statement)}
   const close='/api/treasury/close'
   assert.ok(!(await approved(officer,close,closure)).ok())
   assert.ok(!(await approved(owner,close,{...closure,signature:observerSignature})).ok())
   const forged={...statement,sweeps:[]}
-  assert.ok(!(await approved(owner,close,{...next,statement:forged,signature:await sign(forged)})).ok())
-  assert.equal((await act(owner,'close',closure)).status,'active')
+  assert.ok(!(await approved(owner,close,{...next,statement:forged,signature:sign(forged)})).ok())
+  await owner.reload()
+  const signedClosure=field(owner,'Signed closure receipt')
+  await signedClosure.fill(JSON.stringify({...closure,signature:closure.signature.slice(0,86)}))
+  await owner.getByRole('checkbox',{name:/I verified the destination/}).check()
+  const confirm='Verify receipt and activate successor'
+  await click(owner,confirm)
+  await owner.getByText(/Paste the observer JSON containing/).waitFor()
+  await signedClosure.fill(JSON.stringify(closure))
+  const [closed]=await Promise.all([owner.waitForResponse(url+close),click(owner,confirm)])
+  assert.equal(closed.status(),200)
+  assert.equal((await closed.json()).vault.status,'active')
   assert.ok(!(await approved(owner,close,closure)).ok(),'Replayed closure')
 
   const after=await treasury(owner)

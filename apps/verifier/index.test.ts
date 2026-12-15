@@ -1,6 +1,7 @@
 import {test} from 'bun:test'
 import assert from 'node:assert/strict'
-import { generateKeyPairSync, sign, createHash } from 'node:crypto'
+import { randomBytes, createHash } from 'node:crypto'
+import { jwk, sign } from '../../packages/pq/index.ts'
 import { spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -8,22 +9,21 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseExport, verifyExport } from './index.ts'
 
-// Independent fixture encoder. All fixture object keys are nonnumeric.
+// Independent fixture encoder, including JSON property enumeration order.
 const encode = (value:unknown) => JSON.stringify(value, (_,v) =>
   v && typeof v === 'object' && !Array.isArray(v)
     ? Object.fromEntries(Object.entries(v).sort(([a],[b])=>a<b?-1:a>b?1:0)) : v)
 const hash = (value:unknown) => 'sha256:' + createHash('sha256').update(encode(value)).digest('hex')
-const { privateKey,publicKey } = generateKeyPairSync('ec',{namedCurve:'P-256'})
-const signature = (value:unknown) => sign('sha256',Buffer.from(encode(value)),{
-  key:privateKey,dsaEncoding:'ieee-p1363'
-}).toString('base64url')
+const seed = randomBytes(32)
+const signature = (value:unknown) => Buffer.from(sign(seed,Buffer.from(encode(value)))).toString('base64url')
 
 function fixture(count=3) {
   const profile='web5-local/1', realm='demo'
   const events:{body:Record<string,unknown> & {command:{notes:string[],seq:number}},digest:string,signature:string,verified?:boolean}[]=[]
   let state!:{current:number|string,command:unknown}, head:string|null=null
   for(let seq=1;seq<=count;seq++) {
-    const command={type:'write',notes:['signed','{quoted} "line"','支払い'],seq}
+    const command={type:'write',notes:['signed','{quoted} "line"','支払い'],seq,
+      values:{'10':true,'2':false,'01':true,'4294967295':false,'!':true}}
     state={current:seq,command}
     const body={
       realm,seq,id:'request-'+seq,time:'2026-12-14T18:23:40.000Z',
@@ -32,7 +32,7 @@ function fixture(count=3) {
     head=hash(body)
     events.push({body,digest:head,signature:signature(body)})
   }
-  return {realm,profile,events,head:head!,state,publicKey:publicKey.export({format:'jwk'}),
+  return {realm,profile,events,head:head!,state,publicKey:jwk(seed),
     seal:signature({profile,realm,head,count})}
 }
 
@@ -68,7 +68,9 @@ test('offline verifier rejects altered commands, missing events, fake signatures
     [d=>{d.state.current=99},/State/],
     [d=>{d.events[1].verified=true},/unsigned/],
     [d=>{d.events=[]},/history/],
-    [d=>{d.publicKey.d='private'},/public P-256 key/],
+    [d=>{Object.assign(d.publicKey,{priv:'private'})},/public ML-DSA-65 key/],
+    [d=>{Object.assign(d.publicKey,{kty:'EC',crv:'P-256'})},/public ML-DSA-65 key/],
+    [d=>{d.events[0].signature=randomBytes(64).toString('base64url')},/signature/],
     [d=>{d.state.current=2**54},/unsafe/],
     [d=>{d.state.current='\ud800'},/Unicode/]
   ] satisfies [(d:ReturnType<typeof fixture>)=>void,RegExp][]) {
@@ -84,7 +86,7 @@ test('offline verifier detects malformed documents and duplicate escaped names',
   assert.throws(()=>parseExport('['.repeat(130)+']'.repeat(130)),/Nesting/)
 })
 
-test('standalone verifier runs outside the checkout with only built-in libraries', ()=>{
+test('offline verifier loads its local ML-DSA module from another working directory', ()=>{
   const dir=mkdtempSync(join(tmpdir(),'web5-verifier-'))
   try{
   const bin=fileURLToPath(new URL('index.ts',import.meta.url))

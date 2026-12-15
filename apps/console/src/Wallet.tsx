@@ -1,6 +1,6 @@
 import {EnrollKit,RestoreKit} from './WalletRecovery'
-import {HybridSecurity} from './HybridSecurity'
-import type {HybridBinding} from './hybrid'
+import {WitnessedSecurity} from './WitnessedSecurity'
+import type {WitnessedBinding} from './witnessed'
 import {useState} from 'react'
 import {ArrowRight, Fingerprint, KeyRound, LockKeyhole, LogOut, Plus, ShieldCheck} from 'lucide-react'
 import './wallet.css'
@@ -107,7 +107,7 @@ export default function Welcome({enroll,login}:{enroll:(name:string)=>Promise<vo
         <div className="wl-line">Already have a wallet?</div>
         <button className="btn" type="button" disabled={!supported||!!busy} onClick={()=>run('login',login)}><Fingerprint size={21}/>{busy==='login'?'Waiting for your passkey…':'Sign in with passkey'}</button>
         <button type="button" className="btn" disabled={!!busy} onClick={()=>toggle(true)}>Recover with wallet kit</button>
-        <div className="wl-info"><LockKeyhole size={16}/><span>Your passkey stays with your device or passkey provider. The wallet service can read credentials stored in your encrypted vault.</span></div>
+        <div className="wl-info"><LockKeyhole size={16}/><span>Your passkey unlocks this wallet. This browser holds your ML-DSA signing key and file key. Save a recovery kit before changing browsers or clearing site data. The service can read hosted credentials.</span></div>
       </form>}
     </section>
     <aside>
@@ -117,9 +117,9 @@ export default function Welcome({enroll,login}:{enroll:(name:string)=>Promise<vo
   </main>
 }
 
-type Device={fingerprint:string,createdAt?:string,deviceType:string,backedUp:boolean,transports?:string[]}
+type Device={fingerprint:string,bindingFingerprint:string,deviceFingerprint:string,createdAt?:string,deviceType:string,backedUp:boolean,transports?:string[]}
 type SecurityProps={
-  user:{id:string,name:string,createdAt:string,passkeys:number,devices:Device[],hybrid?:HybridBinding}
+  user:{id:string,name:string,createdAt:string,passkeys:number,devices:Device[],witnessed?:WitnessedBinding}
   addPasskey:()=>Promise<void>
   removePasskey:(fingerprint:string)=>Promise<void>
   logout:()=>Promise<void>
@@ -142,13 +142,17 @@ export function Security({user,addPasskey,removePasskey,logout}:SecurityProps){
       <div className="page-head"><h2>Passkeys ({user.passkeys})</h2>
         <button className="btn primary" disabled={!!busy||user.passkeys>=10} onClick={()=>run('add',async()=>{setRemoving('');setSuccess(false);await addPasskey();setSuccess(true)})}><Plus size={16}/>{busy==='add'?'Confirm on your device':'Add passkey'}</button>
       </div>
-      <p>Register a second passkey on another device or security key while you still have access. If you lose every passkey, you may lose access to this wallet.</p>
+      <p>Each passkey has its own signing key in this browser. A synced passkey alone cannot open your wallet elsewhere. Create a recovery kit to restore access and files on another device.</p>
       {busy==='add'&&<p role="status">First verify an existing passkey. Then follow the prompt to create another one.</p>}
       {error?<div className="wl-error" role="alert">{error}</div>:success&&<p role="status">Passkey added.</p>}
       {(user.devices??[]).map((d,i)=><div className="wl-device" key={d.fingerprint}>
         <KeyRound size={20}/><div><b>Passkey {i+1}</b>{d.createdAt&&' · '+date(d.createdAt)}
-        <p className="muted">{[d.deviceType==='multiDevice'?'Multi-device':'Single-device',d.backedUp?'Backed up':'',...(d.transports??[])].filter(Boolean).join(' · ')}</p>
-        <code>{d.fingerprint}</code>
+        <p className="muted">{[d.deviceType==='multiDevice'?'Multi-device':'Single-device',d.backedUp?'Passkey backed up':'',...(d.transports??[]).map(t=>t==='hybrid'?'nearby device':t)].filter(Boolean).join(' · ')}</p>
+        <p>ML-DSA-65 · Enrollment fingerprint</p><code>{d.bindingFingerprint}</code>
+        <details><summary>Key fingerprints</summary>
+          <p>ML-DSA-65 device key</p><code>{d.deviceFingerprint}</code>
+          <p>Passkey</p><code>{d.fingerprint}</code>
+        </details>
         {user.passkeys>1 && (removing===d.fingerprint?
           <div className="wl-confirm">
             <p>Remove passkey {i+1} from this wallet? Confirm with a different passkey. This will sign you out on every device and leave the saved key in your passkey provider.</p>
@@ -161,7 +165,7 @@ export function Security({user,addPasskey,removePasskey,logout}:SecurityProps){
         </div>
       </div>)}
     </section>
-    <HybridSecurity key={user.id+user.hybrid?.head} wallet={user.id} current={user.hybrid}/>
+    <WitnessedSecurity key={user.id+user.witnessed?.head} wallet={user.id} current={user.witnessed}/>
     <EnrollKit key={user.id} wallet={user.id}/>
   </div>
 }

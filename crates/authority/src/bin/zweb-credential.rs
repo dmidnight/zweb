@@ -231,7 +231,9 @@ fn run(args: &[String], clock: impl Fn() -> Result<u64>) -> Result<Vec<u8>> {
                 "zweb.credential-holder/1:{}",
                 zweb_authority::digest(&enrollment)?
             );
-            let mut payload = Zeroizing::new(Vec::with_capacity(header.len() + 64));
+            let mut payload = Zeroizing::new(Vec::with_capacity(
+                header.len() + zweb_authority::SEED_BYTES,
+            ));
             payload.extend_from_slice(header.as_bytes());
             payload.extend_from_slice(key.as_ref());
             new_file(Path::new(secret), &payload)?;
@@ -261,7 +263,8 @@ fn run(args: &[String], clock: impl Fn() -> Result<u64>) -> Result<Vec<u8>> {
                 "zweb.credential-holder/1:{}",
                 zweb_authority::digest(&enrollment)?
             );
-            if meta.len() != header.len() as u64 + 64 || meta.nlink() != 1 {
+            if meta.len() != (header.len() + zweb_authority::SEED_BYTES) as u64 || meta.nlink() != 1
+            {
                 return Err("missing one-time key");
             }
             let mut prefix = Zeroizing::new(vec![0u8; header.len()]);
@@ -269,7 +272,7 @@ fn run(args: &[String], clock: impl Fn() -> Result<u64>) -> Result<Vec<u8>> {
             if prefix.as_slice() != header.as_bytes() {
                 return Err("incorrect one-time key");
             }
-            let mut seed = Zeroizing::new([0u8; 64]);
+            let mut seed = Zeroizing::new([0u8; zweb_authority::SEED_BYTES]);
             file_key.read_exact(seed.as_mut()).map_err(|_| IO)?;
             let (holder, expected) = Holder::with_ephemeral_key(
                 &enrollment.request,

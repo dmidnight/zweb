@@ -43,7 +43,7 @@ export async function fetchBundle(url:string,did:string):Promise<Bundle>{
     !(target.protocol==='https:' || target.protocol==='http:' && target.hostname==='localhost')){
     throw Error('Choose an HTTPS mirror or local development URL.')
   }
-  if(!/^did:keri:I[A-P][A-Za-z0-9_-]{42}$/.test(did))throw Error('Invalid KERI identifier.')
+  if(!/^did:zweb:solo:I[A-P][A-Za-z0-9_-]{42}$/.test(did))throw Error('Invalid Zweb solo identifier.')
   const response=await fetch(target,{
     credentials:'omit',redirect:'error',cache:'no-store',referrerPolicy:'no-referrer',
     signal:AbortSignal.timeout(10000)

@@ -1,9 +1,8 @@
-import {generateKeyPairSync} from 'node:crypto'
 import {readFileSync,statSync,writeFileSync} from 'node:fs'
 import type {CheckRequest} from '../../packages/designer/assurance.ts'
 import {fileURLToPath} from 'node:url'
 import {isDeepStrictEqual as equal} from 'node:util'
-import {hash,keypair} from '../../packages/kernel/index.ts'
+import {generatePrivateJwk,hash,keypair} from '../../packages/kernel/index.ts'
 import * as compiler from '../../packages/designer/index.ts'
 import * as cases from '../../packages/cases/index.ts'
 import {proveFragment,checkProof} from '../../packages/designer/fragment.ts'
@@ -149,8 +148,7 @@ function readJSON<T>(path:string,max:number):T{
 function main([request,keyFile,bound,...rest]:string[]){
   demand(request&&keyFile&&!rest.length,'Usage: bun apps/verifier/assurance.ts request.json checker-private.jwk [depth]')
   if(request==='--init' && bound===undefined){
-    const {privateKey}=generateKeyPairSync('ec',{namedCurve:'prime256v1'})
-    const jwk=privateKey.export({format:'jwk'})
+    const jwk=generatePrivateJwk()
     writeFileSync(keyFile,JSON.stringify(jwk),{flag:'wx',mode:0o600})
     const {publicKey}=keypair(jwk)
     console.log(JSON.stringify({publicKey,fingerprint:hash(publicKey)}))
@@ -159,8 +157,7 @@ function main([request,keyFile,bound,...rest]:string[]){
   const probe=Bun.spawnSync([process.execPath,fileURLToPath(new URL('../../scripts/fingerprint.ts',import.meta.url)),'--check'],{timeout:10000})
   demand(probe.exitCode===0,'Runtime fingerprint is stale or unavailable')
   demand((statSync(keyFile).mode & 0o077)===0,'Protect checker key with file mode 0600')
-  const jwk=readJSON<JsonWebKey>(keyFile,4096)
-  demand(jwk.kty==='EC'&&jwk.crv==='P-256'&&typeof jwk.d==='string'&&jwk.d.length===43,'Expected a P-256 private JWK')
+  const jwk=readJSON<unknown>(keyFile,4096)
   const result=signCheck(readJSON(request,2*1024*1024),keypair(jwk),{bound:bound===undefined?8:Number(bound)})
   console.log(JSON.stringify(result))
 }

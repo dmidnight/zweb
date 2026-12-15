@@ -14,16 +14,18 @@ pub(crate) struct Issuer {
 fn digest(s: &str) -> String {
     b64(&sha256(s.as_bytes()))
 }
-fn jwk_for(key: &V, origin: &str) -> Result<V> {
-    let (x, y) = (text(&key["x"]), text(&key["y"]));
+pub(crate) fn jwk_for(key: &V, origin: &str) -> Result<V> {
+    let mut public = public_jwk(key);
     check(
-        key["kty"] == "EC" && key["crv"] == "P-256" && !x.is_empty() && !y.is_empty(),
+        valid_ml_dsa(&public),
         503,
         "Invalid credential signing key.",
     )?;
-    Ok(
-        json!({"kty":"EC","crv":"P-256","x":x,"y":y,"kid":format!("{origin}/api/dcx/jwks#{}",digest(&format!("{x}.{y}"))),"alg":"ES256","use":"sig"}),
-    )
+    // The RFC 9964 section 6 AKP thumbprint covers exactly alg, kty and pub.
+    let thumbprint = digest(&canonical(&public));
+    public["kid"] = json!(format!("{origin}/api/dcx/jwks#{thumbprint}"));
+    public["use"] = json!("sig");
+    Ok(public)
 }
 pub(crate) fn issuer_key(s: &Store, origin: &str) -> Result<Issuer> {
     let mut binding = s.read()?["dcxAuthority"].clone();
@@ -32,7 +34,7 @@ pub(crate) fn issuer_key(s: &Store, origin: &str) -> Result<Issuer> {
         let key = s.read_key("dcx-issuer")?;
         return Ok(Issuer {
             origin: origin.into(),
-            keys: json!([jwk_for(&key, origin)?]),
+            keys: json!([jwk_for(&signing_public_jwk(&key)?, origin)?]),
             signing: key,
         });
     }
@@ -40,68 +42,126 @@ pub(crate) fn issuer_key(s: &Store, origin: &str) -> Result<Issuer> {
     let current = arr(&hist)
         .last()
         .ok_or_else(|| err(503, "Missing DCX key history."))?;
-    let mut keys = arr(&hist)
+    let keys = arr(&hist)
         .iter()
         .map(|entry| jwk_for(&entry["publicKey"], origin))
         .collect::<Result<Vec<_>>>()?;
-    let migrate = std::env::var("WEB5_MIGRATE_JOURNAL").as_deref() == Ok("1");
-    if binding.is_null() || (migrate && binding["legacyChecked"] != true) {
-        let legacy = if migrate {
-            s.read_public_key("dcx-issuer")?
-        } else {
-            V::Null
-        };
+    if binding.is_null() {
         binding = s.update(|db| {
             if db["dcxAuthority"].is_null() {
                 db["dcxAuthority"] = json!({"root":hist[0]["kid"]})
             }
-            let b = &mut db["dcxAuthority"];
-            if migrate && b["legacyChecked"] != true {
-                if !legacy.is_null() {
-                    b["legacy"] = jwk_for(&legacy, origin)?
-                }
-                b["legacyChecked"] = json!(true)
-            }
-            Ok(b.clone())
+            Ok(db["dcxAuthority"].clone())
         })?
     }
     check(
-        binding["root"] == hist[0]["kid"],
+        binding == json!({"root":hist[0]["kid"]}),
         503,
         "Unexpected issuer custody root.",
     )?;
-    if !binding["legacy"].is_null() {
-        keys.insert(0, binding["legacy"].clone())
-    }
     Ok(Issuer {
         origin: origin.into(),
         keys: V::Array(keys),
         signing: current["kid"].clone(),
     })
 }
+pub(crate) fn sign(issuer: &Issuer, data: &str) -> Result<String> {
+    let sig = if let Some(k) = issuer.signing.as_str() {
+        custody::sign_bytes("dcx", data.as_bytes(), k)?
+    } else {
+        sign_ml_dsa(&issuer.signing, data.as_bytes())?
+    };
+    check(
+        arr(&issuer.keys)
+            .last()
+            .is_some_and(|k| verify_ml_dsa(k, data.as_bytes(), &sig)),
+        503,
+        "Invalid issuer signature.",
+    )?;
+    Ok(sig)
+}
+fn b64_32(value: &str) -> bool {
+    value.len() == 43 && unb64(value).is_ok_and(|v| v.len() == 32 && b64(&v) == value)
+}
+
+// Custody signs only a bounded credential-status record. A fresh challenge
+// binds each response to the caller's current request, without a status cache.
+pub(crate) fn status_signable(body: &V) -> bool {
+    let origin = text(&body["issuer"]);
+    let id = text(&body["id"]);
+    let kid = text(&body["kid"]);
+    let Some(map) = body.as_object() else {
+        return false;
+    };
+    body["profile"] == "zweb.credential-status/1"
+        && b64_32(text(&body["nonce"]))
+        && uuid::Uuid::parse_str(id).is_ok_and(|v| v.to_string() == id)
+        && origin.len() <= 512
+        && url::Url::parse(origin).is_ok_and(|u| {
+            u.origin().ascii_serialization() == origin
+                && (u.scheme() == "https"
+                    || u.scheme() == "http"
+                        && matches!(u.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")))
+        })
+        && kid
+            .strip_prefix(&format!("{origin}/api/dcx/jwks#"))
+            .is_some_and(b64_32)
+        && match text(&body["kind"]) {
+            "MarketStatus" => map.len() == 7 && body["revoked"].is_boolean(),
+            "EnrollmentStatus" => {
+                map.len() == 9
+                    && body["active"].is_boolean()
+                    && parse_time(&body["expiresAt"]) > 0
+                    && map.get("revokedAt").is_some_and(|v| {
+                        v.is_null() || parse_time(v) > 0 && body["active"] == false
+                    })
+            }
+            _ => false,
+        }
+}
+
+pub(crate) fn signed_status(r: &Request, id: &str, kind: &str, fields: V) -> Result<V> {
+    let nonce = r.header("x-zweb-nonce");
+    require(
+        r.headers.get_all("x-zweb-nonce").iter().count() == 1 && b64_32(nonce),
+        "Expected a single 32-byte status challenge.",
+    )?;
+    let issuer = issuer_key(&r.store, &r.origin)?;
+    let key = arr(&issuer.keys)
+        .last()
+        .ok_or_else(|| err(503, "Missing issuer key."))?;
+    let mut body = merge(
+        &fields,
+        &json!({
+            "profile":"zweb.credential-status/1","kind":kind,"nonce":nonce,
+            "issuer":r.origin,"id":id,"kid":key["kid"]
+        }),
+    );
+    check(status_signable(&body), 503, "Invalid status.")?;
+    body["signature"] = json!(sign(&issuer, &canonical(&body))?);
+    Ok(body)
+}
+
 fn verify_issuer_signature(jwt: &str, origin: &str, keys: &V) -> bool {
     let parts = jwt.split('.').collect::<Vec<_>>();
     let [head, body, sig] = parts.as_slice() else {
         return false;
     };
-    let decode = |s: &str| unb64(s).ok().filter(|b| !b.is_empty() && b64(b) == s);
-    let parse = |s: &str| decode(s).and_then(|b| serde_json::from_slice::<V>(&b).ok());
-    let (Some(h), Some(c), Some(_)) = (parse(head), parse(body), decode(sig)) else {
+    let parse = |s: &str| {
+        let bytes = unb64(s).ok()?;
+        let doc = serde_json::from_slice::<V>(&bytes).ok()?;
+        (b64(canonical(&doc).as_bytes()) == s).then_some(doc)
+    };
+    let (Some(h), Some(c)) = (parse(head), parse(body)) else {
         return false;
     };
-    if h["typ"] != "vc+jwt"
-        || h["alg"] != "ES256"
-        || h.get("crit").is_some()
-        || c["issuer"] != origin
-    {
+    if h != json!({"typ":"vc+jwt","alg":"ML-DSA-65","kid":h["kid"]}) || c["issuer"] != origin {
         return false;
     }
     arr(keys).iter().any(|key| {
         key["kid"] == h["kid"]
-            && key["use"] == "sig"
-            && key["alg"] == "ES256"
-            && jwk_for(key, origin).is_ok_and(|k| k["kid"] == h["kid"])
-            && verify_es256(key, format!("{head}.{body}").as_bytes(), sig)
+            && jwk_for(key, origin).is_ok_and(|k| k == *key)
+            && verify_ml_dsa(key, format!("{head}.{body}").as_bytes(), sig)
     })
 }
 fn issue(issuer: &Issuer, owner: &str, kind: &str) -> Result<V> {
@@ -121,17 +181,13 @@ fn issue(issuer: &Issuer, owner: &str, kind: &str) -> Result<V> {
     "credentialSubject":{"id":format!("urn:sha256:{}",digest(&format!("{origin}|{owner}")))},
     "credentialStatus":{"id":format!("{origin}/api/dcx/status/{id}"),"type":"EnrollmentStatus"}
     });
-    let head = json!({"typ":"vc+jwt","alg":"ES256","kid":kid});
+    let head = json!({"typ":"vc+jwt","alg":"ML-DSA-65","kid":kid});
     let unsigned = format!(
         "{}.{}",
-        b64(head.to_string().as_bytes()),
-        b64(claim.to_string().as_bytes())
+        b64(canonical(&head).as_bytes()),
+        b64(canonical(&claim).as_bytes())
     );
-    let sig = if let Some(k) = issuer.signing.as_str() {
-        custody::sign_bytes("dcx", unsigned.as_bytes(), k)?
-    } else {
-        sign_es256(&issuer.signing, unsigned.as_bytes())?
-    };
+    let sig = sign(issuer, &unsigned)?;
     let jwt = format!("{unsigned}.{sig}");
     check(
         verify_issuer_signature(&jwt, origin, &issuer.keys),
@@ -595,8 +651,11 @@ pub fn handle(r: &mut Request) -> Result<V> {
     if let Some(id) = path.strip_prefix("/api/dcx/status/") {
         let db = r.store.read()?;
         let c = credential(&db["dcx"], id).ok_or_else(|| err(404, "Credential not found."))?;
-        return Ok(
-            json!({"id":id,"active":active(c),"revokedAt":c["revokedAt"],"expiresAt":c["expiresAt"]}),
+        return signed_status(
+            r,
+            id,
+            "EnrollmentStatus",
+            json!({"active":active(c),"revokedAt":c["revokedAt"],"expiresAt":c["expiresAt"]}),
         );
     }
     // The holder can still inspect and revoke credentials if custody is offline.
@@ -708,6 +767,84 @@ mod tests {
             keys: json!([jwk_for(&key, ORIGIN).unwrap()]),
             origin: ORIGIN.into(),
             signing: key,
+        }
+    }
+    #[test]
+    fn signed_status_is_scoped_to_the_issuer_challenge_and_record() {
+        let issuer = signer();
+        let key = &issuer.keys[0];
+        let base = json!({"profile":"zweb.credential-status/1","issuer":ORIGIN,
+            "id":uuid(),"kid":key["kid"],"nonce":token(32)});
+        let enrollment = merge(
+            &base,
+            &json!({"kind":"EnrollmentStatus","active":true,
+            "revokedAt":null,"expiresAt":iso(millis()+DAY)}),
+        );
+        let market = merge(&base, &json!({"kind":"MarketStatus","revoked":false}));
+        for record in [&enrollment, &market] {
+            assert!(status_signable(record));
+            let sig = sign(&issuer, &canonical(record)).unwrap();
+            assert!(verify_ml_dsa(key, canonical(record).as_bytes(), &sig));
+            for change in [json!({"nonce":token(32)}), json!({"id":uuid()})] {
+                let altered = merge(record, &change);
+                assert!(status_signable(&altered));
+                assert!(!verify_ml_dsa(key, canonical(&altered).as_bytes(), &sig));
+            }
+            for change in [
+                json!({"issuer":"https://other.example"}),
+                json!({"nonce":"="}),
+                json!({"id":"not-a-uuid"}),
+                json!({"kind":"Unknown"}),
+                json!({"claim":true}),
+            ] {
+                assert!(!status_signable(&merge(record, &change)));
+            }
+        }
+        assert!(!status_signable(&merge(
+            &enrollment,
+            &json!({"revokedAt":now()})
+        )));
+    }
+    #[test]
+    fn issuer_verifies_only_fixed_algorithm_canonical_jwt_and_public_keys() {
+        let issuer = signer();
+        let key = &issuer.keys[0];
+        assert_eq!(key.as_object().unwrap().len(), 5);
+        assert_eq!(key["alg"], "ML-DSA-65");
+        assert_eq!(key["kty"], "AKP");
+        assert_eq!(unb64(text(&key["pub"])).unwrap().len(), 1952);
+        let claim = b64(canonical(&json!({"issuer":ORIGIN})).as_bytes());
+        let header = json!({"kid":key["kid"],"typ":"vc+jwt","alg":"ML-DSA-65"});
+        let jwt = |head: &str| {
+            let data = format!("{}.{claim}", b64(head.as_bytes()));
+            format!("{data}.{}", sign(&issuer, &data).unwrap())
+        };
+        let valid = jwt(&canonical(&header));
+        assert!(verify_issuer_signature(&valid, ORIGIN, &issuer.keys));
+        for changed in [
+            json!({"alg":"ML-DSA-44"}),
+            json!({"jwk":key}),
+            json!({"kid":"invalid"}),
+        ] {
+            let head = canonical(&merge(&header, &changed));
+            assert!(!verify_issuer_signature(&jwt(&head), ORIGIN, &issuer.keys));
+        }
+        let duplicated = canonical(&header).replacen('{', r#"{"alg":"none","#, 1);
+        assert!(!verify_issuer_signature(
+            &jwt(&duplicated),
+            ORIGIN,
+            &issuer.keys
+        ));
+        for changed in [
+            json!({"priv":token(32)}),
+            json!({"alg":"ML-DSA-44"}),
+            json!({"use":"enc"}),
+        ] {
+            assert!(!verify_issuer_signature(
+                &valid,
+                ORIGIN,
+                &json!([merge(key, &changed)])
+            ));
         }
     }
     #[test]

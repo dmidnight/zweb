@@ -31,7 +31,7 @@ bun scripts/factory-operator.ts keygen test /private/path/test.key
 bun scripts/factory-operator.ts keygen review /private/path/review.key
 ```
 
-Each command prints the two public P-256 keys. Exchange these values over authenticated channels. The local key file holds separate signing and exchange secrets in plaintext. Never send it to a broker. Key generation refuses overwrite.
+Each command prints separate ML-DSA-65 signing and ML-KEM-768 recipient public keys in unpadded base64url. Preserve case. Exchange these values over authenticated channels. The local key file holds separate signing and exchange secrets in plaintext. Never send it to a broker. Key generation refuses overwrite.
 
 1. Print the process with `bun scripts/factory-operator.ts definition "$(git rev-parse HEAD)"`. In the wallet process editor use the objective and exact actions printed, simulate, independently review, approve and activate. Open a case. Check that the final authorization has **no external effect**.
 2. In Agents, grant only **Perform case steps** for this specific case. Use the signing public key, short expiry, zero cost cap, provider `local`, no mission or account and distinct controllers. Assign `implement` to an agent with role `developer`, `test` to a system with role `runner` and `review` to an agent with role `reviewer`. The owner who authorizes must be independent of the builder and reviewer.
@@ -45,9 +45,9 @@ Each command prints the two public P-256 keys. Exchange these values over authen
   "caseId": "case-id",
   "commit": "40-lowercase-hex-digits",
   "keys": {
-    "implement": {"signing":"compressed-hex","exchange":"compressed-hex"},
-    "test": {"signing":"compressed-hex","exchange":"compressed-hex"},
-    "review": {"signing":"compressed-hex","exchange":"compressed-hex"}
+    "implement": {"signing":"ML-DSA-65-public-key","exchange":"ML-KEM-768-public-key"},
+    "test": {"signing":"ML-DSA-65-public-key","exchange":"ML-KEM-768-public-key"},
+    "review": {"signing":"ML-DSA-65-public-key","exchange":"ML-KEM-768-public-key"}
   }
 }
 ```
@@ -62,7 +62,7 @@ bun scripts/factory-operator.ts work /private/path/build.key /private/path/polic
 6. After the builder's fact commits, the other operators take turns. Each job must contain the refreshed `head`, `revision`, `prior` (the relevant encrypted object from `test.json` or `review.json`) and `expectedHandoff` (the matching hash from the signed implement evidence in the current case). Verify that pin against the trusted journal. Receiving a hash alongside its envelope alone does not establish freshness. Run the same work command with the appropriate key, policy, job and fresh directory. The receiving process authenticates the builder signature, decrypts the manifest and compares its independent build to that manifest. The reviewer also checks that there is a single local script reference and a no-referrer meta policy. These two checks do not constitute a security audit.
 7. Verify all submitted facts in the wallet, including actor identity, commit, source and artifact digests, handoff commitments, review findings and any advisory digest. Revoke each grant after its work is accepted. The owner records a separate passkey-approved decision only after inspection. A different source commit requires a newly reviewed assignment.
 
-The encrypted channel uses ephemeral-per-grant P-256 ECDH keys, HKDF-SHA256, and AES-256-GCM with role, origin, realm, case, commit and peers bound into the transcript. Only the handoff payload is encrypted. The journal intentionally records hashes, actor IDs and findings. Compromise of retained exchange keys can expose historical envelopes. Operators must protect keys and authenticate assignments independently.
+Each delivery uses a fresh ML-KEM-768 encapsulation to the pinned recipient. The sender signs the envelope with its ML-DSA-65 signing key. The recipient verifies that signature before decapsulating. The transcript binds role, origin, realm, case, commit and all six pinned public keys. HKDF-SHA384 combines the shared secret, a fresh 32-byte salt and the SHA-384 digest of the authenticated context to derive the AES-256-GCM key. Encryption uses a fresh 12-byte nonce and a 16-byte tag. Payloads are limited to 32 KiB. The [Rust KEM implementation](../crates/kem/README.md) includes verification instructions for its compiled assets. Only the handoff payload is encrypted. The journal intentionally records hashes, actor IDs and findings. Compromise of retained exchange keys can expose historical envelopes. Operators must protect keys and authenticate assignments independently.
 
 ## Optional local model
 

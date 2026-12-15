@@ -1,5 +1,5 @@
 // Offline review transport. This process accepts only public pins and detached signatures.
-import {createPublicKey} from 'node:crypto'
+import {publicPin} from './release-signature.ts'
 import {lstatSync,mkdirSync,readFileSync,renameSync,rmSync,writeFileSync} from 'node:fs'
 import {isAbsolute,join,resolve} from 'node:path'
 import {gateChecks,root,sha} from './qualification.ts'
@@ -11,19 +11,13 @@ const usage='Expected prepare GATE EVIDENCE REQUEST_DIR TTL_SECONDS or verify|im
 const requireGate=(gate:string)=>{
   if (!Object.hasOwn(gateChecks,gate)) throw Error('Unknown review gate')
 }
-function fingerprint(pem:string) {
-  if (!pem.startsWith('-----BEGIN PUBLIC KEY-----')) throw Error('Expected a public pin')
-  const key=createPublicKey(pem)
-  if(key.asymmetricKeyType!=='ed25519')throw Error('Expected Ed25519')
-  return sha(key.export({type:'spki',format:'der'}))
-}
 function current(gate:string,release:string):Context {
   requireGate(gate)
   const pins=Bun.env.ZWEB_REVIEW_PINS
   if(!pins || !isAbsolute(pins))throw Error('Supply an absolute ZWEB_REVIEW_PINS directory')
   const releaseKey=readFileSync(join(pins,'release.pem'),'utf8')
   const reviewer=readFileSync(join(pins,gate+'.pem'),'utf8')
-  if(fingerprint(releaseKey)===fingerprint(reviewer))throw Error('Reviewer and publisher must differ')
+  if(publicPin(releaseKey).id===publicPin(reviewer).id)throw Error('Reviewer and publisher must differ')
   const r=Bun.spawnSync([process.execPath,'--no-env-file','scripts/readiness.ts','--require-qualification','--json'],
     {cwd:root,stdin:'ignore',env:{...process.env,WEB5_RELEASE_DIR:release}})
   if(!r.success)throw Error('Clean current release qualification required')
@@ -46,7 +40,7 @@ export function checkPacket(context:Context,packet:Packet,now:number) {
   const {gate,binding,releaseKey,reviewer}=context
   const {statement,signature,evidence}=packet
   requireGate(gate)
-  if(signature.length!==64||!verifyReview(gate,binding,releaseKey,reviewer,statement,signature,evidence,now))
+  if(!verifyReview(gate,binding,releaseKey,reviewer,statement,signature,evidence,now))
     throw Error('Review does not verify against the current release, pin, evidence and time')
   // Only the exact draft format produced here can be imported through this tool.
   const {issued,expires}=JSON.parse(statement.toString())

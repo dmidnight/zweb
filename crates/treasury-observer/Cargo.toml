@@ -10,7 +10,7 @@ zweb-treasury-wallet={path="../treasury-wallet"}
 hex="0.4"
 serde_json="1"
 sha2="0.10"
-p256={version="0.14",features=["ecdsa"]}
+ml-dsa={version="=0.1.3",default-features=false,features=["alloc","zeroize"]}
 base64="0.22"
 zeroize="1"
 reqwest={version="0.12",default-features=false,features=["blocking","json"]}

@@ -2,7 +2,7 @@
 //! stdin or stdout. See ../../storage.md for the trust and checkpoint model.
 #![forbid(unsafe_code)]
 
-use rand::{rngs::OsRng, RngCore};
+use rand::{RngCore, rngs::OsRng};
 use std::{
     fs::{File, OpenOptions},
     io::{Read, Write},
@@ -12,11 +12,10 @@ use std::{
 use tempfile::NamedTempFile;
 use zeroize::Zeroizing;
 use zweb_authority::{
-    canonical, decode, import,
+    Authority, Result, canonical, decode, import,
     storage::{
-        self, Context, Destination, Envelope, Recipient, Secret, MAX_ENVELOPE, MAX_PLAINTEXT,
+        self, Context, Destination, Envelope, MAX_ENVELOPE, MAX_PLAINTEXT, Recipient, Secret,
     },
-    Authority, Result,
 };
 
 const IO: &str = "File operation failed";
@@ -75,7 +74,7 @@ fn write(path: &str, data: &[u8]) -> Result<()> {
 }
 
 fn kem(path: &str) -> Result<Secret> {
-    let seed = input(path, 32, true)?;
+    let seed = input(path, storage::SEED_BYTES, true)?;
     Secret::from_seed(Zeroizing::new(
         seed.as_slice()
             .try_into()
@@ -83,7 +82,7 @@ fn kem(path: &str) -> Result<Secret> {
     ))
 }
 fn signer(path: &str) -> Result<Authority> {
-    import(&input(path, 64, true)?)
+    import(&input(path, zweb_signature::SEED_BYTES, true)?)
 }
 fn public_key(path: &str) -> Result<String> {
     decode(&input(path, 4096, false)?)
@@ -91,8 +90,8 @@ fn public_key(path: &str) -> Result<String> {
 fn context(path: &str) -> Result<Context> {
     let ctx: Context = decode(&input(path, 4096, false)?)?;
     ctx.validate()?;
-    if ctx.purpose == "agents.handoff" {
-        return Err("Agent exchange requires grant validation");
+    if !ctx.is_storage() {
+        return Err("Protocol messages require their dedicated ceremony");
     }
     Ok(ctx)
 }
@@ -117,7 +116,7 @@ fn export(envelope: &Envelope, path: &str, pin: &str) -> Result<()> {
 fn run(command: &str, paths: &[&str]) -> Result<()> {
     match (command, paths) {
         ("keygen", [out]) => {
-            let mut seed = Zeroizing::new([0u8; 32]);
+            let mut seed = Zeroizing::new([0u8; storage::SEED_BYTES]);
             OsRng
                 .try_fill_bytes(&mut *seed)
                 .map_err(|_| "No OS entropy")?;
@@ -150,7 +149,20 @@ fn run(command: &str, paths: &[&str]) -> Result<()> {
         }
         (
             "reencrypt",
-            [key, sender, owner, ctx, data, pin, new_sender, new_owner, new_cert, new_ctx, out, new_pin],
+            [
+                key,
+                sender,
+                owner,
+                ctx,
+                data,
+                pin,
+                new_sender,
+                new_owner,
+                new_cert,
+                new_ctx,
+                out,
+                new_pin,
+            ],
         ) => {
             let envelope = storage::reencrypt(
                 &kem(key)?,
@@ -189,9 +201,30 @@ mod tests {
     use super::*;
     use std::{
         fs,
-        os::unix::fs::{symlink, PermissionsExt},
+        os::unix::fs::{PermissionsExt, symlink},
     };
     use zweb_authority::{public, seeds};
+
+    #[test]
+    fn file_cli_rejects_protocol_contexts() -> Result<()> {
+        let dir = tempfile::tempdir().unwrap();
+        for purpose in ["agents.handoff", "treasury.dkg"] {
+            let path = dir.path().join(purpose);
+            let file = path.to_str().unwrap();
+            let ctx = Context {
+                network: "test".into(),
+                epoch: 1,
+                object: "message".into(),
+                version: 1,
+                policy: "policy-v1".into(),
+                purpose: purpose.into(),
+            };
+            ctx.validate()?;
+            write(file, &canonical(&ctx)?)?;
+            assert!(context(file).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn storage_file_transfer_and_cold_restore() -> Result<()> {
@@ -279,6 +312,29 @@ mod tests {
         assert_eq!(fs::read(p("result")).unwrap(), b"binary\0private");
         assert_eq!(fs::metadata(p("result")).unwrap().mode() & 0o077, 0);
         assert!(restore("b.pin").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn storage_rejects_swapped_or_truncated_seed_files() -> Result<()> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
+        let recipient = path("recipient.seed");
+        let sender = path("sender.seed");
+        run("keygen", &[&recipient])?;
+        write(&sender, &*seeds()?)?;
+        assert!(signer(&recipient).is_err());
+        assert!(kem(&sender).is_err());
+        for (key, len) in [
+            (&recipient, storage::SEED_BYTES),
+            (&sender, zweb_signature::SEED_BYTES),
+        ] {
+            let file = OpenOptions::new().write(true).open(key).unwrap();
+            assert_eq!(file.metadata().unwrap().len(), len as u64);
+            file.set_len(len as u64 - 1).unwrap();
+        }
+        assert!(kem(&recipient).is_err());
+        assert!(signer(&sender).is_err());
         Ok(())
     }
 

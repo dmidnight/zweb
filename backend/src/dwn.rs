@@ -2,7 +2,12 @@
 //! The public discovery cache is never consulted for data authorization.
 use crate::{common::*, custody, lease};
 
-const PURPOSE: &str = "dwn-receipt";
+mod batch;
+pub(crate) mod signature;
+pub(crate) use batch::{decode_batch, digest_batch, BATCH_PATH};
+
+pub(crate) const PURPOSE: &str = "dwn-ml-dsa-65";
+pub(crate) const READ_PATH: &str = "/api/dwn/read";
 const MAX: i64 = 524288;
 const MAX_IDS: usize = 16384;
 const TTL: i64 = 900_000;
@@ -16,8 +21,13 @@ impl Signer {
     fn load(store: &Store) -> Result<Self> {
         if custody::enabled() {
             let record = custody::current(PURPOSE)?;
+            check(
+                signature::valid(&record["publicKey"]),
+                503,
+                "Invalid storage key.",
+            )?;
             Ok(Self {
-                public: public_jwk(&record["publicKey"]),
+                public: record["publicKey"].clone(),
                 kid: text(&record["kid"]).into(),
                 key: None,
             })
@@ -33,11 +43,11 @@ impl Signer {
     fn sign(&self, body: &V) -> Result<V> {
         let raw = canonical(body);
         let signature = match &self.key {
-            Some(key) => sign_es256(key, raw.as_bytes())?,
+            Some(key) => sign_ml_dsa(key, raw.as_bytes())?,
             None => custody::sign_bytes(PURPOSE, raw.as_bytes(), &self.kid)?,
         };
         check(
-            verify_es256(&self.public, raw.as_bytes(), &signature),
+            signature::verify(&self.public, raw.as_bytes(), &signature),
             503,
             "Storage signer mismatch.",
         )?;
@@ -67,7 +77,9 @@ fn object_id(v: &V) -> Result<&str> {
 }
 fn opaque(input: &V) -> Result<(String, i64)> {
     fields(input, &["ciphertext"])?;
-    let value = text(&input["ciphertext"]);
+    ciphertext(text(&input["ciphertext"]))
+}
+fn ciphertext(value: &str) -> Result<(String, i64)> {
     check(value.len() <= 699051, 413, "Ciphertext exceeds 512 KiB.")?;
     let raw = unb64(value)?;
     require(
@@ -82,7 +94,7 @@ fn opaque(input: &V) -> Result<(String, i64)> {
 fn records<'a>(db: &'a V, user: &str) -> &'a [V] {
     arr(&db["dwn"][user]["records"])
 }
-fn used(db: &V, user: &str) -> i64 {
+pub(super) fn used(db: &V, user: &str) -> i64 {
     records(db, user)
         .iter()
         .filter(|x| x["deleted"] != true)
@@ -90,12 +102,22 @@ fn used(db: &V, user: &str) -> i64 {
         .sum()
 }
 fn view(row: &V) -> V {
-    json!({"id":row["id"],"bytes":row["bytes"],"seq":row["seq"],"createdAt":row["createdAt"],"deleted":row["deleted"],"receipt":row["receipt"]})
+    let mut item = json!({"id":row["id"],"bytes":row["bytes"],"seq":row["seq"],"createdAt":row["createdAt"],"deleted":row["deleted"],"receipt":row["receipt"]});
+    // A listing hint, never an authentication tag. The client verifies the
+    // signed content ID and decrypts the whole manifest before using it.
+    if let Some(raw) = text(&row["ciphertext"])
+        .get(..12)
+        .and_then(|s| unb64(s).ok())
+        .filter(|b| b.len() >= 8)
+    {
+        item["prefix"] = json!(b64(&raw[..8]));
+    }
+    item
 }
 fn head(db: &V, user: &str) -> i64 {
     num(&db["dwn"][user]["head"])
 }
-fn list(db: &V, user: &str, input: &V, signer: &Signer) -> Result<V> {
+fn list(db: &V, user: &str, input: &V, signer: &Signer, origin: &str) -> Result<V> {
     fields(input, &["after", "limit"])?;
     let cursor = input
         .get("after")
@@ -122,32 +144,43 @@ fn list(db: &V, user: &str, input: &V, signer: &Signer) -> Result<V> {
         .filter(|row| num(&row["seq"]) > cursor);
     let items: Vec<V> = page.by_ref().take(limit as usize).map(view).collect();
     let next = items.last().map_or(cursor, |row| num(&row["seq"]));
+    let quota = lease::quota(db, user, origin);
     Ok(
         json!({"items":items,"cursor":next,"more":page.next().is_some(),"head":end,
-        "usedBytes":used(db,user),"quotaBytes":lease::quota(db,user),"publicKeyJwk":signer.public}),
+        "storageMode":if quota.is_some(){"hosted"}else{"self-hosted"},
+        "usedBytes":used(db,user),"quotaBytes":quota,"publicKeyJwk":signer.public}),
     )
 }
-fn read(db: &V, user: &str, input: &V) -> Result<V> {
+pub(crate) fn read(db: &V, user: &str, input: &V) -> Result<V> {
+    if input.get("ids").is_some() {
+        return batch::read_many(db, user, input);
+    }
     fields(input, &["id"])?;
     let id = object_id(&input["id"])?;
     let row = find(&db["dwn"][user]["records"], "id", id)
         .filter(|x| x["deleted"] != true)
         .ok_or_else(|| err(404, "Record not found."))?;
-    let data = json!({"ciphertext":row["ciphertext"]});
-    let (digest, size) = opaque(&data)?;
+    read_item(row, id)
+}
+
+fn read_item(row: &V, id: &str) -> Result<V> {
+    let (digest, size) = ciphertext(text(&row["ciphertext"]))
+        .map_err(|_| err(503, "Stored ciphertext unavailable."))?;
     check(
         digest == id && row["bytes"] == size,
         503,
         "Stored ciphertext does not match its digest.",
     )?;
-    Ok(merge(&view(row), &data))
+    let mut item = view(row);
+    item["ciphertext"] = row["ciphertext"].clone();
+    Ok(item)
 }
 
-fn capacity(db: &V, user: &str, size: i64, limit: i64) -> Result<()> {
+fn capacity(db: &V, user: &str, size: i64, limit: Option<i64>) -> Result<()> {
     check(
         used(db, user)
             .checked_add(size)
-            .is_some_and(|sum| sum <= limit),
+            .is_some_and(|sum| limit.is_none_or(|cap| sum <= cap)),
         413,
         "Insufficient storage capacity. Renew the lease or remove records.",
     )?;
@@ -162,7 +195,7 @@ struct Commit<'a> {
     user: &'a str,
     origin: &'a str,
     signer: &'a Signer,
-    quota: i64,
+    quota: Option<i64>,
 }
 impl Commit<'_> {
     fn change(&self, db: &mut V, id: &str, write: Option<(&str, i64)>, approval: V) -> Result<V> {
@@ -196,10 +229,10 @@ impl Commit<'_> {
             &json!({"profile":"zweb.storage/1","origin":self.origin,"at":at,"account":user}),
         );
         row["receipt"] = self.signer.sign(&body)?;
-        let result = view(&row);
         if let Some((ciphertext, _)) = write {
             row["ciphertext"] = json!(ciphertext)
         }
+        let result = view(&row);
         row["approval"] = approval;
         let tenant = &mut db["dwn"][user];
         if let Some(i) = index {
@@ -228,7 +261,7 @@ fn grant(db: &mut V, r: &Request, user: &str, signer: &Signer, approval: V) -> R
             "Record retired or size mismatch.",
         )?;
     } else {
-        capacity(db, user, size, lease::quota(db, user))?;
+        capacity(db, user, size, lease::quota(db, user, &r.origin))?;
     }
     let grants = &mut db["dwn"][user]["grants"];
     if let Some(rows) = grants.as_array_mut() {
@@ -291,7 +324,7 @@ pub fn handle(r: &mut Request) -> Result<V> {
                 user: &user,
                 origin: &r.origin,
                 signer: &signer,
-                quota: lease::quota(db, &user),
+                quota: lease::quota(db, &user, &r.origin),
             }
             .change(
                 db,
@@ -302,23 +335,27 @@ pub fn handle(r: &mut Request) -> Result<V> {
         });
     }
     let user = text(&r.user["id"]);
-    if path == "/api/dwn/read" || path == "/api/dwn/list" {
+    if path == "/api/dwn/list" {
         let db = r.store.read()?;
         r.check_user(&db)?;
-        if path == "/api/dwn/read" {
-            return read(&db, user, &r.input);
-        }
-        return list(&db, user, &r.input, &Signer::load(&r.store)?);
+        return list(&db, user, &r.input, &Signer::load(&r.store)?, &r.origin);
     }
     check(
         matches!(
             path,
-            "/api/dwn/write" | "/api/dwn/delete" | "/api/dwn/grant" | "/api/dwn/revoke"
+            "/api/dwn/write"
+                | "/api/dwn/delete"
+                | "/api/dwn/grant"
+                | "/api/dwn/revoke"
+                | BATCH_PATH
         ),
         404,
         "Unknown storage operation.",
     )?;
     r.authorize(&mut r.store.read()?)?;
+    let group = (path == BATCH_PATH)
+        .then(|| batch::prepare(&r.input))
+        .transpose()?;
     let signer = Signer::load(&r.store)?;
     r.store.update(|db| {
         let approval = r.authorize(db)?;
@@ -326,8 +363,11 @@ pub fn handle(r: &mut Request) -> Result<V> {
             user,
             origin: &r.origin,
             signer: &signer,
-            quota: lease::quota(db, user),
+            quota: lease::quota(db, user, &r.origin),
         };
+        if let Some(group) = group {
+            return batch::apply(&commit, db, group, approval);
+        }
         match path {
             "/api/dwn/write" => {
                 let (id, bytes) = opaque(&r.input)?;
@@ -357,10 +397,10 @@ pub fn handle(r: &mut Request) -> Result<V> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn signer() -> Signer {
+    pub(super) fn signer() -> Signer {
         let key = gen_jwk();
         Signer {
-            public: public_jwk(&key),
+            public: signing_public_jwk(&key).unwrap(),
             kid: String::new(),
             key: Some(key),
         }
@@ -371,6 +411,68 @@ mod tests {
         (id, blob)
     }
     #[test]
+    fn local_receipt_seed_is_independent_and_persistent() -> Result<()> {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().join("data");
+        let store = Store::open(&data, "", "")?;
+        let other = store.read_key("journal")?;
+        let secret = store.read_key(PURPOSE)?;
+        let key = signing_public_jwk(&secret)?;
+        assert!(signature::valid(&key));
+        assert_ne!(key, public_jwk(&other));
+        assert!(!signature::valid(&secret));
+        assert!(signing_public_jwk(&key).is_err());
+        assert!(sign_ml_dsa(&key, b"sample").is_err());
+        drop(store);
+        let reopened = Store::open(&data, "", "")?;
+        let reloaded = reopened.read_key(PURPOSE)?;
+        assert_eq!(reloaded, secret);
+        let proof = sign_ml_dsa(&reloaded, b"sample")?;
+        assert!(signature::verify(&key, b"sample", &proof));
+        assert!(!signature::verify(&public_jwk(&other), b"sample", &proof));
+        assert!(!signature::verify(&key, b"changed", &proof));
+        assert_eq!(reopened.read_key("journal")?, other);
+        Ok(())
+    }
+    #[test]
+    fn self_hosted_writes_cross_the_hosted_ceiling_and_keep_history_limits() -> Result<()> {
+        let key = signer();
+        let user = token(32);
+        let owner = Commit {
+            user: &user,
+            signer: &key,
+            origin: "http://localhost:4180",
+            quota: None,
+        };
+        let cap = 10 * 1024 * 1024;
+        let mut db = json!({});
+        db["dwn"][&user]["records"] = json!(vec![json!({"bytes":MAX}); (cap / MAX) as usize]);
+        let hosted = Commit {
+            quota: Some(cap),
+            ..owner
+        };
+        let (id, data) = sample(7);
+        let write = Some((data.as_str(), 80));
+        assert_eq!(
+            hosted
+                .change(&mut db, &id, write, V::Null)
+                .unwrap_err()
+                .status,
+            413
+        );
+        owner.change(&mut db, &id, write, V::Null)?;
+        assert_eq!(used(&db, &user), cap + 80);
+        db["dwn"][&user]["records"] = V::Array(vec![V::Null; MAX_IDS]);
+        assert_eq!(
+            owner
+                .change(&mut db, &id, write, V::Null)
+                .unwrap_err()
+                .status,
+            409
+        );
+        Ok(())
+    }
+    #[test]
     fn immutable_objects_and_expiry() -> Result<()> {
         let key = signer();
         let uid = token(32);
@@ -378,13 +480,13 @@ mod tests {
             user: &uid,
             signer: &key,
             origin: "https://node.test",
-            quota: 80,
+            quota: Some(80),
         };
         let mut db = json!({});
         let (id, data) = sample(2);
         let item = c.change(&mut db, &id, Some((&data, 80)), V::Null)?;
         let r = &item["receipt"];
-        assert!(verify_es256(
+        assert!(signature::verify(
             &key.public,
             canonical(&r["body"]).as_bytes(),
             text(&r["signature"])
@@ -395,7 +497,10 @@ mod tests {
             404
         );
         assert_eq!(used(&db, &uid), 80);
-        let expired = Commit { quota: 0, ..c };
+        let expired = Commit {
+            quota: Some(0),
+            ..c
+        };
         assert_eq!(
             expired.change(&mut db, &id, Some((&data, 80)), V::Null)?,
             item
@@ -431,31 +536,31 @@ mod tests {
             user: &uid,
             signer: &key,
             origin: "https://node.test",
-            quota: 240,
+            quota: Some(240),
         };
         let mut db = json!({});
         for i in 0..3 {
             let (id, data) = sample(i);
             c.change(&mut db, &id, Some((&data, 80)), V::Null)?;
         }
-        let first = list(&db, &uid, &json!({"limit":1}), &key)?;
+        let first = list(&db, &uid, &json!({"limit":1}), &key, c.origin)?;
         assert_eq!(first["cursor"], 1);
         assert_eq!(first["more"], true);
         assert!(!first.to_string().contains("ciphertext"));
         c.change(&mut db, &sample(0).0, None, V::Null)?;
-        let tail = list(&db, &uid, &json!({"after":1}), &key)?;
+        let tail = list(&db, &uid, &json!({"after":1}), &key, c.origin)?;
         assert_eq!(tail["cursor"], 4);
         assert_eq!(tail["more"], false);
         assert_eq!(tail["items"][2]["deleted"], true);
         assert_eq!(tail["usedBytes"], 160);
         assert_eq!(
-            list(&db, &uid, &json!({"after":5}), &key)
+            list(&db, &uid, &json!({"after":5}), &key, c.origin)
                 .unwrap_err()
                 .status,
             409
         );
-        assert!(list(&db, &uid, &json!({"limit":0}), &key).is_err());
-        assert!(list(&db, &uid, &json!({"account":uid}), &key).is_err());
+        assert!(list(&db, &uid, &json!({"limit":0}), &key, c.origin).is_err());
+        assert!(list(&db, &uid, &json!({"account":uid}), &key, c.origin).is_err());
         Ok(())
     }
     #[test]

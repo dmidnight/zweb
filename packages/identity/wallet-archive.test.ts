@@ -1,8 +1,7 @@
 import {test,expect} from 'bun:test'
-import {seal,open,newStorageSecret,lockStorage,unlockStorage} from './wallet-archive.ts'
+import {seal,open} from './wallet-archive.ts'
 
-const payload={wallet:'a-private-identifier',text:'Unicode 🪻',secret:newStorageSecret()}
-const phrase='unique storage phrase 🔐'
+const payload={wallet:'a-private-identifier',text:'Unicode 🪻',secret:crypto.randomUUID()}
 const flip=(s:string)=>(s[0]==='A'?'B':'A')+s.slice(1)
 
 test('every pair restores a serialized archive, randomized per backup', async()=>{
@@ -45,21 +44,4 @@ test('archive size ceiling applies to serialized UTF-8 bytes',async()=>{
   await expect(seal(boundary+'x')).rejects.toThrow()
   await expect(seal('🪻'.repeat(524288))).rejects.toThrow()
   await expect(seal(undefined)).rejects.toThrow()
-})
-
-test('daily key wrapper binds wallet and password without disclosing wallet or key',async()=>{
-  const {wallet,secret}=payload
-  expect(newStorageSecret()).not.toEqual(secret)
-  const file=JSON.parse(JSON.stringify(await lockStorage(wallet,secret,phrase)))
-  expect(JSON.stringify(file)).not.toContain(wallet)
-  expect(JSON.stringify(file)).not.toContain(secret)
-  expect(await unlockStorage(wallet,file,phrase)).toEqual(secret)
-  await expect(lockStorage(wallet,'a',phrase)).rejects.toThrow()
-  await expect(lockStorage(wallet,secret,'weak')).rejects.toThrow()
-  await expect(unlockStorage('someone else',file,phrase)).rejects.toThrow()
-  await expect(unlockStorage(wallet,file,phrase+'!')).rejects.toThrow()
-  for(const patch of [{profile:'wrong'},{iterations:1},{salt:''},{iv:flip(file.iv)},
-    {ciphertext:flip(file.ciphertext)}]){
-    await expect(unlockStorage(wallet,{...file,...patch},phrase)).rejects.toThrow()
-  }
 })

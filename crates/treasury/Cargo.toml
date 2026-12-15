@@ -18,7 +18,7 @@ time={version="0.3.55",features=["parsing","formatting"]}
 libc="0.2"
 
 zweb-treasury-wallet={path="../treasury-wallet"}
-hpke={version="0.15.3",default-features=false,features=["alloc","chacha","x25519","getrandom"]}
+zweb-authority={path="../authority",default-features=false}
 
 [dev-dependencies]
 tempfile="3"

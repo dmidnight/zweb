@@ -55,33 +55,21 @@ use std::os::unix::fs::PermissionsExt;
 pub(crate) fn observer() -> Option<V> {
     let file = PathBuf::from(std::env::var_os("ZWEB_OBSERVER_JWK_FILE")?);
     let m = std::fs::symlink_metadata(&file).ok()?;
-    if !file.is_absolute() || !m.is_file() || m.permissions().mode() & 0o022 != 0 || m.len() > 2048
+    if !file.is_absolute() || !m.is_file() || m.permissions().mode() & 0o022 != 0 || m.len() > 4096
     {
         return None;
     }
     let mut bytes = Vec::new();
     std::fs::File::open(file)
         .ok()?
-        .take(2049)
+        .take(4097)
         .read_to_end(&mut bytes)
         .ok()?;
-    if bytes.len() > 2048 {
+    if bytes.len() > 4096 {
         return None;
     }
     let k: V = serde_json::from_slice(&bytes).ok()?;
-    if k != public_jwk(&k) || k["kty"] != "EC" || k["crv"] != "P-256" {
-        return None;
-    }
-    let mut raw = vec![4];
-    for coord in ["x", "y"] {
-        let b = unb64(text(&k[coord])).ok()?;
-        if b.len() != 32 || k[coord] != b64(&b) {
-            return None;
-        }
-        raw.extend(b);
-    }
-    p256::ecdsa::VerifyingKey::from_sec1_bytes(&raw).ok()?;
-    Some(k)
+    (k == public_jwk(&k) && valid_ml_dsa(&k)).then_some(k)
 }
 pub fn observer_ready() -> bool {
     observer().is_some()
@@ -226,7 +214,7 @@ pub(crate) fn evidence(s: &V, f: &V) -> Result<V> {
     )?;
     let receipt = json!({"profile":"zweb.vault.settlement/1","digest":s["digest"],"transaction":tx,"fee":f["fee"]});
     check(
-        verify_es256(
+        verify_ml_dsa(
             &s["observer"],
             canonical(&receipt).as_bytes(),
             text(&f["signature"]),
@@ -486,7 +474,7 @@ mod tests {
         let mut s = json!({"status":"exported","package":p,"digest":digest,"observer":public_jwk(&k),"handoffHeight":4_000_000});
         let tx = "ab".repeat(32);
         let body = json!({"profile":"zweb.vault.settlement/1","digest":digest,"transaction":tx,"fee":"23"});
-        let sig = sign_es256(&k, canonical(&body).as_bytes()).unwrap();
+        let sig = sign_ml_dsa(&k, canonical(&body).as_bytes()).unwrap();
         let f = json!({"transaction":tx,"fee":"23","signature":sig});
         let chain = json!({"height":4_000_001,"blockHash":"cd".repeat(32),"transaction":tx,"confirmations":10});
         let db = json!({});

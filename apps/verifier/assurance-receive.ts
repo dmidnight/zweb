@@ -1,7 +1,8 @@
 // Standalone recheck of the narrow checker certificate using only the
 // receiver's own request, runtime, trusted key pin and signed data file.
 // No dependency on a prover, wallet database, signer or network.
-import {createHash,createPublicKey,verify} from 'node:crypto'
+import {createHash} from 'node:crypto'
+import {validKey,verifyJwk} from '../../packages/pq/index.ts'
 import {readFileSync,statSync} from 'node:fs'
 import {fileURLToPath} from 'node:url'
 import type {FragmentRequest} from '../../packages/designer/fragment.ts'
@@ -23,12 +24,11 @@ function read<T>(path:string):T{
 type Report={body:{request:string,result:string,premises:string,proof?:unknown},signature:string,publicKey:JsonWebKey}
 export function receive(request:FragmentRequest,report:Report,pin:string){
   const {body,signature,publicKey}=report
-  if(publicKey.kty!=='EC'||publicKey.crv!=='P-256'||publicKey.d||hash(publicKey)!==pin)
+  if(!validKey(publicKey)||Object.keys(publicKey).length!==3||hash(publicKey)!==pin)
     throw Error('Untrusted checker')
   if(body.request!==hash(request)||body.result!=='pass'||body.premises!=='sat')
     throw Error('Check does not cover the receiver request')
-  const key=createPublicKey({key:{kty:publicKey.kty,crv:publicKey.crv,x:publicKey.x,y:publicKey.y},format:'jwk'})
-  if(!verify('sha256',bytes(body),{key,dsaEncoding:'ieee-p1363'},Buffer.from(signature,'base64url')))
+  if(!verifyJwk(publicKey,bytes(body),signature))
     throw Error('Checker signature is invalid')
   checkProof(request,body.proof)
   if(!request.scope)throw Error('Missing scope')

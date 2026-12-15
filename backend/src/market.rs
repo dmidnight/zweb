@@ -2,8 +2,8 @@
 //! approvals, order data, contact openings or holder identifiers.
 use crate::{
     common::*,
-    contact, custody,
-    dcx::{self, Issuer},
+    contact,
+    dcx::{self, sign, Issuer},
     governance::actors_at,
     marketpay,
     network::Network,
@@ -229,42 +229,16 @@ pub fn signable(v: &V) -> bool {
                     || u.scheme() == "http"
                         && matches!(u.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")))
         })
-        && key.as_object().is_some_and(|o| o.len() == 7)
-        && key["kty"] == "EC"
-        && key["crv"] == "P-256"
-        && key["use"] == "sig"
-        && key["alg"] == "ES256"
-        && key["kid"]
-            == format!(
-                "{origin}/api/dcx/jwks#{}",
-                b64(&sha256(
-                    format!("{}.{}", text(&key["x"]), text(&key["y"])).as_bytes()
-                ))
-            )
+        && dcx::jwk_for(key, origin).is_ok_and(|jwk| &jwk == key)
 }
 fn verify(v: &V) -> bool {
     let body = omit(v, &["signature"]);
     signable(&body)
-        && verify_es256(
+        && verify_ml_dsa(
             &body["key"],
             canonical(&body).as_bytes(),
             text(&v["signature"]),
         )
-}
-fn sign(issuer: &Issuer, data: &str) -> Result<String> {
-    let sig = if let Some(k) = issuer.signing.as_str() {
-        custody::sign_bytes("dcx", data.as_bytes(), k)?
-    } else {
-        sign_es256(&issuer.signing, data.as_bytes())?
-    };
-    check(
-        arr(&issuer.keys)
-            .last()
-            .is_some_and(|k| verify_es256(k, data.as_bytes(), &sig)),
-        503,
-        "Invalid issuer signature.",
-    )?;
-    Ok(sig)
 }
 fn resign(row: &mut V, issuer: &Issuer) -> Result<()> {
     let mut body = omit(&row["offer"], &["signature"]);
@@ -296,7 +270,7 @@ pub fn public(r: &Request) -> Result<V> {
         .strip_prefix("/api/market/status/")
         .ok_or_else(missing)?;
     let c = item(&db, CREDS, id)?;
-    Ok(json!({"id":id,"revoked":c["revoked"]}))
+    dcx::signed_status(r, id, "MarketStatus", json!({"revoked":c["revoked"]}))
 }
 pub fn search(r: &Request, node: Option<&Network>) -> Result<V> {
     if r.path == "/api/market/discover" {
@@ -458,7 +432,7 @@ fn issue(db: &mut V, user: &str, id: &str, issuer: &Issuer) -> Result<V> {
     let cid = uuid();
     let origin = &issuer.origin;
     let key = arr(&issuer.keys).last().ok_or_else(missing)?;
-    let header = json!({"typ":"vc+jwt","alg":"ES256","kid":key["kid"]});
+    let header = json!({"typ":"vc+jwt","alg":"ML-DSA-65","kid":key["kid"]});
     let mut body = json!({
  "@context":["https://www.w3.org/ns/credentials/v2",{"@vocab":format!("{origin}/api/market/vocabulary#")}],
  "type":["VerifiableCredential",kind],"id":format!("urn:uuid:{cid}"),"issuer":origin,"validFrom":start,"validUntil":until,
@@ -469,8 +443,8 @@ fn issue(db: &mut V, user: &str, id: &str, issuer: &Issuer) -> Result<V> {
     }
     let unsigned = format!(
         "{}.{}",
-        b64(header.to_string().as_bytes()),
-        b64(body.to_string().as_bytes())
+        b64(canonical(&header).as_bytes()),
+        b64(canonical(&body).as_bytes())
     );
     let jwt = format!("{}.{}", unsigned, sign(issuer, &unsigned)?);
     let credential = json!({"id":cid,"applicationId":id,"credentialType":kind,"organization":a["organization"],"issuedAt":start,"expiresAt":until,"jwt":jwt,"revoked":false});
@@ -877,15 +851,7 @@ mod tests {
     fn issuer() -> Issuer {
         let signing = gen_jwk();
         let origin = "https://issuer.example".to_string();
-        let mut key = public_jwk(&signing);
-        key["kid"] = json!(format!(
-            "{origin}/api/dcx/jwks#{}",
-            b64(&sha256(
-                format!("{}.{}", text(&key["x"]), text(&key["y"])).as_bytes()
-            ))
-        ));
-        key["alg"] = json!("ES256");
-        key["use"] = json!("sig");
+        let key = dcx::jwk_for(&signing, &origin).unwrap();
         Issuer {
             origin,
             keys: json!([key]),

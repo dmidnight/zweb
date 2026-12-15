@@ -1,9 +1,9 @@
 import {createHash,generateKeyPairSync,randomBytes,sign,randomUUID} from 'node:crypto'
-import {p256} from '@noble/curves/p256'
-import {bytesToHex} from '@noble/hashes/utils'
+export {signRequest,newSecret,publicKey} from './workload.ts'
 
 import type {Book} from '../packages/kernel/index.ts'
 import type {LiveState} from '../packages/kernel/live.ts'
+import {fixtureSigner} from './fixture-signature.ts'
 export type Fields = Record<string,unknown>
 export type Ticket = {requestId:string,options:{user?:{id:string},challenge:string}}
 const sha=(bytes:string|Buffer)=>createHash('sha256').update(bytes).digest()
@@ -16,13 +16,14 @@ const encode=(bytes:Buffer)=>bytes.toString('base64url')
 // Fixed CBOR shape for synthetic CTAP2 ES256 keys and none attestation.
 // No server encoder, authentication bypass or installed browser key is used.
 function authenticator(origin:string){
+  const device=fixtureSigner()
   const {privateKey,publicKey}=generateKeyPairSync('ec',{namedCurve:'P-256'})
   const {x,y}=publicKey.export({format:'jwk'})
   if(!x||!y)throw Error('Missing public coordinates')
   const cose=Buffer.concat([fromHex('a5010203262001215820'),Buffer.from(x,'base64url'),fromHex('225820'),Buffer.from(y,'base64url')])
   const raw=randomBytes(32),id=encode(raw)
   let userHandle=''
-  return ({requestId,options}:Ticket)=>{
+  return (kind:string,{requestId,options}:Ticket)=>{
     const create=!!options.user
     const client=Buffer.from(JSON.stringify({type:create?'webauthn.create':'webauthn.get',challenge:options.challenge,origin}))
     const authenticatorData=Buffer.concat([sha(new URL(origin).hostname),Buffer.from([create?69:5,0,0,0,0])])
@@ -37,19 +38,13 @@ function authenticator(origin:string){
       response.authenticatorData=encode(authenticatorData)
       response.signature=encode(sign('sha256',Buffer.concat([authenticatorData,sha(client)]),privateKey))
     }
-    return {requestId,response:{type:'public-key',id,rawId:id,response,clientExtensionResults:{}}}
+    const credential={type:'public-key',id,rawId:id,response,clientExtensionResults:{}}
+    const devicePublicKey=device.publicKey
+    const deviceSignature=device.sign(['zweb.device/1',origin,kind,requestId,options.challenge,credential,devicePublicKey])
+    return {requestId,response:credential,devicePublicKey,deviceSignature}
   }
 }
-export function signRequest(privateKey:string,origin:string,path:string,body:Fields){
-  const publicKey=bytesToHex(p256.getPublicKey(privateKey,true))
-  const expiresAt=new Date(Date.now()+90000).toISOString()
-  const fields=path==='/api/machine/command'?body:{...body,nonce:randomUUID()}
-  const digest=hash(['web5.machine.v1',origin,path,fields,expiresAt])
-  const signature=p256.sign(digest.slice(7),privateKey,{lowS:true}).toCompactHex()
-  return {...fields,proof:{type:'web5.machine.v1',userId:'machine:'+hash(publicKey).slice(7),publicKey,digest,origin,expiresAt,signature}}
-}
-
-type User={id:string,devices:{fingerprint:string}[]}
+type User={id:string,devices:{fingerprint:string,bindingFingerprint:string}[]}
 type Org={book:Book<LiveState>}
 type ResponseAt<P extends string>=P extends '/api/org/invite'?{token:string}:
   P extends '/api/org/read'|'/api/org/create'|'/api/org/join'|'/api/org/command'?Org:
@@ -72,7 +67,7 @@ export function client(origin:string){
   const auth=async<K extends string>(kind:K,fields:Fields={})=>{
     const url='/api/auth/'+kind
     const ticket=await post(url+'/options',fields)
-    return post(`/api/auth/${kind}/verify` as const,credential(ticket as Ticket))
+    return post(`/api/auth/${kind}/verify` as const,credential(kind,ticket as Ticket))
   }
   const signed=async<P extends string>(op:P,input:Fields)=>{
     const path=(op.startsWith('/')?op:'/api/org/'+op) as P extends `/${string}`?P:`/api/org/${P}`

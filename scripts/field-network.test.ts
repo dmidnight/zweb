@@ -17,6 +17,11 @@ test('preflight requires explicit distinct IP routes',()=>{
   expect(()=>plan({...request,seeds:[address('a'),address('c').replace('tcp','udp')]})).toThrow()
   expect(()=>plan({...request,privateKey:'bad'})).toThrow()
 })
+test('preflight accepts only native solo IDs and canonical digest encodings',()=>{
+  expect(()=>plan({...request,did:first.did.replace('did:zweb:solo:','did:example:')})).toThrow()
+  expect(()=>plan({...request,did:'did:zweb:solo:IQ'+request.head.slice(2)})).toThrow()
+  expect(()=>plan({...request,head:'IQ'+request.head.slice(2)})).toThrow()
+})
 test('each cold result must attest the intended peer and exact pinned head',()=>{
   expect(replies(p,response)).toEqual(routes)
   for(const bad of [{head:q.head},{routes:routes.slice(1)},{routes:[...routes].reverse()},

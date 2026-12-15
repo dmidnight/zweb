@@ -1,4 +1,4 @@
-//! Encrypted v1 snapshots shared with pre-migration wallet and signer volumes.
+//! Encrypted wallet and signer snapshots. Signing and MAC keys have separate namespaces.
 //! Synchronous transactions run on blocking service threads. No update is ever
 //! replayed after an ambiguous commit. Readers never regenerate missing keys.
 use crate::common::*;
@@ -297,25 +297,46 @@ impl Store {
         })
     }
     pub fn read_key(&self, name: &str) -> Result<V> {
-        require(
-            !name.is_empty() && name.len() <= 512,
-            "Invalid signing key name",
-        )?;
+        let key = self.read_key_with("zweb.ml-dsa-65/1", name, gen_jwk)?;
+        signing_public_jwk(&key)?;
+        Ok(key)
+    }
+    pub fn read_mac_key(&self, name: &str) -> Result<Secret> {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+        let invalid = || err(503, "Invalid MAC key.");
+        let V::String(encoded) =
+            self.read_key_with("zweb.hmac-sha256/1", name, || V::String(token(32)))?
+        else {
+            return Err(invalid());
+        };
+        let encoded = Zeroizing::new(encoded);
+        let mut raw = Zeroizing::new([0u8; 32]);
+        if encoded.len() != 43
+            || URL_SAFE_NO_PAD
+                .decode_slice(encoded.as_bytes(), raw.as_mut())
+                .ok()
+                != Some(32)
+            || *raw == [0; 32]
+        {
+            return Err(invalid());
+        }
+        Ok(raw)
+    }
+    fn read_key_with(
+        &self,
+        namespace: &str,
+        name: &str,
+        generate: impl FnOnce() -> V,
+    ) -> Result<V> {
+        require(!name.is_empty() && name.len() <= 512, "Invalid key name")?;
+        let name = format!("{namespace}/{name}");
         self.run(true, |rec| {
-            if let Some(hit) = find(&rec["keys"], "name", name) {
+            if let Some(hit) = find(&rec["keys"], "name", &name) {
                 return Ok((hit["key"].clone(), false));
             }
-            let key = gen_jwk();
+            let key = generate();
             push(&mut rec["keys"], json!({"name":name,"key":key}));
             Ok((key, true))
-        })
-    }
-    pub fn read_public_key(&self, name: &str) -> Result<V> {
-        self.run(false, |rec| {
-            let key = find(&rec["keys"], "name", name)
-                .map(|entry| public_jwk(&entry["key"]))
-                .unwrap_or_default();
-            Ok((key, false))
         })
     }
 }
@@ -470,7 +491,7 @@ fn recover_with(
     let mut record = unseal(&secret, &bytes)?;
     let state = &mut record["state"];
     require(
-        state["profile"] == "web5-wallet/1",
+        state["profile"] == "zweb.wallet/1",
         "Wrong deployment profile",
     )?;
     let digest = format!("sha256:{}", hex::encode(sha256(&bytes)));
@@ -556,12 +577,40 @@ mod tests {
         assert!(unseal(&db.secret, &corrupt).is_err());
     }
     #[test]
+    fn key_namespaces_isolate_purposes_and_corruption_fails_closed() -> Result<()> {
+        let dir = fixture();
+        let store = Store::open(dir.path(), "", "")?;
+        let prior = json!({"name":"issuer","key":{"kty":"EC"}});
+        store.run(true, |snapshot| {
+            snapshot["keys"] = json!([prior]);
+            Ok(((), true))
+        })?;
+        let issuer = store.read_key("issuer")?;
+        assert!(valid_ml_dsa(&public_jwk(&issuer)));
+        let _ = store.read_mac_key("issuer")?;
+        store.run(true, |snapshot| {
+            let keys = &mut snapshot["keys"];
+            assert_eq!(keys[0], prior);
+            assert_eq!(keys[1]["name"], "zweb.ml-dsa-65/1/issuer");
+            assert_eq!(keys[2]["name"], "zweb.hmac-sha256/1/issuer");
+            keys[1]["key"]["priv"] = json!(token(32));
+            keys[2]["key"] = json!(token(31));
+            Ok(((), true))
+        })?;
+        assert!(store.read_key("issuer").is_err());
+        assert!(store.read_mac_key("issuer").is_err());
+        assert!(store.read_key("").is_err());
+        Ok(())
+    }
+    #[test]
     fn serialized_updates_rollback_and_keyring() {
         let d = fixture();
         let store = Store::open(d.path(), "", "").unwrap();
         let key = store.read_key("journal").unwrap();
-        assert!(store.read_public_key("journal").unwrap()["d"].is_null());
-        assert_ne!(store.read_key("other").unwrap()["d"], key["d"]);
+        assert!(valid_ml_dsa(&public_jwk(&key)));
+        assert_ne!(store.read_key("other").unwrap()["priv"], key["priv"]);
+        let mac = store.read_mac_key("journal").unwrap();
+        assert_ne!(b64(mac.as_ref()), text(&key["priv"]));
         assert!(store.read().unwrap().is_null());
         store
             .update(|s| {
@@ -593,7 +642,15 @@ mod tests {
         drop(second);
         let bytes = fs::read(d.path().join("realm.sqlite")).unwrap();
         let data = String::from_utf8_lossy(&bytes);
-        assert!(!data.contains("private-marker") && !data.contains(text(&key["d"])));
+        assert!(!data.contains("private-marker") && !data.contains(text(&key["priv"])));
+        assert!(!data.contains(&b64(mac.as_ref())));
+        assert_eq!(
+            Store::open(d.path(), "", "")
+                .unwrap()
+                .read_mac_key("journal")
+                .unwrap(),
+            mac
+        );
         assert_eq!(
             Store::open(d.path(), "", "")
                 .unwrap()
@@ -612,7 +669,7 @@ mod tests {
         let target = d.path().join("target");
         let k = "ff".repeat(32);
         let source = Store::open(d.path(), "", &k).unwrap();
-        source.update(|s|{*s=json!({"profile":"web5-wallet/1","auth":{"sessions":["secret"],"approvals":["approval"],"users":[{"id":"person"}]}}); Ok(())}).unwrap();
+        source.update(|s|{*s=json!({"profile":"zweb.wallet/1","auth":{"sessions":["secret"],"approvals":["approval"],"users":[{"id":"person"}]}}); Ok(())}).unwrap();
         let run = |action: &str, pin: &str, fence: &str| {
             recover_with(action, &file, d.path(), "", &k, |key| match key {
                 "WEB5_RESTORE_DIR" => target.to_str().unwrap().into(),

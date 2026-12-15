@@ -18,7 +18,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     && install -m 0755 crates/proofs/target/release/zweb-proofs /usr/local/bin/zweb-proofs
 COPY crates/identity crates/identity
 COPY crates/authority crates/authority
-COPY crates/hybrid-signature crates/hybrid-signature
+COPY crates/signature crates/signature
 COPY crates/discovery crates/discovery
 COPY backend backend
 COPY db db

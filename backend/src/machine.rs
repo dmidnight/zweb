@@ -1,24 +1,18 @@
 // Worker requests use their own identity and never a browser cookie.
 use crate::{common::*, delegation, dispatch, journal, kernel, witness, work};
-use p256::ecdsa::{signature::Signer, Signature, SigningKey};
-use p256::elliptic_curve::Generate;
 use std::{fs::OpenOptions, io::Write};
 const COMMAND: &str = "/api/machine/command";
 const OFFERS: &str = "/api/machine/offers";
 const CONTEXT: &str = "/api/machine/context";
 const EFFECTS: &str = "/api/machine/effects";
 const DENIED: &str = "Workload unavailable.";
-fn public(key: &SigningKey) -> String {
-    hex::encode(key.verifying_key().to_sec1_point(true).as_bytes())
-}
 pub fn keygen(path: &Path) -> Result<V> {
-    let key = SigningKey::generate();
-    let public_key = public(&key);
-    let identity = json!({"id":delegation::machine_id(&public_key),"publicKey":public_key});
-    let secret = merge(
-        &identity,
-        &json!({"privateKey":hex::encode(key.to_bytes())}),
-    );
+    let key = gen_jwk();
+    let public_key = text(&key["pub"]);
+    let identity = json!({"id":delegation::machine_id(public_key),"publicKey":public_key});
+    // The worker journal has independent random key material. Never reuse
+    // the ML-DSA seed for encryption.
+    let secret = merge(&identity, &json!({"privateKey":key,"journalKey":token(32)}));
     let mut opts = OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
@@ -34,26 +28,22 @@ pub fn keygen(path: &Path) -> Result<V> {
         .map_err(|_| err(500, "Failed to persist private key."))?;
     Ok(identity)
 }
-pub fn sign_request(private_key: &str, origin: &str, path: &str, body: &V) -> Result<V> {
-    let key = hex::decode(private_key)
-        .ok()
-        .filter(|v| v.len() == 32)
-        .and_then(|v| SigningKey::from_slice(&v).ok())
-        .ok_or_else(|| err(422, "Invalid workload key."))?;
+pub fn sign_request(key: &V, origin: &str, path: &str, body: &V) -> Result<V> {
     require(
-        body.is_object() && body.get("proof").is_none(),
+        matches!(path, COMMAND | OFFERS | CONTEXT | EFFECTS)
+            && body.is_object()
+            && body.get("proof").is_none(),
         "Invalid request fields.",
     )?;
-    let public_key = public(&key);
+    let public_key = text(&key["pub"]);
     let expiry = iso(millis() + 90000);
     let mut fields = body.clone();
     if path != COMMAND {
         fields["nonce"] = json!(uuid());
     }
-    let signed = json!(["web5.machine.v1", origin, path, fields, expiry]);
-    let signature: Signature = key.sign(canonical(&signed).as_bytes());
-    let signature = hex::encode(signature.normalize_s().to_bytes());
-    fields["proof"] = json!({"type":"web5.machine.v1","userId":delegation::machine_id(&public_key),
+    let signed = json!(["zweb.machine/1", origin, path, fields, expiry]);
+    let signature = sign_ml_dsa(key, canonical(&signed).as_bytes())?;
+    fields["proof"] = json!({"type":"zweb.machine/1","userId":delegation::machine_id(public_key),
         "publicKey":public_key,"digest":hash(&signed),"origin":origin,"expiresAt":expiry,"signature":signature});
     Ok(fields)
 }
@@ -186,19 +176,20 @@ mod tests {
         let public = keygen(&target)?;
         assert!(keygen(&target).is_err());
         assert!(public.get("privateKey").is_none());
+        assert!(public.get("journalKey").is_none());
+        assert_eq!(text(&public["publicKey"]).len(), 2603);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(target.metadata().unwrap().permissions().mode() & 0o077, 0);
         }
         let key: V = serde_json::from_slice(&std::fs::read(&target).unwrap()).unwrap();
+        assert_ne!(key["journalKey"], key["privateKey"]["priv"]);
+        assert_eq!(key["privateKey"]["pub"], public["publicKey"]);
         let origin = "https://issuer.invalid";
-        let read = sign_request(
-            text(&key["privateKey"]),
-            origin,
-            OFFERS,
-            &json!({"realm":"r"}),
-        )?;
+        assert!(sign_request(&key["privateKey"], origin, "/api/org/command", &json!({})).is_err());
+        assert!(sign_request(&key["privateKey"], origin, COMMAND, &json!({"proof":null})).is_err());
+        let read = sign_request(&key["privateKey"], origin, OFFERS, &json!({"realm":"r"}))?;
         let proof = &read["proof"];
         let body = omit(&read, &["proof"]);
         assert_eq!(proof["userId"], public["id"]);
@@ -213,14 +204,16 @@ mod tests {
             delegation::verify_proof(proof, origin, OFFERS, &body, text(&proof["expiresAt"]))
                 .is_err()
         );
-        assert!(delegation::verify_proof(
-            proof,
-            origin,
-            OFFERS,
-            &merge(&body, &json!({"realm":"other"})),
-            &now()
-        )
-        .is_err());
+        assert!(
+            delegation::verify_proof(
+                proof,
+                origin,
+                OFFERS,
+                &merge(&body, &json!({"realm":"other"})),
+                &now()
+            )
+            .is_err()
+        );
         Ok(())
     }
     #[test]
@@ -229,10 +222,11 @@ mod tests {
         let owner = json!({"id":"human","kind":"person","roles":["owner"]});
         let mut state = json!({"governance":{"actors":[owner]},"work":{"missions":[{"id":"m","tasks":[{"id":"t","cap":10}]}]}});
         let ctx = json!({"actor":owner,"now":now()});
-        let grant =
-            |k: &str| sign_request(k, origin, COMMAND, &json!({})).unwrap()["proof"].clone();
-        let parent = grant(&"01".repeat(32));
-        let child = grant(&"02".repeat(32));
+        let parent_key = gen_jwk();
+        let child_key = gen_jwk();
+        let grant = |k: &V| sign_request(k, origin, COMMAND, &json!({})).unwrap()["proof"].clone();
+        let parent = grant(&parent_key);
+        let child = grant(&child_key);
         let parent_cmd = json!({"type":"delegate.grant","controller":"human","kind":"agent","name":"worker","provider":"test",
             "publicKey":parent["publicKey"],"roles":["developer"],"expiresAt":iso(millis()+100000),
             "scope":{"missionIds":["m"],"caseIds":[],"actions":["work.claim","work.submit"],"maxCost":10}});
@@ -249,15 +243,13 @@ mod tests {
         assert_eq!(actor["id"], child["userId"]);
         let cmd = json!({"type":"work.claim","missionId":"m","taskId":"t"});
         let fields = json!({"cmd":cmd,"head":"h","id":"req","realm":"r"});
-        let signed = sign_request(&"02".repeat(32), origin, COMMAND, &fields)?;
+        let signed = sign_request(&child_key, origin, COMMAND, &fields)?;
         let machine_ctx = merge(&signed, &json!({"actor":actor,"now":now()}));
         assert!(!delegation::apply(&mut state, &cmd, &machine_ctx)?);
-        assert!(delegation::assert_scope(
-            &state,
-            &actor,
-            &merge(&cmd, &json!({"missionId":"other"}))
-        )
-        .is_err());
+        assert!(
+            delegation::assert_scope(&state, &actor, &merge(&cmd, &json!({"missionId":"other"})))
+                .is_err()
+        );
         state["work"]["missions"][0]["tasks"][0] =
             json!({"lease":{"actor":actor["id"]},"status":"running","fence":1});
         delegation::apply(

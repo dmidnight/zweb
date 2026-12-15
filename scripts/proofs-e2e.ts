@@ -8,7 +8,6 @@ import {launchLocal,type LocalService} from './local.ts'
 const root=await mkdtemp(join(tmpdir(),'age-proof-'))
 const path=(s:string)=>join(root,s+'.json')
 const birthDate='1990-03-07'
-const phrase=crypto.randomUUID()
 function issuer(op:string,out:string,input?:object){
  const proc=Bun.spawnSync([process.execPath,'scripts/proofs.ts',op,join(root,'issuer'),path(out)],{stdin:input?Buffer.from(JSON.stringify(input)):'ignore',timeout:150000})
  assert.equal(proc.exitCode,0,proc.stderr.toString())
@@ -28,7 +27,13 @@ async function standaloneService(){
  const output=await Bun.build({entrypoints:['main.tsx'],target:'browser',
   plugins:[{name:'standalone',setup(b){b.onResolve({filter:/^main.tsx$/},()=>({path:'main.tsx',namespace:'boot'}))
   b.onLoad({filter:/.*/,namespace:'boot'},()=>({
-   contents:"import {createRoot} from 'react-dom/client';import Proofs from './apps/console/src/Proofs.tsx';createRoot(document.body).render(<Proofs user={{id:'local'}}/>)",
+   contents:`import {createRoot} from 'react-dom/client'
+    import Proofs from './apps/console/src/Proofs.tsx'
+    import {restoreStorage} from './apps/console/src/device-keys.ts'
+    const random=()=>crypto.getRandomValues(new Uint8Array(32)).toBase64({alphabet:'base64url',omitPadding:true})
+    const id=random()
+    await restoreStorage(id,random())
+    createRoot(document.body).render(<Proofs user={{id}}/>)`,
    loader:'tsx',resolveDir:process.cwd()}))}}]})
  const script=output.outputs.find(f=>f.path.endsWith('.js'))
  assert(script)
@@ -69,17 +74,21 @@ try{
  await click(h,'Enroll')
  await load(h,'Issuer offer','offer')
  await field(h,'Trusted issuer fingerprint').fill(pin)
- await field(h,'File passphrase').fill(phrase)
- await field(h,'Repeat passphrase').fill(phrase)
+ assert.equal(await h.locator('input[type="password"]').count(),0)
  await click(h,'Create blinded response')
  await save(h,'private-state')
  await save(h,'issuer-response')
  const response=await Bun.file(path('issuer-response')).json()
  issuer('issue','issued',{response,birthDate,validUntil:new Date(Date.now()+86400000).toISOString().slice(0,10)})
+ await click(v,'Accept credential')
+ await load(v,'Issued response','issued')
+ await load(v,'Encrypted state','private-state')
+ await click(v,'Seal credential')
+ await v.getByText(/Could not complete this step/).waitFor()
  await click(h,'Accept credential')
  await load(h,'Issued response','issued')
  await load(h,'Encrypted state','private-state')
- await field(h,'File passphrase').fill(phrase)
+ assert.equal(await h.locator('input[type="password"]').count(),0)
  await click(h,'Seal credential')
  await save(h,'private-credential')
  async function challenge(){
@@ -95,8 +104,16 @@ try{
  await load(h,'Verifier request','age-request')
  await field(h,'Expected verifier origin').fill(service.url)
  await click(h,'Review request')
+ const encrypted=await Bun.file(path('private-credential')).json()
+ assert.deepEqual(Object.keys(encrypted).sort(),['ciphertext','iv','profile'])
+ assert.equal(encrypted.profile,'zweb.age.file/1')
+ encrypted.ciphertext=(encrypted.ciphertext[0]==='a'?'b':'a')+encrypted.ciphertext.slice(1)
+ await Bun.write(path('tampered'),JSON.stringify(encrypted))
+ await load(h,'Encrypted credential','tampered')
+ await click(h,'Generate proof')
+ await h.getByText(/Could not complete this step/).waitFor()
  await load(h,'Encrypted credential','private-credential')
- await field(h,'File passphrase').fill(phrase)
+ assert.equal(await h.locator('input[type="password"]').count(),0)
  await click(h,'Generate proof')
  await save(h,'age-proof')
  await load(v,'Holder presentation','age-proof')
@@ -106,7 +123,7 @@ try{
  await load(v,'Holder presentation','age-proof')
  await click(v,'Verify proof')
  await v.getByText(/Could not complete this step/).waitFor()
- for(const secret of [birthDate,phrase,'19900307','master_secret\"\: \"']){
+ for(const secret of [birthDate,'19900307','master_secret\"\: \"']){
   assert(!messages.join('\n').includes(secret))
   assert(!(await Bun.file(path('age-proof')).text()).includes(secret))
  }

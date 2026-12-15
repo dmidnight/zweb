@@ -727,7 +727,6 @@ dependencies = [
  "curve25519-dalek-derive",
  "digest 0.11.3",
  "fiat-crypto",
- "rand_core 0.10.1",
  "rustc_version",
  "subtle",
  "zeroize",
@@ -878,7 +877,6 @@ version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29fcf32e6c73d1079f83ab4d782de2d81620346a5f38c6237a86a22f8368980a"
 dependencies = [
- "pkcs8",
  "signature",
 ]
 
@@ -890,10 +888,7 @@ checksum = "6ebaa1a2bf1290ab3bfe5a7b771d050ebffab2711c19a81691c683a5144a25de"
 dependencies = [
  "curve25519-dalek",
  "ed25519",
- "rand_core 0.10.1",
- "serde",
  "sha2 0.11.3",
- "signature",
  "subtle",
  "zeroize",
 ]
@@ -916,7 +911,6 @@ dependencies = [
  "digest 0.11.3",
  "ff",
  "group",
- "hkdf 0.13.0",
  "hybrid-array",
  "pem-rfc7468",
  "pkcs8",
@@ -1422,25 +1416,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6303bc9732ae41b04cb554b844a762b4115a61bfaa81e3e83050991eeb56863f"
 dependencies = [
  "digest 0.11.3",
-]
-
-[[package]]
-name = "hpke"
-version = "0.15.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3b4701beb608543585b5bfe6bb8e8b3cad9ed9164146917f438d40bd02878b38"
-dependencies = [
- "aead 0.6.1",
- "aes-gcm 0.11.1",
- "curve25519-dalek",
- "getrandom 0.4.4",
- "hkdf 0.13.0",
- "hybrid-array",
- "rand_core 0.10.1",
- "sha2 0.11.3",
- "subtle",
- "x25519-dalek",
- "zeroize",
 ]
 
 [[package]]
@@ -2423,6 +2398,7 @@ dependencies = [
  "keccak",
  "kem",
  "module-lattice",
+ "pkcs8",
  "rand_core 0.10.1",
  "sha3",
  "shake",
@@ -2717,6 +2693,19 @@ dependencies = [
  "redox_syscall",
  "smallvec",
  "windows-link 0.2.1",
+]
+
+[[package]]
+name = "pasta_curves"
+version = "0.6.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e4600446f600184497beb7dbe6edfc7a6edb5c999a75f4fd4808f4757063152f"
+dependencies = [
+ "ff",
+ "group",
+ "rand 0.10.5",
+ "static_assertions",
+ "subtle",
 ]
 
 [[package]]
@@ -4317,10 +4306,13 @@ dependencies = [
  "ciborium",
  "ed25519-dalek",
  "hex",
+ "hkdf 0.12.4",
  "hmac 0.12.1",
- "hpke",
  "libc",
+ "ml-dsa",
+ "ml-kem",
  "p256",
+ "pasta_curves",
  "postgres",
  "rand 0.8.8",
  "regex",
@@ -4351,10 +4343,10 @@ name = "web5-identity"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
- "curve25519-dalek",
- "ed25519-dalek",
+ "ml-dsa",
  "serde_json",
  "sha2 0.10.9",
+ "zeroize",
 ]
 
 [[package]]
@@ -4652,20 +4644,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
-name = "x-wing"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "01576e56599d01d75c5efcd5b30fa5de29e776f5a225e43fbf8c92c7302d4c8b"
-dependencies = [
- "kem",
- "ml-kem",
- "sha3",
- "shake",
- "x25519-dalek",
- "zeroize",
-]
-
-[[package]]
 name = "x25519-dalek"
 version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4845,20 +4823,6 @@ name = "zeroize"
 version = "1.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
-dependencies = [
- "zeroize_derive",
-]
-
-[[package]]
-name = "zeroize_derive"
-version = "1.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3c50655cbb0fe3fc43170059e702f1ce5e19b84cec58dc87b037a09935c2f328"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
 
 [[package]]
 name = "zerotrie"
@@ -4904,11 +4868,10 @@ name = "zweb-authority"
 version = "0.1.0"
 dependencies = [
  "aes-gcm 0.10.3",
- "base64 0.22.1",
- "ed25519-dalek",
  "hex",
  "hkdf 0.12.4",
  "libc",
+ "ml-kem",
  "rand 0.8.8",
  "serde",
  "serde_json",
@@ -4916,13 +4879,10 @@ dependencies = [
  "tempfile",
  "time",
  "url",
- "web5-identity",
- "x-wing",
- "x25519-dalek",
  "zcash_address",
  "zcash_protocol",
  "zeroize",
- "zweb-hybrid-signature",
+ "zweb-signature",
 ]
 
 [[package]]
@@ -4939,10 +4899,9 @@ dependencies = [
 ]
 
 [[package]]
-name = "zweb-hybrid-signature"
+name = "zweb-signature"
 version = "0.1.0"
 dependencies = [
- "ed25519-dalek",
  "ml-dsa",
  "zeroize",
 ]

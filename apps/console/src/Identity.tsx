@@ -111,7 +111,7 @@ function Controls({record,onChange}:{record:IdentityRecord|null,onChange:(data:P
           <p>Export your history to preserve the old key for checking earlier signatures. Rotation cannot recover a lost key.</p>
         </>:<>
           <p>Anyone who can reach <b>{location.origin}</b> and knows the URL can read and save your DID and public key. Reusing this DID lets others link your activity.</p>
-          <p>The host controls what resolves and manages the signing key. Your passkey authorizes publication. Your name and passkey stay out of the document.</p>
+          <p>The host serves the document and manages its signing key. Approve publication with your passkey and this browser’s wallet key. Your name and passkey stay private.</p>
           {location.hostname==='localhost'&&<p className="did-warning">Development only. This address uses localhost. You cannot move this DID to another domain.</p>}
         </>}
         {error&&<p role="alert">{error}</p>}
@@ -146,7 +146,7 @@ export default function Identity({user}:{user:{id:string}}){
   const local=record?.local??location.hostname==='localhost'
   const active=record?.history.find(k=>k.version===record.version)
   return <div className="stack did-page">
-    <div><div className="eyebrow">Personal wallet</div><h1>Web compatibility</h1><a href="#/identity">Return to portable identities</a></div>
+    <div><div className="eyebrow">Personal wallet</div><h1>Hosted identity</h1><a href="#/identity">Return to portable identities</a></div>
     {error?<div role="alert">{error} <button className="btn" onClick={()=>retry(n=>n+1)}>Retry</button></div>
     :record===undefined?<p role="status">Loading identity…</p>:<>
       <section className="card stack">
@@ -168,13 +168,14 @@ export default function Identity({user}:{user:{id:string}}){
           </div>
           <Resolution key={record.version} record={record}/>
           <div className="stack did-key">
-            <h3><KeyRound size={17}/> Current signing key · P-256</h3>
+            <h3><KeyRound size={17}/> Current signing key · ML-DSA-65</h3>
             <code>{active?.kid}</code>
+            {active&&<p>Public key fingerprint <code>{hash(active.publicKeyJwk)}</code></p>}
             <p>The wallet service manages this key. Rotating it updates the document at the same address. The domain operator controls what others see.</p>
           </div>
         </>:<>
           <p>A decentralized identifier (DID) points to a document with your public signing key. You can replace the key and keep the same identifier while this host serves the document.</p>
-          <p>Publishing is optional. This host manages your signing key. Anyone who knows your DID can link its uses and read the document if they can reach the host.</p>
+          <p>Publishing is optional. This host manages your ML-DSA-65 signing key. Anyone who knows your DID can link its uses and read the document if they can reach the host.</p>
         </>}
       </section>
       {record&&<>
@@ -188,7 +189,7 @@ export default function Identity({user}:{user:{id:string}}){
       </>}
       <section className="card stack">
         <h2><ShieldCheck size={19}/> Other wallet keys</h2>
-        <p><a href="#/security">Passkeys</a> sign you in and approve changes. Add a backup before removing an old passkey.</p>
+        <p><a href="#/security">Passkeys</a> confirm your presence. This browser’s wallet key signs changes. Save a recovery kit before clearing browser data.</p>
         <p><a href="#/federation">Exchange</a> uses separate keys. A did:jwk embeds its public key, so replacing that key changes the identifier. Rotating your wallet DID key leaves exchange keys and existing credentials unchanged.</p>
       </section>
     </>}

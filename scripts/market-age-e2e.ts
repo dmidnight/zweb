@@ -6,6 +6,9 @@ import {tmpdir} from 'node:os'
 import {chromium,type Browser,type Page} from 'playwright'
 import {hash} from '../packages/kernel/index.ts'
 import {launchLocal,type LocalService} from './local.ts'
+import {browserProof} from './test-device.ts'
+const optimized=Bun.argv.includes('--optimized')
+const binary=join(import.meta.dir,'../backend/target',optimized?'release':'debug','web5')
 const base='/api/market/'
 const errors:string[]=[]
 const button=(page:Page,name:string)=>page.getByRole('button',{name,exact:true})
@@ -49,14 +52,14 @@ async function approved(page:Page,path:string,body:Body){
   const ticket=await ok<{requestId:string,options:PublicKeyCredentialRequestOptionsJSON}>(page,'/api/auth/approve/options',{digest})
   const response=await page.evaluate(async opts=>(await navigator.credentials.get({
     publicKey:PublicKeyCredential.parseRequestOptionsFromJSON(opts)}) as PublicKeyCredential).toJSON(),ticket.options)
-  const {approvalId}=await ok<{approvalId:string}>(page,'/api/auth/approve/verify',{requestId:ticket.requestId,response})
+  const proof=await browserProof(page,'approve',ticket.requestId,ticket.options.challenge,response)
+  const {approvalId}=await ok<{approvalId:string}>(page,'/api/auth/approve/verify',{requestId:ticket.requestId,response,...proof})
   return post(page,path,{...body,approvalId})
 }
 const traffic:string[]=[]
 const root=await mkdtemp(join(tmpdir(),'age-proof-'))
 const path=(s:string)=>join(root,s+'.json')
 const birthDate='1990-03-07'
-const phrase=crypto.randomUUID()
 function issuer(op:string,out:string,input?:object){
  const proc=Bun.spawnSync([process.execPath,'scripts/proofs.ts',op,join(root,'issuer'),path(out)],{stdin:input?Buffer.from(JSON.stringify(input)):'ignore',timeout:150000})
  assert.equal(proc.exitCode,0,proc.stderr.toString())
@@ -89,7 +92,7 @@ try{
   snapshot('active')
   const dist=join(dir,'console')
   await cp(join(import.meta.dir,'../apps/console/dist'),dist,{recursive:true})
-  service=await launchLocal({port:0,build:false,dataDir:join(dir,'wallet'),reuse:false,
+  service=await launchLocal({port:0,binary,build:false,dataDir:join(dir,'wallet'),reuse:false,
     env:{PATH:process.env.PATH,HOME:dir,TMPDIR:dir,WEB5_STATIC_DIR:dist,
       WEB5_ZEBRA_RPC_URL:rpc,WEB5_ZEBRA_COOKIE_FILE:join(dir,'rpc.cookie'),
       WEB5_ORCHARD_SOCKET:join(dir,'orchard.sock'),ZWEB_LISTING_ZATS:'10000',
@@ -134,8 +137,7 @@ try{
  await click(h,'Enroll')
  await load(h,'Issuer offer','offer')
  await field(h,'Trusted issuer fingerprint').fill(pin)
- await field(h,'File passphrase').fill(phrase)
- await field(h,'Repeat passphrase').fill(phrase)
+ assert.equal(await h.locator('input[type="password"]').count(),0)
  await click(h,'Create blinded response')
  await save(h,'private-state')
  await save(h,'issuer-response')
@@ -144,7 +146,7 @@ try{
  await click(h,'Accept credential')
  await load(h,'Issued response','issued')
  await load(h,'Encrypted state','private-state')
- await field(h,'File passphrase').fill(phrase)
+ assert.equal(await h.locator('input[type="password"]').count(),0)
  await click(h,'Seal credential')
  await save(h,'private-credential')
   await market(h)
@@ -158,7 +160,7 @@ try{
   assert.equal(policy.audience,url)
   await field(h,'Trusted age issuer fingerprint').fill(pin)
   await load(h,'Age credential','private-credential')
-  await field(h,'Credential passphrase').fill(phrase)
+  assert.equal(await h.locator('input[type="password"]').count(),0)
   const [proof,confirmed]=await Promise.all([h.waitForRequest(url+base+'age/confirm'),run(h,'age/confirm','Submit age proof')])
   assert.equal(confirmed.status,'eligible')
   const {presentation}=proof.postDataJSON()
@@ -176,7 +178,7 @@ try{
   const issuerView=await ok<Body>(owner,base+'status')
   const raw=JSON.stringify([issuerView,claim])
   assert.ok(!raw.includes(JSON.stringify(presentation)),'Retained proof visible to administrator')
-  for(const secret of [birthDate,birthDate.replaceAll('-',''),phrase,'"privateKey":','"birthDate":','"linkSecret":']){
+  for(const secret of [birthDate,birthDate.replaceAll('-',''),'"privateKey":','"birthDate":','"linkSecret":']){
     assert.ok(!raw.includes(secret)&&!traffic.some(v=>v.includes(secret)),'Private input disclosed')
   }
   assert.deepEqual(errors,[])

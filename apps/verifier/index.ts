@@ -1,10 +1,11 @@
 #!/usr/bin/env bun
 /**
- * Standalone local integrity verifier. Uses only Node's standard library and a
- * caller-provided file. It has no knowledge of the server or its key storage.
+ * Offline journal integrity verifier. The trusted Rust ML-DSA-65 verifier
+ * ships with the application. The file supplies only untrusted data.
  */
-import { createHash, createPublicKey, verify as verifySignature } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import { readFileSync, statSync } from 'node:fs'
+import { validKey, verifyJwk, type PublicKey } from '../../packages/pq/index.ts'
 
 
 const MAX_BYTES = 64 * 1024 * 1024
@@ -49,13 +50,19 @@ export function parseExport(source:string):unknown {
   return data
 }
 
+// Match the runtime's signed JSON. Array-index property names precede the
+// UTF-16-sorted names, including "01" and the reserved index 2^32 - 1.
+function indexOrder(name:string) {
+  const n=Number(name)>>>0
+  return String(n)===name ? n : 0xffffffff
+}
 function canonical(value:unknown, depth = 0):string {
   requireCondition(depth <= MAX_DEPTH, 'Excessive nesting')
   if (Array.isArray(value)) {
     return '[' + value.map(v => canonical(v, depth + 1)).join(',') + ']'
   }
   if (object(value)) {
-    return '{' + Object.keys(value).sort().map(key =>
+    return '{' + Object.keys(value).sort((a,b)=>indexOrder(a)-indexOrder(b)||(a<b?-1:a>b?1:0)).map(key =>
       canonical(key, depth + 1) + ':' + canonical(value[key], depth + 1)).join(',') + '}'
   }
   if (typeof value === 'string') requireCondition(value.isWellFormed(), 'Invalid Unicode')
@@ -70,17 +77,8 @@ function hash(bytes:string) {
   return 'sha256:' + createHash('sha256').update(bytes).digest('hex')
 }
 
-function decode(value:unknown, size:number, label:string) {
-  requireCondition(text(value) && value.length === Math.ceil(size * 4 / 3), 'Invalid ' + label)
-  const raw = Buffer.from(value, 'base64url')
-  requireCondition(raw.length === size && raw.toString('base64url') === value, 'Invalid ' + label)
-  return raw
-}
-
-function checkSignature(key:import("node:crypto").KeyObject, bytes:string, encoded:unknown, label:string) {
-  const signature = decode(encoded, 64, label)
-  requireCondition(verifySignature('sha256', Buffer.from(bytes),
-    { key, dsaEncoding: 'ieee-p1363' }, signature), 'Invalid ' + label)
+function checkSignature(key:PublicKey, bytes:string, encoded:unknown, label:string) {
+  requireCondition(text(encoded) && verifyJwk(key, Buffer.from(bytes), encoded), 'Invalid ' + label)
 }
 
 export function verifyExport(data:unknown, { fingerprint, head }:{fingerprint?:string,head?:string} = {}) {
@@ -89,27 +87,28 @@ export function verifyExport(data:unknown, { fingerprint, head }:{fingerprint?:s
     'Unknown unsigned export field')
   requireCondition(text(data.realm), 'Missing realm')
   const jwk = data.publicKey
-  requireCondition(object(jwk) && jwk.kty === 'EC' && jwk.crv === 'P-256' && !Object.hasOwn(jwk, 'd'),
-    'Expected a public P-256 key')
-  decode(jwk.x, 32, 'public key coordinate')
-  decode(jwk.y, 32, 'public key coordinate')
+  requireCondition(validKey(jwk) && Object.keys(jwk).length===3, 'Expected a public ML-DSA-65 key')
   const keyFingerprint = hash(canonical(jwk))
   if (fingerprint !== undefined)
     requireCondition(fingerprint === keyFingerprint, 'Signer differs from trusted fingerprint')
-  let key = createPublicKey({ key: jwk, format: 'jwk' })
+  let key = jwk
   const chain = new Map([[keyFingerprint,key]])
   if (data.keyHistory !== undefined) {
     const history=data.keyHistory
-    requireCondition(Array.isArray(history) && history[0]?.kid===keyFingerprint &&
+    requireCondition(Array.isArray(history) && object(history[0]) && Object.keys(history[0]).length===2 &&
+      history[0].kid===keyFingerprint && validKey(history[0].publicKey) &&
       hash(canonical(history[0].publicKey))===keyFingerprint, 'Invalid key history')
     let previousKid=keyFingerprint
-    for (const {kid,publicKey,transition} of history.slice(1)) {
-      requireCondition(publicKey.kty==='EC' && publicKey.crv==='P-256' && !Object.hasOwn(publicKey,'d')
+    for (const rotation of history.slice(1)) {
+      requireCondition(object(rotation) && Object.keys(rotation).length===3 &&
+        object(rotation.transition) && Object.keys(rotation.transition).length===2,'Invalid rotation envelope')
+      const {kid,publicKey,transition}=rotation
+      requireCondition(validKey(publicKey) && Object.keys(publicKey).length===3
         && hash(canonical(publicKey))===kid && !chain.has(kid),'Invalid rotation key')
       const cert=canonical({type:'web5.rotate.v1',purpose:'journal',previousKid,kid,publicKey})
       requireCondition(cert===canonical(transition.body),'Invalid transition')
       checkSignature(key,cert,transition.signature,'rotation signature')
-      key=createPublicKey({key:publicKey,format:'jwk'})
+      key=publicKey
       chain.set(kid,key)
       previousKid=kid
     }

@@ -522,7 +522,7 @@ mod tests {
         operate(v, dir, &input, &actor, &json!([actor]), op, at, &V::Null)
     }
     #[test]
-    fn legacy_aes256_gcm_artifact() {
+    fn aes256_gcm_known_answer() {
         // Node crypto fixture. KEK = [1;32], DEK = [2;32].
         let row = json!({"id":"12345678-1234-1234-1234-123456789abc","realm":"team","roles":["reader"],"expiresAt":"2030-12-01T00:00:00.000Z","createdAt":"2020-12-01T00:00:00.000Z","custodian":"alice","mask":b64(&[0;32]),
     "ciphertext":"AgICAgICAgICAgICE-Yd5P6ZWWWWMVHZFvM9-v22FMaLjOFYJuqxAH3Zr0WeoTWZTGky5p6cnRTA55s5WQcbcLfFqBA__EKL-CT8Mx86NnKFnS9LqOv69IgaIonWVxXgmgDRPxLFnJktliTwz7aZoMEs4P8Y31nDYtxt-8pWAFUvDZW6YpraABOkvb0sbpElS4BBUok7XQHNb7ttsq-vJzIKkQyjo8ueZ4ypbHz7hQ5apelklkt1"});

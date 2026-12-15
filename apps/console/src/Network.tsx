@@ -18,7 +18,7 @@ function exportHistory(bundle:Bundle){
   const url=URL.createObjectURL(new Blob([JSON.stringify(bundle)+'\n'],{type:'application/json'}))
   const link=document.createElement('a')
   link.href=url
-  link.download=bundle.did.slice(9)+'-history.json'
+  link.download=bundle.did.slice('did:zweb:solo:'.length)+'-history.json'
   link.click()
   setTimeout(()=>URL.revokeObjectURL(url),1000)
 }
@@ -35,7 +35,7 @@ function Lookup({userId}:{userId:string}){
     const digest=String(fields.get('digest')).trim()
     setBusy(true);setError('');setResult(undefined)
     try{
-      if(!/^did:keri:I[A-P][A-Za-z0-9_-]{42}$/.test(did))throw Error('Enter a complete did:keri identifier with a SHA-256 inception digest.')
+      if(!/^did:zweb:solo:I[A-P][A-Za-z0-9_-]{42}$/.test(did))throw Error('Enter a complete did:zweb:solo identifier with a SHA-256 inception digest.')
       if(digest&&!/^I[A-P][A-Za-z0-9_-]{42}$/.test(digest))throw Error('Use the 44-character event digest beginning with I.')
       const key='zweb.lookup/'+hash([userId,did])
       // Keep untrusted discoveries separate from the controller’s own pins.
@@ -60,7 +60,7 @@ function Lookup({userId}:{userId:string}){
   return <>
     <form className="card stack" onSubmit={lookup} autoComplete="off" onChange={()=>{setError('');setResult(undefined)}}>
       <h2>Find a public identity</h2>
-      <label>Public DID<input name="did" required disabled={busy} placeholder="did:keri:I…" autoCapitalize="none" spellCheck={false}/></label>
+      <label>Public DID<input name="did" required disabled={busy} placeholder="did:zweb:solo:I…" autoCapitalize="none" spellCheck={false}/></label>
       <label>Trusted event digest<input name="digest" disabled={busy} placeholder="Optional · from a previous verification" autoCapitalize="none" spellCheck={false}/></label>
       <p>The node and other peers may learn which DID you request. This browser retains the latest verified digest for future checks. A trusted digest you enter is checked locally.</p>
       <div><button type="submit" className="btn primary" disabled={busy}><Search size={16}/>{busy?'Looking for providers…':'Resolve DID'}</button></div>
@@ -123,6 +123,6 @@ export default function Network({user}:{user:{id:string}}){
       <p>This standalone Kademlia network finds providers in the connected overlay. A public identity needs at least one reachable copy. Private histories stay unannounced. Opt into network discovery in <a href="#/identity">DID &amp; keys</a> only if others may retain copies.</p></details>
     </section>}
     {info?.enabled&&<Lookup key={user.id} userId={user.id}/>}
-    <div className="net-links"><a href="#/identity">DID &amp; keys</a><a href="#/storage">Encrypted storage</a><a href="#/lease">Storage lease</a></div>
+    <div className="net-links"><a href="#/identity">DID &amp; keys</a><a href="#/storage">Encrypted storage</a><a href="#/lease">Storage plan</a></div>
   </div>
 }

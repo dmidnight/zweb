@@ -1,44 +1,38 @@
 // One fixed assignment in, one signed machine command out. No API credentials,
 // parent session, repository script or deploy permission in this process.
 import {strict as assert} from 'node:assert'
-import {p256} from '@noble/curves/p256'
+import {hash} from '../packages/kernel/index.ts'
 import {buildArtifact} from './factory-artifact.ts'
-import {seal,open} from './factory-envelope.ts'
-import {hash, signRequest} from './decisive-client.ts'
+import {seal,open,publicPair,checkPeer,type Public,type Handoff} from './factory-envelope.ts'
+import {signRequest} from './workload.ts'
 import {join} from 'node:path'
 
 export type Stage='implement'|'test'|'review'
-type Public={signing:string,exchange:string}
 type PublicKeys=Record<Stage,Public>
 export type Assignment={
   origin:string,realm:string,head:string,caseId:string,revision:number,stage:Stage,commit:string,keys:PublicKeys,
   secret:string,exchange:string,dir:string,model?:string,prior?:Handoff
 }
-type Handoff={context:string,signature:string}
-export const publicKey=(key:string)=>Buffer.from(p256.getPublicKey(key,true)).toString('hex')
 export const commandPath='/api/machine/command'
 
 export async function run(job:Assignment){
   const {origin,realm,head,caseId,revision,stage,commit,keys,secret,exchange,dir,model,prior}=job
   assert(/^http:\/\/localhost:\d+$/.test(origin))
   assert(['implement','test','review'].includes(stage))
-  assert.deepEqual(keys[stage],{signing:publicKey(secret),exchange:publicKey(exchange)})
+  const own={secret,exchange}
+  assert.deepEqual(Object.keys(keys).sort(),['implement','review','test'])
+  for(const peer of Object.values(keys))checkPeer(peer)
+  assert.deepEqual(keys[stage],publicPair(own))
   assert.equal(new Set(Object.values(keys).flatMap(k=>[k.signing,k.exchange])).size,6)
   const scope={origin,realm,caseId,commit,keys}
   const purpose=(recipient:Stage)=>hash(['zweb.factory.v1',scope,recipient])
   let candidate:unknown
   if(stage!=='implement'){
     assert(prior,'Missing encrypted candidate')
-    const {context,signature}=prior
-    assert(p256.verify(Buffer.from(signature,"hex"),Buffer.from(hash([purpose(stage),context]).slice(7),"hex"),Buffer.from(keys.implement.signing,"hex"),{lowS:true}),'Builder signature mismatch')
-    candidate=open(exchange,keys.implement.exchange,purpose(stage),context)
+    candidate=open(own,keys.implement,purpose(stage),prior)
   }
   const manifest=await buildArtifact(commit,dir)
-  const handoff=(recipient:Stage)=>{
-    const context=seal(exchange,keys[recipient].exchange,purpose(recipient),manifest)
-    const signature=p256.sign(hash([purpose(recipient),context]).slice(7),secret,{lowS:true}).toCompactHex()
-    return {context,signature}
-  }
+  const handoff=(recipient:Stage)=>seal(own,keys[recipient],purpose(recipient),manifest)
   const outgoing=stage==='implement'?{test:handoff('test'),review:handoff('review')}:undefined
   if(stage!=='implement')assert.deepEqual(manifest,candidate,'Rebuilt artifact differs')
   let findings:string[]=[]

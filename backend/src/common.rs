@@ -1,15 +1,15 @@
 pub use crate::storage::Store;
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use p256::ecdsa::{
-    signature::{Signer, Verifier},
-    Signature, SigningKey, VerifyingKey,
+use ml_dsa::{
+    EncodedVerifyingKey, Keypair, MlDsa65, Seed, Signature, Signer, SigningKey, Verifier,
+    VerifyingKey,
 };
-use p256::elliptic_curve::Generate;
 pub use serde_json::{json, Value as V};
 use sha2::{Digest, Sha256};
 pub use std::path::{Path, PathBuf};
 use time::{format_description::well_known::Rfc3339, macros::format_description, OffsetDateTime};
+use zeroize::Zeroizing;
 pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Debug, Clone)]
 pub struct Error {
@@ -135,7 +135,7 @@ pub fn uuid() -> String {
 }
 pub fn token(len: usize) -> String {
     use rand::RngCore;
-    let mut buf = vec![0; len];
+    let mut buf = Zeroizing::new(vec![0; len]);
     rand::rngs::OsRng.fill_bytes(&mut buf);
     b64(&buf)
 }
@@ -177,42 +177,130 @@ pub fn unb64(s: &str) -> Result<Vec<u8>> {
 pub fn sha256(data: &[u8]) -> Vec<u8> {
     Sha256::digest(data).to_vec()
 }
+// Service keys use RFC 9964 AKP. The public value on a private JWK must
+// match the encoded seed, including on load after restoring a snapshot.
+const ML_DSA_MESSAGE_LIMIT: usize = 32 * 1024 * 1024;
+
+fn key_error() -> Error {
+    err(503, "Invalid ML-DSA-65 signing key.")
+}
+
 pub fn gen_jwk() -> V {
-    let sk = SigningKey::generate();
-    let point = sk.verifying_key().to_sec1_point(false);
-    json!({"kty":"EC","crv":"P-256","x":b64(point.x().unwrap()),"y":b64(point.y().unwrap()),"d":b64(&sk.to_bytes())})
+    use rand::RngCore;
+    let mut seed = Zeroizing::new(Seed::default());
+    while *seed == Seed::default() {
+        rand::rngs::OsRng.fill_bytes(&mut seed);
+    }
+    let key = SigningKey::<MlDsa65>::from_seed(&seed);
+    let mut jwk = ml_dsa_jwk(&key.verifying_key());
+    jwk["priv"] = V::String(b64(&seed));
+    jwk
 }
+
+fn ml_dsa_jwk(key: &VerifyingKey<MlDsa65>) -> V {
+    json!({"kty":"AKP","alg":"ML-DSA-65","pub":b64(&key.encode())})
+}
+
+/// Project only the public fields. Input validation belongs to the caller.
 pub fn public_jwk(k: &V) -> V {
-    json!({"kty":k["kty"],"crv":k["crv"],"x":k["x"],"y":k["y"]})
+    json!({"kty":text(&k["kty"]),"alg":text(&k["alg"]),"pub":text(&k["pub"])})
 }
-pub fn sign_es256(k: &V, data: &[u8]) -> Result<String> {
-    let sk = SigningKey::from_slice(&unb64(text(&k["d"]))?)
-        .map_err(|_| err(503, "Invalid signing key"))?;
-    let sig: Signature = sk.sign(data);
-    Ok(b64(&sig.normalize_s().to_bytes()))
+
+// This profile allows optional JOSE labels on issuer keys. An operation
+// restriction, if present, must authorize the operation being performed.
+fn allowed(k: &V, operation: &str) -> bool {
+    k["kty"] == "AKP"
+        && k["alg"] == "ML-DSA-65"
+        && k.as_object().is_some_and(|m| {
+            m.keys().all(|field| {
+                matches!(
+                    field.as_str(),
+                    "kty" | "alg" | "pub" | "priv" | "kid" | "use" | "key_ops"
+                )
+            })
+        })
+        && k.get("kid").is_none_or(|id| !text(id).is_empty())
+        && k.get("use").is_none_or(|purpose| purpose == "sig")
+        && k.get("key_ops").is_none_or(|ops| match arr(ops) {
+            [single] => single == operation,
+            [a, b] => {
+                k.get("priv").is_some()
+                    && ((a == "sign" && b == "verify") || (a == "verify" && b == "sign"))
+            }
+            _ => false,
+        })
 }
-pub fn es256_public_key(k: &V) -> Option<VerifyingKey> {
-    if k["kty"] != "EC" || k["crv"] != "P-256" {
+
+// URL_SAFE_NO_PAD rejects noncanonical trailing bits and padding.
+// Bound each field before decoding untrusted key or signature material.
+fn signing_key(k: &V) -> Result<SigningKey<MlDsa65>> {
+    let mut seed = Zeroizing::new(Seed::default());
+    let private = text(&k["priv"]);
+    if text(&k["pub"]).len() != 2603
+        || private.len() != 43
+        || URL_SAFE_NO_PAD.decode_slice(private, &mut seed).ok() != Some(32)
+        || *seed == Seed::default()
+    {
+        return Err(key_error());
+    }
+    let key = SigningKey::<MlDsa65>::from_seed(&seed);
+    if k["pub"] != b64(&key.verifying_key().encode()) {
+        return Err(key_error());
+    }
+    Ok(key)
+}
+
+pub fn signing_public_jwk(k: &V) -> Result<V> {
+    if !allowed(k, "sign") {
+        return Err(key_error());
+    }
+    signing_key(k)?;
+    Ok(public_jwk(k))
+}
+
+fn verifying_key(k: &V) -> Option<VerifyingKey<MlDsa65>> {
+    if !allowed(k, "verify") {
         return None;
     }
-    let mut point = [0_u8; 65];
-    point[0] = 4;
-    for (name, coordinate) in ["x", "y"].iter().zip(point[1..].chunks_exact_mut(32)) {
-        let encoded = k[*name].as_str()?;
-        if encoded.len() != 43 || URL_SAFE_NO_PAD.decode_slice(encoded, coordinate).ok()? != 32 {
-            return None;
-        }
+    if k.get("priv").is_some() {
+        return Some(signing_key(k).ok()?.verifying_key());
     }
-    VerifyingKey::from_sec1_bytes(&point).ok()
+    let encoded = k["pub"].as_str()?;
+    if encoded.len() != 2603 {
+        return None;
+    }
+    let raw = unb64(encoded).ok()?;
+    let encoded = EncodedVerifyingKey::<MlDsa65>::try_from(raw.as_slice()).ok()?;
+    raw.iter()
+        .any(|b| *b != 0)
+        .then(|| VerifyingKey::decode(&encoded))
 }
-pub fn verify_es256(k: &V, data: &[u8], sig: &str) -> bool {
-    let (Some(key), Ok(raw)) = (es256_public_key(k), unb64(sig)) else {
+
+pub fn valid_ml_dsa(public: &V) -> bool {
+    public.get("priv").is_none() && verifying_key(public).is_some()
+}
+
+pub fn sign_ml_dsa(k: &V, data: &[u8]) -> Result<String> {
+    require(
+        (1..=ML_DSA_MESSAGE_LIMIT).contains(&data.len()),
+        "Invalid signing input length.",
+    )?;
+    if !allowed(k, "sign") {
+        return Err(key_error());
+    }
+    let signature: Signature<MlDsa65> = signing_key(k)?.try_sign(data).map_err(|_| key_error())?;
+    Ok(b64(&signature.encode()))
+}
+
+pub fn verify_ml_dsa(k: &V, data: &[u8], signature: &str) -> bool {
+    if signature.len() != 4412 || !(1..=ML_DSA_MESSAGE_LIMIT).contains(&data.len()) {
+        return false;
+    }
+    let (Some(key), Ok(raw)) = (verifying_key(k), unb64(signature)) else {
         return false;
     };
-    let Ok(sig) = Signature::from_slice(&raw) else {
-        return false;
-    };
-    key.verify(data, &sig).is_ok()
+    Signature::<MlDsa65>::try_from(raw.as_slice())
+        .is_ok_and(|proof| key.verify(data, &proof).is_ok())
 }
 pub struct Request {
     pub path: String,
@@ -280,39 +368,70 @@ mod tests {
     }
 
     #[test]
-    fn es256_preserves_rfc6979_signatures_and_low_s_output() {
-        // RFC 6979 Appendix A.2.5, "sample", SHA-256. Accept the published
-        // high-S signature and retain Zweb's deterministic low-S encoding.
-        let encode = |s: &str| b64(&hex::decode(s).unwrap());
-        let key = json!({
-            "kty":"EC", "crv":"P-256",
-            "d":encode("C9AFA9D845BA75166B5C215767B1D6934E50C3DB36E89B127B8A622B120F6721"),
-            "x":encode("60FED4BA255A9D31C961EB74C6356D68C049B8923B61FA6CE669622E60F29FB6"),
-            "y":encode("7903FE1008B8BC99A41AE9E95628BC64F2F1B20C2D7E9F5177A3C294D4462299")
-        });
-        let r = "EFD48B2AACB6A8FD1140DD9CD45E81D69D2C877B56AAF991C34D0EA84EAF3716";
-        let high = "F7CB1C942D657C41D436C7A1B6E29F65F3E900DBB9AFF4064DC4AB2F843ACDA8";
-        let low = "0834E36AD29A83BF2BC9385E491D6099C8FDF9D1ED67AA7EA5F51F93782857A9";
-        let public = public_jwk(&key);
-        let sig = sign_es256(&key, b"sample").unwrap();
-        assert_eq!(sig, encode(&format!("{r}{low}")));
-        assert!(verify_es256(&public, b"sample", &sig));
-        assert!(verify_es256(
-            &public,
-            b"sample",
-            &encode(&format!("{r}{high}"))
-        ));
-        assert!(!verify_es256(&public, b"changed", &sig));
+    fn service_jwk_binds_public_key_and_operation() -> Result<()> {
+        let key = gen_jwk();
+        let public = signing_public_jwk(&key)?;
+        assert_eq!(public, public_jwk(&key));
+        assert_eq!(public.as_object().unwrap().len(), 3);
+        assert!(valid_ml_dsa(&public));
+        assert!(!valid_ml_dsa(&key));
+        assert_eq!(unb64(text(&key["priv"]))?.len(), 32);
+        assert_eq!(unb64(text(&public["pub"]))?.len(), 1952);
+        let message = b"signed receipt";
+        let signature = sign_ml_dsa(&key, message)?;
+        assert_eq!(unb64(&signature)?.len(), 3309);
+        assert!(verify_ml_dsa(&public, message, &signature));
+        assert!(verify_ml_dsa(&key, message, &signature));
+        assert!(!verify_ml_dsa(&public, b"different receipt", &signature));
+        assert!(!verify_ml_dsa(&public, message, &signature[1..]));
+        assert!(sign_ml_dsa(&public, message).is_err());
+        assert!(sign_ml_dsa(&key, &[]).is_err());
+        assert!(sign_ml_dsa(&key, &vec![0; ML_DSA_MESSAGE_LIMIT + 1]).is_err());
+
+        let labels = json!({"kid":"issuer","use":"sig","key_ops":["verify"]});
+        let labeled = merge(&public, &labels);
+        assert!(valid_ml_dsa(&labeled));
+        assert!(verify_ml_dsa(&labeled, message, &signature));
+        assert!(sign_ml_dsa(&merge(&key, &labels), message).is_err());
+        assert_eq!(public_jwk(&labeled), public);
+        let other = gen_jwk();
+        assert!(!verify_ml_dsa(&other, message, &signature));
+        for secret in [
+            other["priv"].clone(),
+            json!(b64(&[0; 32])),
+            json!("invalid"),
+        ] {
+            let mut mismatch = key.clone();
+            mismatch["priv"] = secret;
+            assert!(signing_public_jwk(&mismatch).is_err());
+            assert!(sign_ml_dsa(&mismatch, message).is_err());
+            assert!(!verify_ml_dsa(&mismatch, message, &signature));
+        }
+        Ok(())
     }
 
     #[test]
-    fn es256_rejects_malformed_or_off_curve_coordinates() {
-        let mut public = public_jwk(&gen_jwk());
-        assert!(es256_public_key(&public).is_some());
-        public["x"] = json!(b64(&[0; 31]));
-        assert!(es256_public_key(&public).is_none());
-        public["x"] = json!(b64(&[0; 32]));
-        public["y"] = json!(b64(&[0; 32]));
-        assert!(es256_public_key(&public).is_none());
+    fn reject_wrong_suite_and_noncanonical_keys() {
+        let key = gen_jwk();
+        let public = public_jwk(&key);
+        let signature = sign_ml_dsa(&key, b"hello").unwrap();
+        for bad in [
+            json!({"alg":"ES256"}),
+            json!({"kty":"EC"}),
+            json!({"priv":null}),
+            json!({"use":"enc"}),
+            json!({"key_ops":["decrypt"]}),
+            json!({"key_ops":["verify","verify"]}),
+            json!({"d":"secret"}),
+            json!({"pub":b64(&[0;1952])}),
+            json!({"pub":b64(&[7;1951])}),
+            json!({"pub":format!("{}=",text(&public["pub"]))}),
+            // A final B represents non-zero unused bits.
+            json!({"pub":format!("{}B",&text(&public["pub"])[..2602])}),
+        ] {
+            let candidate = merge(&public, &bad);
+            assert!(!valid_ml_dsa(&candidate));
+            assert!(!verify_ml_dsa(&candidate, b"hello", &signature));
+        }
     }
 }

@@ -1,8 +1,8 @@
-# Hybrid factory handoffs
+# Encrypted factory handoffs
 
 `zweb-agent` accepts one result for one fenced attempt. It verifies a controller quorum, the exact worker, an independently pinned receiver certificate and a live wallet grant. It commits revocation or acceptance with the updated wallet. Accepting an artifact never authorizes deployment, payment, publication or a grant to another worker.
 
-This candidate is a Unix file adapter for an authenticated wallet host. The existing factory's classical path does not gain protection automatically. **Use the wallet host's own trusted state.** The command cannot issue a passkey session, infer user verification from a file or authenticate a checkpoint supplied by the broker.
+This candidate is a Unix file adapter for an authenticated wallet host. **Use the wallet host's own trusted state.** The command cannot issue a passkey session, infer user verification from a file or authenticate a checkpoint supplied by the broker.
 
 ## Build and check
 
@@ -17,7 +17,7 @@ The CLI tests exercise the command parser and file operations, racing two delive
 
 ## Provision one attempt
 
-Use `umask 077` in a trusted directory on an encrypted local filesystem. Use separate machines for the controller, worker and receiver. Key files contain unencrypted secrets. Follow the [identity ceremony](operator.md) and [recipient certification](storage.md). The receiver certifies its KEM seed for the job's network and epoch. A storage context with `purpose` set to `storage.record` suffices for certification. The handoff itself uses `agents.handoff`.
+Use `umask 077` in a trusted directory on an encrypted local filesystem. Use separate machines for the controller, worker and receiver. Key files contain unencrypted secrets. Follow the [identity ceremony](operator.md) and [recipient certification](storage.md). The receiver keeps the 64-byte ML-KEM-768 seed private and certifies the corresponding public key for the job's network and epoch. The worker signs with a separate 32-byte ML-DSA-65 seed. A storage context with `purpose` set to `storage.record` suffices for certification. The handoff itself uses `agents.handoff`.
 
 Protocol JSON uses sorted keys, safe integers and no whitespace or trailing newline. For a canonical document, `zweb-agent digest FILE` emits the SHA-384 digest as a JSON string of 96 lowercase hex characters. Use separate keys for each role.
 
@@ -26,7 +26,7 @@ Construct `policy.json` from the authoritative assignment, with exactly the [Pol
 - `network`, `epoch`, `controller_checkpoint` and `issuer` identify the independently resolved current authority. Use the digest of the checkpoint object and the complete current quorum.
 - `audience`, `realm`, `case_id`, `revision`, `fence` and `stage` select a single attempt. Stage is `implement`, `test` or `review`. Revision and fence must be positive.
 - `source`, `inputs` and `runtime` are separate digest pins for the approved source, input set and runtime manifests. Verify the execution environment separately.
-- `worker` and `receiver` are complete hybrid public key strings. `recipient_certificate` is the digest of the receiver's authenticated certificate. `max_bytes` limits the result to at most 8 MiB.
+- `worker` and `receiver` are complete ML-DSA-65 public key strings. `recipient_certificate` is the digest of the receiver's authenticated certificate. `max_bytes` limits the result to at most 8 MiB.
 
 The host reserves the operation and challenge uniquely. The grant lasts at most ten minutes. Each controller inspects the entire intent on its own trusted display before signing. For a threshold grant, pass each controller proof file to `issue`.
 

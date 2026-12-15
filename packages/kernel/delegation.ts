@@ -1,8 +1,7 @@
 // A machine grant is also the permanent binding of one signing key. A revoked
 // key can never be re-enrolled to inherit an old lease or revive descendants.
-import {p256} from '@noble/curves/p256'
-import {hexToBytes} from '@noble/hashes/utils'
-import {hash} from './index.ts'
+import {validKey,verifyJwk} from '../pq/index.ts'
+import {bytes,hash} from './index.ts'
 import type {Command} from '../types.ts'
 import {actorsAt} from '../governance/index.ts'
 
@@ -30,17 +29,17 @@ const text=(s:unknown):s is string=>typeof s==='string'&&s.trim()===s&&s.length>
 const list=(a:unknown):a is string[]=>Array.isArray(a)&&a.length<=256&&new Set(a).size===a.length&&a.every(s=>typeof s==='string'&&s.length>0&&s.length<=160)
 function check(ok:unknown,msg:string):asserts ok{if(!ok)throw Error(msg)}
 export const machineId=(publicKey:string)=>'machine:'+hash(publicKey).slice(7)
-function validKey(k:unknown):k is string{
-  if(typeof k!=='string'||!/^0[23][a-f0-9]{64}$/.test(k))return false
-  try{p256.ProjectivePoint.fromHex(k).assertValidity();return true}catch{return false}
+const workloadKey=(pub:unknown)=>({kty:'AKP',alg:'ML-DSA-65',pub})
+export function validWorkloadKey(pub:unknown):pub is string{
+  return validKey(workloadKey(pub))
 }
 export function verifyProof(proof:Partial<Proof>|undefined,origin:unknown,path:string,body:unknown,now:string){
-  const digest=hash(['web5.machine.v1',origin,path,body,proof?.expiresAt])
-  check(proof?.type==='web5.machine.v1'&&typeof origin==='string'&&origin===proof.origin&&validKey(proof.publicKey)&&
-    proof.userId===machineId(proof.publicKey)&&digest===proof.digest&&validTime(proof.expiresAt)&&
+  const transcript=['zweb.machine/1',origin,path,body,proof?.expiresAt]
+  check(proof?.type==='zweb.machine/1'&&Object.keys(proof).length===7&&typeof origin==='string'&&origin===proof.origin&&validWorkloadKey(proof.publicKey)&&
+    proof.userId===machineId(proof.publicKey)&&hash(transcript)===proof.digest&&validTime(proof.expiresAt)&&
     Date.parse(proof.expiresAt)>Date.parse(now)&&Date.parse(proof.expiresAt)<=Date.parse(now)+120000&&
-    typeof proof.signature==='string'&&/^[0-9a-f]{128}$/.test(proof.signature)&&
-    p256.verify(hexToBytes(proof.signature),hexToBytes(digest.slice(7)),hexToBytes(proof.publicKey),{lowS:true}),'Invalid or expired workload assertion.')
+    typeof proof.signature==='string'&&verifyJwk(workloadKey(proof.publicKey),bytes(transcript),proof.signature),
+    'Invalid or expired workload assertion.')
   return true
 }
 export function init(state:Pick<State,"delegation">):asserts state is Required<Pick<State,"delegation">>{state.delegation??={grants:[]}}
@@ -84,7 +83,7 @@ function validScope(scope:Partial<Scope>):scope is Scope {
 }
 export function apply(state:State,cmd:Command,ctx:Context){
   const {actor,now,proof}=ctx
-  if(actor?.id.startsWith('machine:') || proof?.type==='web5.machine.v1'){
+  if(actor?.id.startsWith('machine:') || proof?.type==='zweb.machine/1'){
     check(actor && proof && actor.id===proof.userId && active(state,actor.id,now),'Inactive workload.')
     verifyProof(proof,proof.origin,'/api/machine/command',{realm:ctx.realm,id:ctx.id,head:ctx.head,cmd},now)
     assertScope(state,actor,cmd)
@@ -105,7 +104,7 @@ export function apply(state:State,cmd:Command,ctx:Context){
   }
   check(owner&&cmd.type==='delegate.grant','Owner authorization required.')
   const {name,kind,publicKey,controller,provider,expiresAt,parent=null}=cmd
-  check(text(name)&&text(provider)&&/^[A-Za-z0-9_.:-]{1,80}$/.test(provider)&&(kind==='agent'||kind==='system')&&validKey(publicKey),'Invalid workload name, provider, type or compressed P-256 public key.')
+  check(text(name)&&text(provider)&&/^[A-Za-z0-9_.:-]{1,80}$/.test(provider)&&(kind==='agent'||kind==='system')&&validWorkloadKey(publicKey),'Invalid workload name, provider, type or ML-DSA-65 public key.')
   const id=machineId(publicKey)
   check(!grants.some(g=>g.id===id),'A workload key can be enrolled only once.')
   check(typeof controller==='string'&&actorsAt(state.governance,now).some((a:Subject)=>a.id===controller&&a.kind==='person'),'An enrolled controller is required.')

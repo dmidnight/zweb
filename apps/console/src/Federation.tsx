@@ -17,7 +17,9 @@ function Identity({card}:{card:Partial<Card>}){
     <dt>Origin</dt><dd>{card.origin}</dd>
     <dt>Alias</dt><dd>{card.alias}</dd>
     <dt>Root fingerprint</dt><dd>{card.pin}</dd>
-    {card.did&&<><dt>Transport · v{card.sequence}</dt><dd>{card.did}</dd></>}
+    {card.did&&<><dt>Transport · v{card.sequence}</dt><dd>
+      <details><summary>ML-DSA-65 signing DID</summary>{card.did}</details>
+    </dd></>}
   </dl>
 }
 // The service verifies peer receipts before returning them. Only show a
@@ -137,7 +139,7 @@ function Session({api,command}:SessionProps){
         {!data.enabled&&<p className="fed-warning">Exchange is disabled. Your operator must configure an HTTPS origin and allow at least one partner origin.</p>}
         {card?<><p>Share this public card with a partner you know. Both sides must verify their partner independently.</p>
           <Identity card={card}/>
-          <p>This exchange uses did:jwk. The identifier encodes the public signing key, so rotating it changes the identifier. Partners check continuity against the root fingerprint. Your <a href="#/identity">wallet DID</a> has its own key.</p>
+          <p>Partners verify this signing DID and your ML-KEM-768 encryption key against the root fingerprint. Rotation changes both keys and the DID. Your <a href="#/identity">wallet DID</a> has its own key.</p>
           <div className="row">
             <button className="btn" disabled={pending} onClick={()=>run(async()=>{
               const {origin,alias,pin,did,sequence}=card

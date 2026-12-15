@@ -1,30 +1,32 @@
 // Pinned, pairwise credential delivery. Network I/O never holds a storage lock.
 use crate::{common::*, custody};
-use hpke::{
-    aead::AesGcm256, kdf::HkdfSha256, kem::X25519HkdfSha256, Deserializable, Kem, OpModeR, OpModeS,
-    Serializable,
+use aes_gcm::{Aes256Gcm, KeyInit, Nonce, aead::AeadInPlace};
+use hkdf::Hkdf;
+use ml_kem::{
+    Decapsulate, Encapsulate, KeyExport, Seed, TryKeyInit,
+    ml_kem_768::{Ciphertext, DecapsulationKey, EncapsulationKey},
 };
+use rand::{RngCore, rngs::OsRng};
+use sha2::Sha384;
 use std::{env, io::Read, time::Duration};
+use zeroize::Zeroizing;
 
-const PROTOCOL: &str = "web5.federation/1";
+const PROTOCOL: &str = "zweb.federation/1";
+const ENVELOPE: &str = "zweb.federation.ml-kem-768.hkdf-sha384.aes-256-gcm/1";
 const DAY: i64 = 86_400_000;
 const FRESH: i64 = 300_000;
-type X = X25519HkdfSha256;
+const MAX_MESSAGE: usize = 32 * 1024;
+// 128 versioned bindings + signing and continuity proofs.
+const MAX_DIRECTORY: u64 = 4 * 1024 * 1024;
 fn invalid() -> Error {
     err(422, "Invalid federation proof.")
 }
 fn ensure(ok: bool) -> Result<()> {
-    if ok {
-        Ok(())
-    } else {
-        Err(invalid())
-    }
+    if ok { Ok(()) } else { Err(invalid()) }
 }
 fn valid_id(x: &V) -> bool {
     let x = text(x);
-    x.len() == 43
-        && x.bytes()
-            .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+    x.len() == 43 && unb64(x).is_ok_and(|raw| raw.len() == 32 && b64(&raw) == x)
 }
 fn digest(v: &V) -> String {
     format!(
@@ -33,7 +35,10 @@ fn digest(v: &V) -> String {
     )
 }
 fn head(key: &V) -> String {
-    b64(canonical(&json!({"alg":"ES256","typ":"web5-federation+jws","kid":digest(key)})).as_bytes())
+    b64(
+        canonical(&json!({"alg":"ML-DSA-65","typ":"zweb-federation+jws","kid":digest(key)}))
+            .as_bytes(),
+    )
 }
 struct Signer {
     public: V,
@@ -45,6 +50,8 @@ impl Signer {
     fn load(store: &Store, purpose: String) -> Result<Self> {
         if custody::enabled() {
             let record = custody::current(&purpose)?;
+            let key = &record["publicKey"];
+            ensure(key == &public_jwk(key) && valid_ml_dsa(key))?;
             return Ok(Self {
                 public: record["publicKey"].clone(),
                 secret: None,
@@ -54,7 +61,7 @@ impl Signer {
         }
         let key = store.read_key(&purpose)?;
         Ok(Self {
-            public: public_jwk(&key),
+            public: signing_public_jwk(&key)?,
             secret: Some(key),
             purpose,
             kid: String::new(),
@@ -75,15 +82,18 @@ impl Signer {
             head(&self.public),
             b64(canonical(&fields).as_bytes())
         );
+        // Compact JWS appends a dot and a 3309-byte signature in base64url.
+        ensure(body.len() + 1 + 3309 * 4 / 3 <= MAX_MESSAGE)?;
         let sig = match &self.secret {
-            Some(k) => sign_es256(k, body.as_bytes())?,
+            Some(k) => sign_ml_dsa(k, body.as_bytes())?,
             None => custody::sign_bytes(&self.purpose, body.as_bytes(), &self.kid)?,
         };
-        ensure(verify_es256(&self.public, body.as_bytes(), &sig))?;
+        ensure(verify_ml_dsa(&self.public, body.as_bytes(), &sig))?;
         Ok(format!("{body}.{sig}"))
     }
 }
 fn parse(t: &str, key: &V, kind: &str) -> Result<V> {
+    ensure(t.len() <= MAX_MESSAGE)?;
     let mut pieces = t.split('.');
     let (Some(h), Some(p), Some(sig), None) =
         (pieces.next(), pieces.next(), pieces.next(), pieces.next())
@@ -91,11 +101,10 @@ fn parse(t: &str, key: &V, kind: &str) -> Result<V> {
         return Err(invalid());
     };
     ensure(
-        key["kty"] == "EC"
-            && key["crv"] == "P-256"
-            && key.get("d").is_none()
+        key == &public_jwk(key)
+            && valid_ml_dsa(key)
             && h == head(key)
-            && verify_es256(key, format!("{h}.{p}").as_bytes(), sig),
+            && verify_ml_dsa(key, format!("{h}.{p}").as_bytes(), sig),
     )?;
     let fields: V = serde_json::from_slice(&unb64(p)?).map_err(|_| invalid())?;
     ensure(
@@ -119,12 +128,18 @@ fn identity(store: &Store, origin: &str, prior: &V) -> Result<V> {
         Signer::root(store, prior)?
     };
     let next = Signer::transport(store, &slot)?;
-    let (sk, pk) = X::gen_keypair();
-    let encryption = b64(&pk.to_bytes());
+    let (secret, encryption) = generate_recipient()?;
     let did = format!("did:jwk:{}", b64(canonical(&next.public).as_bytes()));
     let mut chain = arr(&prior["chain"]).to_vec();
-    let binding=root.sign("binding",&json!({"alias":alias,"origin":origin,"did":did,"encryption":encryption,"signing":next.public,"sequence":sequence,
- "previous":chain.last().map(digest),"issuedAt":now(),"expiresAt":iso(millis()+365*DAY)}))?;
+    let issued = millis();
+    let binding = root.sign(
+        "binding",
+        &json!({
+            "alias":alias,"origin":origin,"did":did,"envelope":ENVELOPE,"encryption":encryption,
+            "signing":next.public,"sequence":sequence,"previous":chain.last().map(digest),
+            "issuedAt":iso(issued),"expiresAt":iso(issued+365*DAY)
+        }),
+    )?;
     let statement = json!({"digest":digest(&json!(binding))});
     let proof = next.sign("proof", &statement)?;
     let successor = if prior.is_null() {
@@ -134,7 +149,7 @@ fn identity(store: &Store, origin: &str, prior: &V) -> Result<V> {
     };
     chain.push(json!({"binding":binding,"proof":proof,"successor":successor}));
     Ok(
-        json!({"alias":alias,"origin":origin,"did":did,"pin":digest(&root.public),"root":root.public,"slot":slot,"sequence":sequence,"chain":chain,"secret":b64(&sk.to_bytes()),"encryption":encryption}),
+        json!({"alias":alias,"origin":origin,"did":did,"pin":digest(&root.public),"root":root.public,"slot":slot,"sequence":sequence,"chain":chain,"secret":secret,"encryption":encryption}),
     )
 }
 fn validate_chain(peer: &V, response: &V) -> Result<V> {
@@ -143,6 +158,7 @@ fn validate_chain(peer: &V, response: &V) -> Result<V> {
     ensure(digest(root) == peer["pin"] && (1..=128).contains(&chain.len()))?;
     let mut last = V::Null;
     for (i, row) in chain.iter().enumerate() {
+        ensure(row.as_object().is_some_and(|m| m.len() == 3))?;
         let b = parse(text(&row["binding"]), root, "binding")?;
         ensure(
             b["alias"] == peer["alias"]
@@ -157,20 +173,24 @@ fn validate_chain(peer: &V, response: &V) -> Result<V> {
         )?;
         ensure(
             b["did"] == format!("did:jwk:{}", b64(canonical(&b["signing"]).as_bytes()))
-                && valid_id(&b["encryption"]),
+                && b["envelope"] == ENVELOPE
+                && recipient(&b["encryption"]).is_ok(),
         )?;
         ensure(
             parse(text(&row["proof"]), &b["signing"], "proof")?["digest"]
                 == digest(&row["binding"]),
         )?;
-        if i > 0 {
+        if i == 0 {
+            ensure(row.get("successor") == Some(&V::Null))?;
+        } else {
             ensure(
                 parse(text(&row["successor"]), &last["signing"], "successor")?["digest"]
                     == digest(&row["binding"]),
             )?;
         }
         let t = parse_time(&b["issuedAt"]);
-        ensure(t > 0 && t <= millis() + 60000 && parse_time(&b["expiresAt"]) > t)?;
+        let until = parse_time(&b["expiresAt"]);
+        ensure(t > 0 && t <= millis() + 60000 && until > t && until - t <= 365 * DAY)?;
         last = b;
     }
     require(
@@ -183,34 +203,111 @@ fn validate_chain(peer: &V, response: &V) -> Result<V> {
     ))
 }
 
-fn aad(w: &V) -> Vec<u8> {
-    canonical(&json!([PROTOCOL, w["alias"], w["did"]])).into_bytes()
+fn generate_recipient() -> Result<(String, V)> {
+    let mut seed = Zeroizing::new([0u8; 64]);
+    OsRng
+        .try_fill_bytes(&mut *seed)
+        .map_err(|_| err(503, "Entropy unavailable."))?;
+    let sk = private_key(&*seed)?;
+    let pk = b64(&sk.encapsulation_key().to_bytes());
+    Ok((b64(&*seed), json!({"alg":"ML-KEM-768","pub":pk})))
 }
-fn seal(peer: &V, plain: &str) -> Result<V> {
-    let key = <X as Kem>::PublicKey::from_bytes(&unb64(text(&peer["encryption"]))?)
-        .map_err(|_| invalid())?;
-    let (enc, mut ctx) =
-        hpke::setup_sender::<AesGcm256, HkdfSha256, X>(&OpModeS::Base, &key, &[])
-            .map_err(|_| invalid())?;
-    let ct = ctx
-        .seal(plain.as_bytes(), &aad(peer))
-        .map_err(|_| invalid())?;
-    Ok(json!({"alias":peer["alias"],"did":peer["did"],"enc":b64(&enc.to_bytes()),"ct":b64(&ct)}))
-}
-fn open(w: &V, input: &V) -> Result<String> {
+fn private_key(seed: &[u8]) -> Result<DecapsulationKey> {
     ensure(
-        input["did"] == w["did"] && valid_id(&input["enc"]) && text(&input["ct"]).len() < 12000,
+        seed.len() == 64
+            && seed[..32] != [0u8; 32]
+            && seed[32..] != [0u8; 32]
+            && seed[..32] != seed[32..],
     )?;
-    let key =
-        <X as Kem>::PrivateKey::from_bytes(&unb64(text(&w["secret"]))?).map_err(|_| invalid())?;
+    Ok(DecapsulationKey::from_seed(
+        Seed::try_from(seed).map_err(|_| invalid())?,
+    ))
+}
+fn recipient(value: &V) -> Result<EncapsulationKey> {
+    ensure(value["alg"] == "ML-KEM-768" && value.as_object().is_some_and(|v| v.len() == 2))?;
+    let raw = decode(&value["pub"], 1184)?;
+    ensure(raw.iter().any(|&x| x != 0))?;
+    // Reject invalid modulus encodings even if the directory root signed them.
+    EncapsulationKey::new_from_slice(&raw).map_err(|_| invalid())
+}
+fn decode(value: &V, len: usize) -> Result<Vec<u8>> {
+    let encoded = text(value);
+    ensure(encoded.len() == (len * 8).div_ceil(6))?;
+    let decoded = unb64(encoded).map_err(|_| invalid())?;
+    ensure(decoded.len() == len && b64(&decoded) == encoded)?;
+    Ok(decoded)
+}
+
+// One independent KEM encapsulation for each delivery, status request and
+// response. Bind the recipient's complete pinned transport version and the
+// direction of travel into both the content key and authenticated data.
+fn aad(w: &V, direction: &str, enc: &[u8], nonce: &[u8]) -> Vec<u8> {
+    canonical(&json!([
+        PROTOCOL,
+        ENVELOPE,
+        direction,
+        w["origin"],
+        w["pin"],
+        w["alias"],
+        w["did"],
+        w["sequence"],
+        w["encryption"],
+        b64(enc),
+        b64(nonce)
+    ]))
+    .into_bytes()
+}
+fn cipher(shared: &[u8], aad: &[u8]) -> Result<Aes256Gcm> {
+    let mut key = Zeroizing::new([0u8; 32]);
+    Hkdf::<Sha384>::new(Some(ENVELOPE.as_bytes()), shared)
+        .expand_multi_info(&[b"zweb.federation.content-key\0", aad], &mut *key)
+        .map_err(|_| invalid())?;
+    Aes256Gcm::new_from_slice(&*key).map_err(|_| invalid())
+}
+fn seal(peer: &V, direction: &str, plain: &str) -> Result<V> {
+    ensure((1..=MAX_MESSAGE).contains(&plain.len()))?;
+    let pk = recipient(&peer["encryption"])?;
+    let (enc, shared) = pk.encapsulate();
+    let shared = Zeroizing::new(shared);
+    let mut nonce = [0u8; 12];
+    OsRng
+        .try_fill_bytes(&mut nonce)
+        .map_err(|_| err(503, "Entropy unavailable."))?;
+    let aad = aad(peer, direction, &enc, &nonce);
+    let mut data = Zeroizing::new(Vec::with_capacity(plain.len() + 16));
+    data.extend_from_slice(plain.as_bytes());
+    cipher(&shared[..], &aad)?
+        .encrypt_in_place(&Nonce::from(nonce), &aad, &mut *data)
+        .map_err(|_| invalid())?;
+    Ok(
+        json!({"profile":ENVELOPE,"alias":peer["alias"],"did":peer["did"],"enc":b64(&enc),"nonce":b64(&nonce),"ct":b64(&data)}),
+    )
+}
+fn open(w: &V, direction: &str, input: &V) -> Result<String> {
+    ensure(
+        input.as_object().is_some_and(|v| v.len() == 6)
+            && input["profile"] == ENVELOPE
+            && input["alias"] == w["alias"]
+            && input["did"] == w["did"],
+    )?;
     let enc =
-        <X as Kem>::EncappedKey::from_bytes(&unb64(text(&input["enc"]))?).map_err(|_| invalid())?;
-    let mut ctx = hpke::setup_receiver::<AesGcm256, HkdfSha256, X>(&OpModeR::Base, &key, &enc, &[])
+        Ciphertext::try_from(decode(&input["enc"], 1088)?.as_slice()).map_err(|_| invalid())?;
+    let nonce: [u8; 12] = decode(&input["nonce"], 12)?
+        .try_into()
         .map_err(|_| invalid())?;
-    let bytes = ctx
-        .open(&unb64(text(&input["ct"]))?, &aad(w))
+    let ct = text(&input["ct"]);
+    ensure(ct.len() <= ((MAX_MESSAGE + 16) * 8).div_ceil(6))?;
+    let mut data = Zeroizing::new(unb64(ct).map_err(|_| invalid())?);
+    ensure((17..=MAX_MESSAGE + 16).contains(&data.len()) && b64(&data) == ct)?;
+    let seed = Zeroizing::new(unb64(text(&w["secret"])).map_err(|_| invalid())?);
+    let sk = private_key(&seed)?;
+    ensure(*sk.encapsulation_key() == recipient(&w["encryption"])?)?;
+    let shared = Zeroizing::new(sk.decapsulate(&enc));
+    let aad = aad(w, direction, &enc, &nonce);
+    cipher(&shared[..], &aad)?
+        .decrypt_in_place(&Nonce::from(nonce), &aad, &mut *data)
         .map_err(|_| invalid())?;
-    String::from_utf8(bytes).map_err(|_| invalid())
+    String::from_utf8(std::mem::take(&mut *data)).map_err(|_| invalid())
 }
 fn endpoint(origin: &str) -> bool {
     url::Url::parse(origin)
@@ -247,10 +344,15 @@ fn http_post(origin: &str, input: &V) -> Result<V> {
         return Err(peer_error());
     }
     let mut data = Vec::new();
-    res.take(512001)
+    let limit = if input.get("directory").is_some() {
+        MAX_DIRECTORY
+    } else {
+        64 * 1024
+    };
+    res.take(limit + 1)
         .read_to_end(&mut data)
         .map_err(|_| peer_error())?;
-    if data.len() > 512000 {
+    if data.len() as u64 > limit {
         return Err(peer_error());
     }
     serde_json::from_slice(&data).map_err(|_| peer_error())
@@ -379,7 +481,7 @@ impl<'a> Context<'a> {
         let body = json!({"sender":w["alias"],"audience":fresh["alias"],"senderDid":w["did"],"audienceDid":fresh["did"],"message":token(32),"exchange":row["id"],
     "issuedAt":now(),"expiresAt":iso(millis()+60000),"operation":operation,"content":content,"protocol":PROTOCOL,"kind":operation});
         let signed = Signer::transport(self.store, &w["slot"])?.sign(operation, &body)?;
-        let envelope = seal(&fresh, &signed)?;
+        let envelope = seal(&fresh, "request", &signed)?;
         let db = self.store.read()?;
         let latest = wallet(&db, &w["userId"]);
         check(
@@ -395,7 +497,8 @@ impl<'a> Context<'a> {
             )?;
         }
         let reply = self.post(text(&peer["origin"]), &envelope)?;
-        let proof = parse(text(&reply["token"]), &fresh["root"], "receipt")?;
+        let token = open(w, "response", &reply)?;
+        let proof = parse(&token, &fresh["root"], "receipt")?;
         ensure(
             proof["previous"] == digest(&body)
                 && proof["sender"] == fresh["alias"]
@@ -404,7 +507,7 @@ impl<'a> Context<'a> {
                 && proof["digest"] == hash
                 && parse_time(&proof["expiresAt"]) > millis(),
         )?;
-        Ok((proof, reply["token"].clone()))
+        Ok((proof, V::String(token)))
     }
     fn receive(&self, input: &V) -> Result<V> {
         check(self.enabled(), 403, "Federation unavailable.")?;
@@ -420,14 +523,18 @@ impl<'a> Context<'a> {
             .ok_or_else(|| err(404, "Unknown recipient."))?;
         let root = Signer::root(self.store, w)?;
         if directory {
-            ensure(valid_id(&input["nonce"]))?;
+            ensure(
+                input.as_object().is_some_and(|m| m.len() == 2)
+                    && valid_id(&input["directory"])
+                    && valid_id(&input["nonce"]),
+            )?;
             let stamp = root.sign(
                 "directory",
                 &json!({"digest":digest(&w["chain"]),"nonce":input["nonce"]}),
             )?;
             return Ok(json!({"chain":w["chain"],"root":w["root"],"stamp":stamp}));
         }
-        let token = open(w, input)?;
+        let token = open(w, "request", input)?;
         let data = unb64(token.split('.').nth(1).ok_or_else(invalid)?)?;
         let untrusted: V = serde_json::from_slice(&data).map_err(|_| invalid())?;
         let peer = find(&w["peers"], "alias", text(&untrusted["sender"]))
@@ -493,7 +600,7 @@ impl<'a> Context<'a> {
             &merge(&base, &status),
             &json!({"previous":digest(&body),"expiresAt":iso(millis()+60000)}),
         );
-        Ok(json!({"token":root.sign("receipt",&response)?}))
+        seal(&current, "response", &root.sign("receipt", &response)?)
     }
     fn dispatch(&self, user: &V, id: &V, background: bool) -> Result<()> {
         let Some((w, peer, row)) = self.store.update(|db| {
@@ -777,16 +884,81 @@ mod tests {
     use super::*;
     #[test]
     fn confidentiality_and_binding() {
-        let (sk, pk) = X::gen_keypair();
-        let mut w = json!({"alias":token(32),"did":"did:jwk:example","secret":b64(&sk.to_bytes()),"encryption":b64(&pk.to_bytes())});
-        let sealed = seal(&w, "private purpose").unwrap();
+        let (secret, encryption) = generate_recipient().unwrap();
+        let mut w = json!({"alias":token(32),"did":"did:jwk:example","secret":secret,"encryption":encryption,
+            "origin":"https://test.example","sequence":1,"pin":digest(&json!("root"))});
+        let sealed = seal(&w, "request", "private purpose").unwrap();
         assert!(!canonical(&sealed).contains("private purpose"));
-        assert_eq!(open(&w, &sealed).unwrap(), "private purpose");
+        assert_eq!(open(&w, "request", &sealed).unwrap(), "private purpose");
+        assert!(open(&w, "response", &sealed).is_err());
+        assert_ne!(
+            sealed["enc"],
+            seal(&w, "request", "private purpose").unwrap()["enc"]
+        );
+        assert_eq!(unb64(text(&sealed["enc"])).unwrap().len(), 1088);
+        assert_eq!(unb64(text(&w["encryption"]["pub"])).unwrap().len(), 1184);
+        for name in ["pin", "sequence", "origin", "did", "encryption", "secret"] {
+            let mut changed = w.clone();
+            changed[name] = json!(token(32));
+            assert!(open(&changed, "request", &sealed).is_err(), "{name}");
+        }
+        for name in ["profile", "nonce", "enc", "ct", "did", "alias", "other"] {
+            let mut altered = sealed.clone();
+            altered[name] = json!(token(32));
+            assert!(open(&w, "request", &altered).is_err(), "{name}");
+        }
+        for name in ["nonce", "enc", "ct"] {
+            let mut altered = sealed.clone();
+            let mut raw = unb64(text(&sealed[name])).unwrap();
+            raw[0] ^= 1;
+            altered[name] = json!(b64(&raw));
+            assert!(open(&w, "request", &altered).is_err(), "{name}");
+        }
+        let invalid = merge(
+            &w,
+            &json!({"encryption":{"alg":"ML-KEM-768","pub":b64(&[255u8;1184])}}),
+        );
+        assert!(seal(&invalid, "request", "rejected").is_err());
         w["alias"] = json!(token(32));
-        assert!(open(&w, &sealed).is_err());
+        assert!(open(&w, "request", &sealed).is_err());
         assert!(!endpoint("https://example.org/test"));
         assert!(!endpoint("https://user@example.org"));
         assert!(!endpoint("http://example.org"));
+    }
+    #[test]
+    fn directory_requires_current_profile_and_proof_of_possession() -> Result<()> {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("wallet"), "", "")?;
+        let origin = "https://example.org";
+        let w = identity(&store, origin, &V::Null)?;
+        let peer = json!({"origin":origin,"alias":w["alias"],"pin":w["pin"]});
+        let verified = validate_chain(&peer, &w)?;
+        assert!(valid_ml_dsa(&verified["root"]));
+        assert!(valid_ml_dsa(&verified["signing"]));
+        assert!(recipient(&verified["encryption"]).is_ok());
+        let proof = text(&w["chain"][0]["proof"]);
+        let key = &verified["signing"];
+        assert_eq!(unb64(proof.split('.').next_back().unwrap())?.len(), 3309);
+        assert!(parse(proof, &verified["root"], "proof").is_err());
+        assert!(parse(proof, key, "successor").is_err());
+        assert!(parse(proof, &merge(key, &json!({"priv":token(32)})), "proof").is_err());
+        let mut changed = w.clone();
+        changed["chain"][0]["proof"] = json!(format!(
+            "{}.{}",
+            proof.rsplit_once('.').unwrap().0,
+            token(64)
+        ));
+        assert!(validate_chain(&peer, &changed).is_err());
+        let mut binding = parse(text(&w["chain"][0]["binding"]), &w["root"], "binding")?;
+        binding["envelope"] = json!("unsupported");
+        let forged = Signer::root(&store, &w)?.sign("binding", &binding)?;
+        changed["chain"][0]["binding"] = json!(forged);
+        changed["chain"][0]["proof"] = json!(
+            Signer::transport(&store, &w["slot"])?
+                .sign("proof", &json!({"digest":digest(&json!(forged))}))?
+        );
+        assert!(validate_chain(&peer, &changed).is_err());
+        Ok(())
     }
     #[test]
     fn two_peer_retry_rotation_revocation_and_fork_freeze() -> Result<()> {
@@ -850,6 +1022,11 @@ mod tests {
                 transport: &routes,
             };
             let result = ctx.receive(input)?;
+            if !input["ct"].is_null() {
+                assert_eq!(result["profile"], ENVELOPE);
+                assert!(result.get("token").is_none());
+                assert!(result["ct"].is_string());
+            }
             if !input["ct"].is_null() && !dropped.replace(true) {
                 return Err(peer_error());
             }

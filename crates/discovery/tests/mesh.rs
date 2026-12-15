@@ -4,7 +4,7 @@ use serde_json::Value;
 use std::{fs, path::PathBuf, time::Duration};
 use tokio::time::{sleep, timeout};
 use web5_identity::verify;
-use zweb_discovery::{start_with, Config, Handle};
+use zweb_discovery::{Config, Handle, start_with};
 
 const PAUSE: Duration = Duration::from_millis(150);
 const LIMIT: Duration = Duration::from_secs(36);
@@ -100,7 +100,7 @@ async fn expect_public(peer: &Handle, expected: &Value, pin: Option<String>) {
 }
 fn histories() -> (Value, Value) {
     let rotated: Value =
-        serde_json::from_str(include_str!("../../identity/fixtures/keripy.json")).unwrap();
+        serde_json::from_str(include_str!("../../identity/fixtures/solo.json")).unwrap();
     let mut initial = rotated.clone();
     initial["events"].as_array_mut().unwrap().truncate(1);
     (initial, rotated)
@@ -158,14 +158,29 @@ async fn invalid_history_rollback_and_withdrawal_are_rejected() {
     let reader = network.peer("reader", &bootstrap, false).await;
     let (initial, rotated) = histories();
     let did = initial["did"].as_str().unwrap().to_owned();
+    for (invalid_did, invalid_pin) in [
+        (did.replace(":solo:", ":other:"), None),
+        (format!("{did}#fragment"), None),
+        (did.clone(), Some("I".repeat(43) + "!")),
+    ] {
+        assert_eq!(
+            reader.resolve(invalid_did, invalid_pin).await.unwrap_err(),
+            "invalid identity request"
+        );
+    }
+    let mut stripped = initial.clone();
+    stripped["events"][0]["sig"] = Value::String("A".repeat(86));
+    assert!(publisher.sync(vec![stripped]).await.is_err());
     let mut tampered = initial.clone();
     tampered["events"][0]["sig"] = rotated["events"][1]["sig"].clone();
     assert!(publisher.sync(vec![tampered]).await.is_err());
     assert_eq!(publisher.status().await["providing"], 0);
-    assert!(timeout(LIMIT, reader.resolve(did.clone(), None))
-        .await
-        .unwrap()
-        .is_err());
+    assert!(
+        timeout(LIMIT, reader.resolve(did.clone(), None))
+            .await
+            .unwrap()
+            .is_err()
+    );
 
     publisher.sync(vec![initial.clone()]).await.unwrap();
     expect_public(&reader, &initial, None).await;
@@ -183,10 +198,12 @@ async fn invalid_history_rollback_and_withdrawal_are_rejected() {
     publisher.sync(vec![]).await.unwrap();
     wait_for(&publisher, "withdrawal", |s| s["providing"] == 0).await;
     let fresh = network.peer("fresh", &bootstrap, false).await;
-    assert!(timeout(LIMIT, fresh.resolve(did, None))
-        .await
-        .unwrap()
-        .is_err());
+    assert!(
+        timeout(LIMIT, fresh.resolve(did, None))
+            .await
+            .unwrap()
+            .is_err()
+    );
 
     let id = publisher.status().await["peerId"].clone();
     assert!(id.is_string());
@@ -207,10 +224,7 @@ async fn conflicting_signed_providers_remain_quarantined_after_reader_restart() 
     expect_public(&reader, &rotated, None).await;
 
     // Only the public test fixture's pre-committed seed can sign both branches.
-    let secret = libp2p::identity::ed25519::SecretKey::try_from_bytes([4; 32]).unwrap();
-    let next = libp2p::identity::ed25519::Keypair::from(secret)
-        .public()
-        .to_bytes();
+    let next = web5_identity::public(&[4; 32]).unwrap();
     let divergent = web5_identity::rotate(&initial, &[2; 32], &next).unwrap();
     assert_ne!(divergent, rotated);
     let fork = network.peer("other", &bootstrap, false).await;
@@ -289,7 +303,12 @@ async fn typed_offer_search_via_router_and_withdrawal() {
     let bootstrap = address(&router).await;
     let publisher = network.peer("publisher", &bootstrap, false).await;
     let (initial, _) = histories();
-    let email = serde_json::json!({"credentialType":"EmailReceipt","id":"a"});
+    // Transport opaque proofs at ML-DSA-65 sizes. Authentication of offer
+    // contents is the responsibility of the marketplace verifier.
+    let email = serde_json::json!({"credentialType":"EmailReceipt","id":"a",
+        "proof":{"signature":initial["events"][0]["sig"],
+                 "key":verify(&initial).unwrap()["document"]["verificationMethod"][0]["publicKeyJwk"]}});
+    assert!(email.to_string().len() > 7000);
     let sms = serde_json::json!({"credentialType":"SmsReceipt","id":"b"});
     publisher.sync(vec![initial.clone()]).await.unwrap();
     assert!(publisher.sync_offers(vec![initial.clone()]).await.is_err());
@@ -346,7 +365,7 @@ async fn rotated_history_survives_publisher_router_and_replica_restart() {
 
     // No explicit lookup may drive this update. Verify the background refresh
     // made the rotation durable before taking away both original routes.
-    let files = mesh.0.join("replica/history-main/kel-replicas");
+    let files = mesh.0.join("replica/history-main/solo-replicas");
     timeout(LIMIT, async {
         loop {
             let persisted = fs::read_dir(&files)

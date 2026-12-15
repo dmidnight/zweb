@@ -1,4 +1,5 @@
 import {test,expect} from 'bun:test'
+import {Database} from 'bun:sqlite'
 import {mkdtempSync,rmSync,writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
@@ -12,7 +13,7 @@ const inception=create(seed(),next)
 const a=rotate(inception,next,seed())
 const b=rotate(inception,next,seed())
 function setup(){
-  const dir=mkdtempSync(join(tmpdir(),'web5-checkpoint-'))
+  const dir=mkdtempSync(join(tmpdir(),'zweb-checkpoint-'))
   const paths=[1,2,3,4].map(i=>join(dir,'w'+i))
   return {dir,paths,keys:paths.map(init),close(){rmSync(dir,{recursive:true,force:true})}}
 }
@@ -21,8 +22,12 @@ test('detached receipts require a fresh verifier challenge and distinct pinned w
   try{
     const request=challenge(a,keys)
     expect(()=>challenge(a,[...keys.slice(1),keys[1]])).toThrow()
+    expect(()=>challenge(a,[...keys.slice(1),'A'.repeat(2603)])).toThrow()
+    expect(()=>challenge(a,[...keys.slice(1),'A'.repeat(43)])).toThrow()
     expect(()=>init(paths[0])).toThrow()
     const receipts=paths.map(path=>receipt(path,a,request))
+    expect(Buffer.from(receipts[0].sig,'base64url')).toHaveLength(3309)
+    expect(()=>verifyReceipts(a,request,[...receipts.slice(1),{...receipts[0],sig:'A'.repeat(86)}])).toThrow()
     expect(verifyReceipts(a,request,receipts.slice(1)).status).toBe('witnessed')
     expect(()=>verifyReceipts(a,request,receipts.slice(0,2))).toThrow()
     expect(()=>verifyReceipts(a,request,receipts.map(()=>receipts[0]))).toThrow()
@@ -32,6 +37,14 @@ test('detached receipts require a fresh verifier challenge and distinct pinned w
     expect(()=>verifyReceipts(a,request,[...receipts.slice(0,2),{...receipts[2],sig:receipts[1].sig}])).toThrow()
     expect(()=>receipt(paths[0],inception,challenge(inception,keys))).toThrow(/Rollback/)
     expect(()=>receipt(paths[0],b,challenge(b,keys))).toThrow(/Conflicting/)
+  }finally{close()}
+})
+test('a signer never reuses a seed from a different witness profile',()=>{
+  const {paths,keys,close}=setup()
+  try{
+    const db=new Database(paths[0],{readwrite:true})
+    try{db.run("UPDATE signer SET profile='other'")}finally{db.close()}
+    expect(()=>receipt(paths[0],a,challenge(a,keys))).toThrow('Unpinned witness')
   }finally{close()}
 })
 test('concurrent CLI processes commit only one branch and keep the prefix after reopening',async()=>{

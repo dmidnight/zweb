@@ -87,7 +87,7 @@ fn run(args: &[String]) -> Result<V> {
     let a = |i: usize| args.get(i).map(String::as_str).unwrap_or_default();
     let dir = env::var_os("DATA_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(".local/wallet"));
+        .unwrap_or_else(|| PathBuf::from(".local/wallet-pq"));
     let key = setting("WEB5_STORE_KEY");
     require(
         env::var_os("WEB5_STORE_KEY").is_none() || !key.is_empty(),
@@ -109,7 +109,7 @@ fn run(args: &[String]) -> Result<V> {
     if custody::enabled(){custody::health()?}
     if witness::enabled(){witness::health()?}
     let s=Store::open(&dir,&database()?,&key)?;
-    s.update(|db|{if db.is_null(){*db=json!({"profile":"web5-wallet/1"})}require(db["profile"]=="web5-wallet/1","Incompatible wallet storage")})?;
+    s.update(|db|{if db.is_null(){*db=json!({"profile":"zweb.wallet/1"})}require(db["profile"]=="zweb.wallet/1","Incompatible wallet storage")})?;
     journal::recover(&s)?;
     http::serve(s.clone(),dir)?;
  }

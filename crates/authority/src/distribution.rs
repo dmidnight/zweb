@@ -177,14 +177,15 @@ impl Trust {
                 "image",
                 "runtime",
                 "wallet",
-                "hybrid-signature",
-                "hybrid-kem",
+                "device-signature",
+                "pq-signature",
+                "pq-kem",
                 "authority-build",
                 "authority-suite",
                 "candidate-profiles",
-                "hybrid-wallet",
-                "hybrid-payments",
-                "hybrid-dwn",
+                "pq-wallet",
+                "pq-payments",
+                "pq-dwn",
             ]
             .iter()
             .all(|s| checks.contains(s))
@@ -312,7 +313,7 @@ impl Trust {
             .try_fill_bytes(&mut challenge)
             .map_err(|_| "entropy unavailable")?;
         let intent = Intent {
-            profile: "zweb.intent/1".into(),
+            profile: crate::INTENT_PROFILE.into(),
             network: self.root.network.clone(),
             audience: format!("update.{}", self.pin),
             purpose: purpose.into(),
@@ -419,13 +420,11 @@ impl Trust {
             || candidate.platform != current.platform
             || candidate.arch != current.arch
             || candidate.minimum <= current.minimum
-            || current.signers.keys.iter().any(|old| {
-                candidate
-                    .signers
-                    .keys
-                    .iter()
-                    .any(|key| key[..64] == old[..64] || key[64..] == old[64..])
-            })
+            || current
+                .signers
+                .keys
+                .iter()
+                .any(|old| candidate.signers.keys.contains(old))
         {
             return Err("incompatible successor");
         }
@@ -545,19 +544,20 @@ mod tests {
     use crate::{generate, public, sign};
     use serde_json::Value;
 
-    const PLAN: [&str; 13] = [
+    const PLAN: [&str; 14] = [
         "suite",
         "image",
         "runtime",
         "wallet",
-        "hybrid-signature",
-        "hybrid-kem",
+        "device-signature",
+        "pq-signature",
+        "pq-kem",
         "authority-build",
         "authority-suite",
         "candidate-profiles",
-        "hybrid-wallet",
-        "hybrid-payments",
-        "hybrid-dwn",
+        "pq-wallet",
+        "pq-payments",
+        "pq-dwn",
         "manifest",
     ];
     const ARTIFACT: &[u8] = b"an immutable artifact";
@@ -652,7 +652,7 @@ mod tests {
             )
             .is_err()
         );
-        for offset in [0, 128] {
+        for offset in [0, proofs[0].signature.len() - 1] {
             let mut bad = proofs.clone();
             let c = if bad[0].signature.as_bytes()[offset] == b'0' {
                 "1"

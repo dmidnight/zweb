@@ -2,7 +2,9 @@ import {useState} from 'react'
 import {ArrowRight, CheckCircle2, Circle, Download, FolderSync, ShieldCheck, Upload} from 'lucide-react'
 import {hash,verify} from '../../../packages/kernel/index.ts'
 import {sourceBody} from '../../../packages/adoption/live.ts'
-import {roleFor, sample, type Batch, type Adoption as TransferState} from '../../../packages/adoption/index.ts'
+import {roleFor, sample, type Adoption as TransferState} from '../../../packages/adoption/index.ts'
+import {archiveLimit,recipient,fingerprint,seal,open,type Archive} from '../../../packages/adoption/archive.ts'
+import {withHandoverKey} from './device-keys'
 import './adoption.css'
 
 type Principal={id:string,name:string,controller:string,kind:string,roles:string[]}
@@ -11,47 +13,24 @@ type Journal={
   events:{body:unknown,signature:string}[],state:{adoption:TransferState}
 }
 type Props={
+  user:{id:string},
   state:{realm:string,actor:Principal,actors:Principal[],now:string,live:boolean,adoption:TransferState},
   book:Journal,
   send:(cmd:{type:string,[key:string]:unknown})=>Promise<unknown>,
   navigate:(page:string,id:string)=>void
 }
-type Archive={profile:string,iterations:number,algorithm:string,salt:string,iv:string,ciphertext:string}
 const money=(c:number)=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(c/100)
 const date=(s:string)=>new Date(s).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'})
 const safe=(e:unknown)=>e instanceof Error?e.message:String(e)
-const encode=(x:ArrayBuffer | Uint8Array)=> {
-  const bytes=new Uint8Array(x)
-  let s=''
-  for(const n of bytes) s+=String.fromCharCode(n)
-  return btoa(s)
+async function readArchive(file:File):Promise<Archive>{
+  if(file.size>archiveLimit)throw Error('Archive exceeds 32 MiB.')
+  return JSON.parse(await file.text())
 }
-
-async function exportReview(batch:Batch|{source:string,book:Journal},password:string) {
-  if(!crypto.subtle) throw Error('Use localhost or HTTPS for encrypted exports.')
-  if(password.length<12) throw Error('Use a passphrase of at least 12 characters.')
-  const codec=new TextEncoder(), salt=crypto.getRandomValues(new Uint8Array(16)), iv=crypto.getRandomValues(new Uint8Array(12))
-  const raw=await crypto.subtle.importKey('raw',codec.encode(password),'PBKDF2',false,['deriveKey'])
-  const iterations=600000
-  const key=await crypto.subtle.deriveKey({name:'PBKDF2',hash:'SHA-256',salt,iterations},raw,{name:'AES-GCM',length:256},false,['encrypt'])
-  const profile='handover-review/1'
-  const encrypted=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:codec.encode(profile)},key,codec.encode(JSON.stringify(batch)))
-  const doc={profile,kdf:'PBKDF2-SHA-256',iterations,salt:encode(salt),algorithm:'AES-256-GCM',iv:encode(iv),ciphertext:encode(encrypted)}
+function download(doc:Archive,name:string){
   const url=URL.createObjectURL(new Blob([JSON.stringify(doc)],{type:'application/json'}))
   const a=document.createElement('a')
-  a.href=url;a.download=batch.source+'-review.json';a.click()
+  a.href=url;a.download=name+'.json';a.click()
   setTimeout(()=>URL.revokeObjectURL(url),1000)
-}
-
-async function decrypt(doc:Archive|null,password:string):Promise<{book:Journal}>{
-  if(!doc) throw Error('Select an encrypted handover.')
-  if(doc.profile!=='handover-review/1'||doc.iterations!==600000||doc.algorithm!=='AES-256-GCM')throw Error('Unknown handover format.')
-  const bytes=(s:string)=>Uint8Array.from(atob(s),c=>c.charCodeAt(0))
-  const enc=new TextEncoder()
-  const raw=await crypto.subtle.importKey('raw',enc.encode(password),'PBKDF2',false,['deriveKey'])
-  const key=await crypto.subtle.deriveKey({name:'PBKDF2',hash:'SHA-256',salt:bytes(doc.salt),iterations:doc.iterations},raw,{name:'AES-GCM',length:256},false,['decrypt'])
-  const data=await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes(doc.iv),additionalData:enc.encode(doc.profile)},key,bytes(doc.ciphertext))
-  return JSON.parse(new TextDecoder().decode(data))
 }
 
 export default function Adoption(props:Props) {
@@ -59,7 +38,7 @@ export default function Adoption(props:Props) {
   return <Transfer {...props}/>
 }
 
-function Transfer({state,send,navigate,book}:Props) {
+function Transfer({state,send,navigate,book,user}:Props) {
   const {actors,actor,now,live}=state
   const {realm=state.realm,exit}=state.adoption
   const [destination,target]=useState('')
@@ -73,7 +52,11 @@ function Transfer({state,send,navigate,book}:Props) {
   const [showNew,setNew]=useState(!batches.length)
   const [input,setInput]=useState(()=>live?'':JSON.stringify(sample(now),null,2))
   const [reference,setReference]=useState('')
-  const [pass,setPass]=useState('')
+  const [code,setCode]=useState('')
+  const [recipientPin,setRecipientPin]=useState('')
+  const [myCode,setMyCode]=useState<{invite:string,pin:string}|null>(null)
+  const [review,setReview]=useState('')
+  const ownCode=()=>withHandoverKey(user.id,realm,seed=>recipient(seed,realm))
   const [error,setError]=useState('')
   const [busy,setBusy]=useState(false)
   const selected=batches.find(x=>x.id===chosen) ?? batches.at(-1)
@@ -104,10 +87,10 @@ function Transfer({state,send,navigate,book}:Props) {
     <header className="page-head">
       <div><div className="eyebrow">Data continuity</div><h1>Handover</h1></div>
       {!!batches.length && <div className="row">
-        <select aria-label="Source" value={chosen||selected?.id||''} onChange={e=>{setChosen(e.target.value);setNew(false);setError('');setPass('');setReference('');setRefs({})}}>
+        <select aria-label="Source" value={chosen||selected?.id||''} onChange={e=>{setChosen(e.target.value);setNew(false);setError('');setReview('');setReference('');setRefs({})}}>
           {batches.map((x,i)=><option key={x.id} value={x.id}>{x.source} · {i+1}</option>)}
         </select>
-        <button className="btn" onClick={()=>{setNew(!showNew);setPass('');setReference('');setRefs({});setError('')}}>{showNew?'Back':'New import'}</button>
+        <button className="btn" onClick={()=>{setNew(!showNew);setReview('');setReference('');setRefs({});setError('')}}>{showNew?'Back':'New import'}</button>
       </div>}
     </header>
     {error&&<div role="alert" className="ad-error">{error}</div>}
@@ -123,8 +106,14 @@ function Transfer({state,send,navigate,book}:Props) {
           <p>Final head · <code>{book.head}</code></p>
           <p>Issuer fingerprint · <code>{hash(book.publicKey)}</code></p>
           <p>Share the head and fingerprint separately. The encrypted journal includes all recorded member and case data. External files and provider access must be transferred separately.</p>
-          <label>Transfer passphrase<input type="password" autoComplete="new-password" value={pass} onChange={e=>setPass(e.target.value)}/></label>
-          <button className="btn primary" disabled={busy} onClick={()=>doAction(async()=>{await exportReview({source:realm,book},pass);setPass('')})}>Download encrypted exit journal</button>
+          <label>Recipient code<textarea rows={3} spellCheck={false} disabled={busy} value={code} onChange={e=>{setCode(e.target.value.trim());setRecipientPin('')}}/></label>
+          {recipientPin?<><p>Check this fingerprint with the recipient over a separate channel. Only that wallet or offline receiver can open this copy.</p>
+            <code>{recipientPin}</code>
+            <button className="btn primary" disabled={busy} onClick={()=>doAction(async()=>{
+              download(await seal({source:realm,book},code,'exit',exit.destination),'encrypted-exit')
+              setRecipientPin('');setCode('')
+            })}>Confirm fingerprint and download encrypted journal</button>
+          </>:<button className="btn" disabled={busy||!code} onClick={()=>doAction(async()=>setRecipientPin(await fingerprint(code)))}>Check recipient key</button>}
         </>}
       </>:actor.roles.includes('owner')&&<details><summary>Transfer this organization to another realm</summary>
         <div className="stack"><p>The first signature pauses all journal changes. An independent reconciler must then sign the final cutoff. The receiver can admit active source batches for fresh review. Other records are archived only. Resolve provider access, external files, obligations and work before transferring.</p>
@@ -135,16 +124,23 @@ function Transfer({state,send,navigate,book}:Props) {
     {live&&exit?null:showNew?<div className="ad-grid">
       <section className="card stack"><h2>Stage a source snapshot</h2>
         {live?<><p>Stage an authorized snapshot for a published process. All members can read the journal. Omit credentials and private payloads.</p>
-          <label>Independently verified source key fingerprint<input value={sourcePin} onChange={e=>{pin(e.target.value.trim());inspect(null)}} placeholder="sha256:…"/></label>
+          <label>Independently verified source key fingerprint<input disabled={busy} value={sourcePin} onChange={e=>{pin(e.target.value.trim());inspect(null)}} placeholder="sha256:…"/></label>
           <details><summary>Receive a sealed exit</summary><div className="stack">
-            <label>Encrypted exit journal<input type="file" accept=".json" onChange={e=>{const file=e.target.files?.[0];inspect(null);loadArchive(null);if(file)doAction(async()=>{if(file.size>32*1024*1024)throw Error('Archive exceeds 32 MiB.');loadArchive(JSON.parse(await file.text()))})}}/></label>
-            <label>Passphrase<input type="password" value={pass} autoComplete="off" onChange={e=>setPass(e.target.value)}/></label>
-            <label>Independently verified final head<input value={expectedHead} onChange={e=>{trustHead(e.target.value.trim());inspect(null)}}/></label>
-            <button disabled={!archive||!pass||!sourcePin||!expectedHead||busy} className="btn" onClick={()=>doAction(async()=>{
-              const {book:src}=await decrypt(archive,pass)
+            <p>Give the sender your public code and confirm its fingerprint separately. Keep a wallet recovery kit to open the journal on another device.</p>
+            {myCode?<><label>Your public recipient code<textarea readOnly rows={3} value={myCode.invite} onFocus={e=>e.target.select()}/></label>
+              <code>{myCode.pin}</code><button className="btn" disabled={busy} onClick={()=>doAction(()=>navigator.clipboard.writeText(myCode.invite))}>Copy recipient code</button>
+            </>:<button className="btn" disabled={busy} onClick={()=>doAction(async()=>{
+              const invite=await ownCode()
+              setMyCode({invite,pin:await fingerprint(invite)})
+            })}>Show my recipient code</button>}
+            <label>Encrypted exit journal<input type="file" disabled={busy} accept=".json" onChange={e=>{const file=e.target.files?.[0];inspect(null);loadArchive(null);if(file)doAction(async()=>loadArchive(await readArchive(file)))}}/></label>
+            <label>Independently verified final head<input disabled={busy} value={expectedHead} onChange={e=>{trustHead(e.target.value.trim());inspect(null)}}/></label>
+            <button disabled={!archive||!sourcePin||!expectedHead||busy} className="btn" onClick={()=>doAction(async()=>{
+              const plain=await withHandoverKey(user.id,realm,seed=>open(archive,seed,realm,'exit'))
+              const {book:src}=JSON.parse(plain) as {book:Journal}
               const report=verify(src,sourcePin,expectedHead)
               if(!report.valid||src.state.adoption?.exit?.destination!==realm||src.state.adoption.exit.status!=='sealed')throw Error(report.error||'No signed transfer to this realm.')
-              setPass('');inspect(src)
+              inspect(src)
             })}>Verify journal and preview sources</button>
             {verified&&<><p>Verified {verified.events.length} signed events. Active batches require a matching published definition here.</p>
               {verified.state.adoption.batches.filter(x=>x.status==='active').map(batch=><button key={batch.id} className="btn" disabled={busy} onClick={()=>doAction(async()=>{
@@ -227,9 +223,20 @@ function Transfer({state,send,navigate,book}:Props) {
       })}
       <section className="card stack">
         <h2>Export review archive</h2>
-        <p>Encrypted with a passphrase. Contains the selected snapshot, discrepancies, links and receipts. This file cannot authorize a transfer.</p>
-        <label>Passphrase<input type="password" autoComplete="new-password" minLength={12} value={pass} onChange={e=>setPass(e.target.value)}/></label>
-        <div><button className="btn" disabled={busy||!actor.roles.some((r:string)=>['owner','publisher','reconciler'].includes(r))} onClick={()=>doAction(async()=>{await exportReview(b,pass);setPass('')})}><Download size={15}/> Download encrypted copy</button></div>
+        <p>Your wallet encrypts the selected snapshot, discrepancies, links and receipts for you. Review copies cannot authorize a transfer.</p>
+        <div><button className="btn" disabled={busy||!actor.roles.some((r:string)=>['owner','publisher','reconciler'].includes(r))} onClick={()=>doAction(async()=>{
+          download(await seal(b,await ownCode(),'review',realm),'encrypted-review')
+        })}><Download size={15}/> Download encrypted copy</button></div>
+        <label>Open a review copy for this realm<input type="file" accept=".json" disabled={busy} onChange={e=>{
+          const file=e.target.files?.[0]
+          setReview('')
+          if(file)doAction(async()=>{
+            const doc=await readArchive(file)
+            const text=await withHandoverKey(user.id,realm,seed=>open(doc,seed,realm,'review'))
+            setReview(JSON.stringify(JSON.parse(text),null,2))
+          })
+        }}/></label>
+        {review&&<><p>Unverified copy for comparison only</p><pre>{review}</pre><button className="btn" onClick={()=>setReview('')}>Close copy</button></>}
       </section>
     </>}
   </div>

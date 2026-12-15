@@ -1,36 +1,29 @@
 //! Offline signer. Each process owns exactly one long-lived share; DKG state and
 //! signing nonces never cross a process boundary or survive an interrupted job.
-use hpke::{
-    aead::ChaCha20Poly1305 as A, kdf::HkdfSha256 as K, kem::X25519HkdfSha256 as X, Deserializable,
-    Kem, OpModeR, OpModeS, Serializable,
-};
 use rand::rngs::OsRng;
 use reddsa::frost::redpallas::{
-    self as f,
-    keys::{dkg, EvenY, KeyPackage, PublicKeyPackage},
+    self as f, Identifier as Id,
+    keys::{EvenY, KeyPackage, PublicKeyPackage, dkg},
     round1::SigningCommitments as Commit,
     round2::SignatureShare as Share,
-    Identifier as Id,
 };
-use serde_json::{json, Value as V};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Value as V, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, OpenOptions},
     io::{self, Read, Write},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
 };
 use zeroize::Zeroizing;
+use zweb_authority::{self as authority, storage};
 use zweb_treasury_wallet as wallet;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 type Pin = [u8; 32];
 fn check(b: bool) -> Result<()> {
-    if b {
-        Ok(())
-    } else {
-        Err("rejected".into())
-    }
+    if b { Ok(()) } else { Err("rejected".into()) }
 }
 fn s(v: &V) -> Result<&str> {
     v.as_str().ok_or("expected string".into())
@@ -80,12 +73,19 @@ fn write(path: &str, data: &[u8]) -> Result<()> {
     fs::File::open(p.parent().ok_or("directory")?)?.sync_all()?;
     Ok(())
 }
-fn line() -> Result<V> {
+fn input(limit: usize) -> Result<String> {
     let mut data = String::new();
     use std::io::BufRead;
-    io::stdin().lock().take(2_000_001).read_line(&mut data)?;
-    check(data.ends_with('\n') && data.len() <= 2_000_000)?;
-    Ok(serde_json::from_str(&data)?)
+    io::stdin()
+        .lock()
+        .take(limit as u64 + 1)
+        .read_line(&mut data)?;
+    check(data.ends_with('\n') && data.len() <= limit)?;
+    data.pop();
+    Ok(data)
+}
+fn line() -> Result<V> {
+    Ok(serde_json::from_str(&input(2_000_000)?)?)
 }
 fn emit(v: &V) -> Result<()> {
     writeln!(io::stdout(), "{}", v)?;
@@ -100,74 +100,145 @@ fn roster(input: &V, n: u16) -> Result<BTreeMap<u16, V>> {
     }
     Ok(map)
 }
-fn public(v: &V) -> Result<<X as Kem>::PublicKey> {
-    Ok(<X as Kem>::PublicKey::from_bytes(&bytes(&v["transport"])?)?)
+const DKG_PROFILE: &str = "zweb.treasury.dkg/2";
+
+#[derive(Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Announcement {
+    profile: String,
+    id: u16,
+    threshold: u16,
+    members: u16,
+    package: String,
+    commitment: String,
+    signer: String,
+    transport: storage::Recipient,
 }
-const TAG: &[u8] = b"zweb.treasury.dkg/1";
+
+#[derive(Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Delivery {
+    id: u16,
+    boxes: BTreeMap<u16, storage::Envelope>,
+}
+
+// Parse typed, bounded rows before checking canonical bytes. This rejects
+// duplicate identities, duplicate map entries and unrecognized key formats.
+fn collect<T: DeserializeOwned + Serialize>(
+    n: u16,
+    row_limit: usize,
+    id: fn(&T) -> u16,
+) -> Result<BTreeMap<u16, T>> {
+    let rows: Vec<T> = authority::decode(input(2 + usize::from(n) * row_limit)?.as_bytes())?;
+    check(rows.len() == usize::from(n))?;
+    let mut map = BTreeMap::new();
+    for row in rows {
+        let i = id(&row);
+        check((1..=n).contains(&i) && map.insert(i, row).is_none())?;
+    }
+    Ok(map)
+}
+
+fn context(transcript: &str, from: u16, to: u16) -> storage::Context {
+    storage::Context {
+        network: DKG_PROFILE.into(),
+        epoch: 1,
+        object: format!("round2/{from}/{to}"),
+        version: 1,
+        policy: transcript.into(),
+        purpose: "treasury.dkg".into(),
+    }
+}
+
 fn dkg(me: u16, t: u16, n: u16, member: &str, view: &str) -> Result<()> {
     check((2..=32).contains(&n) && t >= 2 && t <= n && me > 0 && me <= n)?;
     let id = Id::try_from(me)?;
     let (private, first) = dkg::part1(id, n, t, &mut OsRng)?;
-    let keys = X::gen_keypair();
+    let signer = authority::generate()?;
+    let secret = storage::Secret::generate()?;
     let mut entropy = Zeroizing::new(rand::random::<Pin>());
-    let own = json!({"id":me,"threshold":t,"members":n,"package":hex::encode(first.serialize()?),
- "transport":hex::encode(keys.1.to_bytes()),"commitment":hex::encode(Sha256::digest(*entropy))});
-    emit(&own)?;
-    let list = roster(&line()?, n)?;
-    check(list.len() == n as usize && list[&me] == own)?;
+    let own = Announcement {
+        profile: DKG_PROFILE.into(),
+        id: me,
+        threshold: t,
+        members: n,
+        package: hex::encode(first.serialize()?),
+        commitment: hex::encode(Sha256::digest(entropy.as_slice())),
+        signer: authority::public(&signer),
+        transport: secret.recipient(&signer, DKG_PROFILE, 1)?,
+    };
+    emit(&json!(own))?;
+    let list = collect(n, 20_480, |a: &Announcement| a.id)?;
+    check(list[&me] == own)?;
     let mut others = BTreeMap::new();
+    let mut signing_keys = BTreeSet::new();
+    let mut kem_keys = BTreeSet::new();
     for (&i, v) in &list {
-        check(v["threshold"] == t && v["members"] == n && bytes(&v["commitment"])?.len() == 32)?;
+        check(
+            v.profile == DKG_PROFILE
+                && v.threshold == t
+                && v.members == n
+                && v.commitment.len() == 64
+                && hex::encode(hex::decode(&v.commitment)?) == v.commitment
+                && signing_keys.insert(&v.signer)
+                && kem_keys.insert(s(&json!(v.transport)["kem"])?.to_owned()),
+        )?;
         if i != me {
-            others.insert(
-                Id::try_from(i)?,
-                dkg::round1::Package::deserialize(&bytes(&v["package"])?)?,
-            );
+            let raw = hex::decode(&v.package)?;
+            let package = dkg::round1::Package::deserialize(&raw)?;
+            check(hex::encode(package.serialize()?) == v.package)?;
+            others.insert(Id::try_from(i)?, package);
         }
     }
-    let transcript = hash(&json!(["zweb.treasury.dkg/1", list]));
+    let transcript = format!("sha384:{}", authority::digest(&(DKG_PROFILE, &list))?);
     emit(&json!({"confirm":transcript}))?;
-    // An authenticated, independent channel must establish this value on all devices.
+    // The independent pin authenticates the roster and both ephemeral keys.
     check(line()? == transcript)?;
     let (private, out) = dkg::part2(private, &others)?;
-    let mut boxes = json!({});
+    let mut boxes = BTreeMap::new();
     for (&i, v) in &list {
         if i == me {
             continue;
         }
-        let mut msg = Zeroizing::new(entropy.to_vec());
-        msg.extend_from_slice(&Zeroizing::new(out[&Id::try_from(i)?].serialize()?));
-        let aad = format!("{transcript}/{me}/{i}");
-        let (enc, cipher) = hpke::single_shot_seal::<A, K, X>(
-            &OpModeS::Auth(keys.clone()),
-            &public(v)?,
-            TAG,
+        // Allocate once so a reallocation cannot leave an unwiped entropy copy.
+        let share = Zeroizing::new(out[&Id::try_from(i)?].serialize()?);
+        let mut msg = Zeroizing::new(Vec::with_capacity(entropy.len() + share.len()));
+        msg.extend_from_slice(entropy.as_slice());
+        msg.extend_from_slice(&share);
+        // Verify the recipient certificate and encrypt separately per recipient.
+        let envelope = storage::seal(
+            &signer,
+            &v.transport,
+            &v.signer,
+            &context(&transcript, me, i),
             &msg,
-            aad.as_bytes(),
         )?;
-        boxes[i.to_string()] = json!([hex::encode(enc.to_bytes()), hex::encode(cipher)]);
+        boxes.insert(i, envelope);
     }
-    let sent = json!({"id":me,"boxes":boxes});
-    emit(&sent)?;
-    let received = roster(&line()?, n)?;
-    check(received.len() == n as usize && received[&me] == sent)?;
+    drop(signer);
+    let sent = Delivery { id: me, boxes };
+    emit(&json!(sent))?;
+    // A full roster includes n*(n-1) PQ envelopes. Only the second round
+    // accepts these larger lines, and only for the actual group size.
+    let received = collect(n, 128 + usize::from(n - 1) * 10_240, |d: &Delivery| d.id)?;
+    check(received[&me] == sent)?;
     let mut incoming = BTreeMap::new();
     for (&i, row) in &received {
         if i == me {
             continue;
         }
-        let pair = &row["boxes"][me.to_string()];
-        let enc = <X as Kem>::EncappedKey::from_bytes(&bytes(&pair[0])?)?;
-        let aad = format!("{transcript}/{i}/{me}");
-        let msg = Zeroizing::new(hpke::single_shot_open::<A, K, X>(
-            &OpModeR::Auth(public(&list[&i])?),
-            &keys.0,
-            &enc,
-            TAG,
-            &bytes(&pair[1])?,
-            aad.as_bytes(),
-        )?);
-        check(msg.len() > 32 && hex::encode(Sha256::digest(&msg[..32])) == list[&i]["commitment"])?;
+        check(
+            row.boxes.len() == usize::from(n - 1)
+                && row.boxes.keys().all(|&to| to != i && (1..=n).contains(&to)),
+        )?;
+        let msg = storage::open(
+            &secret,
+            &list[&i].signer,
+            &own.signer,
+            &context(&transcript, i, me),
+            &row.boxes[&me],
+        )?;
+        check(msg.len() > 32 && hex::encode(Sha256::digest(&msg[..32])) == list[&i].commitment)?;
         for (dst, src) in entropy.iter_mut().zip(msg.iter()) {
             *dst ^= src;
         }
@@ -176,6 +247,7 @@ fn dkg(me: u16, t: u16, n: u16, member: &str, view: &str) -> Result<()> {
             dkg::round2::Package::deserialize(&msg[32..])?,
         );
     }
+    drop(secret);
     let (share, group) = dkg::part3(&private, &others, &incoming)?;
     let even = group.has_even_y();
     let group = group.into_even_y(Some(even));
@@ -451,7 +523,9 @@ fn main() {
         rlim_max: 0,
     };
     if unsafe { libc::setrlimit(libc::RLIMIT_CORE, &limit) } != 0 || run().is_err() {
-        eprintln!("Treasury operation rejected. Check private file permissions, trusted ceremony messages and approved payment terms. See crates/treasury/README.md.");
+        eprintln!(
+            "Treasury operation rejected. Check private file permissions, trusted ceremony messages and approved payment terms. See crates/treasury/README.md."
+        );
         std::process::exit(1)
     }
 }

@@ -5,12 +5,11 @@ import {mkdtemp,rm,readFile,writeFile,chmod} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {createHash,randomUUID} from 'node:crypto'
-import {p256} from '@noble/curves/p256'
 import {keypair,type Book} from '../packages/kernel/index.ts'
 import {replay,type LiveState} from '../packages/kernel/live.ts'
 import {verifyPasskeys} from '../apps/verifier/passkey.ts'
 import {launchLocal} from './local.ts'
-import {hash as digest,client,signRequest,type Wallet,type Worker,type Send,type Fields} from './decisive-client.ts'
+import {hash as digest,client,signRequest,newSecret,publicKey as signingPublicKey,type Wallet,type Worker,type Send,type Fields} from './decisive-client.ts'
 
 const binary=join(import.meta.dir,'../backend/target',process.argv.includes('--optimized')?'release':'debug','web5')
 const domains=['release','permit','purchase'] as const
@@ -25,7 +24,7 @@ async function exercise(domain:Domain,dir:string,origin:string,receiver:Receiver
   async function register(role:string){
     const c=client(origin)
     const {user}=await c.auth('register',{name:'Acceptance '+role})
-    actors[user.id]=[user.devices[0].fingerprint]
+    actors[user.id]=[user.devices[0].bindingFingerprint]
     return {...c,id:user.id}
   }
   const owner=await register('owner')
@@ -55,8 +54,8 @@ async function exercise(domain:Domain,dir:string,origin:string,receiver:Receiver
     }else book=(await actor.signed('command',input)).book
   }
   async function delegate(role:string,kind:string,controller:Wallet,actions=['case.act']){
-    const secret=Buffer.from(p256.utils.randomPrivateKey()).toString('hex')
-    const publicKey=Buffer.from(p256.getPublicKey(secret,true)).toString('hex')
+    const secret=newSecret()
+    const publicKey=signingPublicKey(secret)
     await send(owner,{type:'delegate.grant',name:'Acceptance '+role,publicKey,kind,roles:[role],controller:controller.id,provider:'local',
       expiresAt:new Date(Date.now()+3600000).toISOString(),scope:{missionIds:[],caseIds:[caseId],actions,maxCost:0}})
     return {secret}
@@ -187,7 +186,7 @@ async function configureDelivery(domain:Domain,owner:Wallet,controller:Wallet,se
   const worker=await delegate('runner','system',controller,['dispatch.claim','dispatch.release','dispatch.receipt'])
   const keyFile=join(receiver.root,'workload.json')
   const settings=join(receiver.root,'dispatch.json')
-  await writeFile(keyFile,JSON.stringify({privateKey:worker.secret}),{mode:0o600})
+  await writeFile(keyFile,JSON.stringify({privateKey:{kty:'AKP',alg:'ML-DSA-65',pub:signingPublicKey(worker.secret),priv:worker.secret}}),{mode:0o600})
   await writeFile(settings,JSON.stringify({origin,realm,endpoint:receiver.endpoint,keyFile,...receiver.tls}),{mode:0o600})
   return async (item:{id:string,effects:{id:string}[]})=>{
     const op={caseId:item.id,effectId:item.effects.at(-1)!.id}

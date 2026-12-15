@@ -1,8 +1,8 @@
-# Hybrid payment consent
+# Post-quantum payment consent
 
-`zweb-pay` is an offline, single-writer approval journal. Each spending instruction needs a hybrid signature quorum from the owners or treasury officers and a separate hybrid operator quorum. An observer quorum records settlement. The three rosters cannot share either public key component. The operator must independently check that different people hold those roles.
+`zweb-pay` is an offline, single-writer approval journal. Each spending instruction needs ML-DSA-65 signatures from two quorums, one representing owners or treasury officers and the other representing operators. An independent observer quorum records settlement. The three rosters must use distinct keys. The operator must independently check that different people hold those roles.
 
-**Chain boundary.** Explicit `HybridConsentOnly` permits Zweb consent for the current shielded Zcash profile. `RequirePostQuantumRail` always fails. This tool has no spending keys, never broadcasts, and cannot protect a spending key outside Zweb. The Zcash chain, external wallet, deposit receiver and settlement observer retain their own trust assumptions. An installation that still allows a classical wallet path around this journal lacks hybrid enforcement.
+**Chain boundary.** Explicit `PqConsentOnly` permits Zweb consent for the current shielded Zcash profile. `RequirePostQuantumRail` always fails. This tool has no spending keys, never broadcasts, and cannot protect a spending key outside Zweb. The Zcash chain, external wallet, deposit receiver and settlement observer retain their own trust assumptions. The spending wallet must require journal approval for every payment covered by this policy.
 
 ## Local exercise
 
@@ -20,7 +20,7 @@ Use the binaries in `crates/authority/target/debug`. Input files use canonical J
 
 1. Provision an authenticated policy for one lease grant or one active vault. Verify each participant's key, office, policy epoch and active status independently of the request. Use a separate `zweb-authority keygen KEYFILE` ceremony per role. Build each quorum from the authenticated public keys using `zweb-authority quorum THRESHOLD PUBLIC...`. Protect the signing devices separately from the journal.
 2. Run `zweb-pay init DIR POLICY` once. Use a new absolute directory in a private parent. Independently retain the returned head. A fresh journal has a new random incarnation and an empty budget history. Never reinitialize to clear an unresolved instruction or reset spending limits.
-3. Run `zweb-pay prepare DIR HEAD PURPOSE PAYLOAD`. Verify the full intent against the active mandate, current checkpoint, invoice and actual proposed transaction. Each required signer reviews these exact bytes before running `zweb-authority sign KEYFILE INTENT`. Prepared intents expire within 60 seconds. Each binds both key algorithms, purpose, epoch, network, audience, operation, challenge, expiry, prior journal head, complete policy and payload.
+3. Run `zweb-pay prepare DIR HEAD PURPOSE PAYLOAD`. Verify the full intent against the active mandate, current checkpoint, invoice and actual proposed transaction. Each required signer reviews these exact bytes before running `zweb-authority sign KEYFILE INTENT`. Prepared intents expire within 60 seconds. Each binds the signature profile, purpose, epoch, network, audience, operation, challenge, expiry, prior journal head, complete policy and payload.
 4. Run `zweb-pay apply DIR HEAD INTENT APPROVALS`. The approvals file always contains three arrays named `approvers`, `operators` and `observers`. Each holds the proof objects for its role. Leave unused arrays empty. The CLI locks the writer, compares the independently supplied head, verifies signatures, synchronizes the new file and atomically replaces the old state. Only a successful return provides the new head, event digest and payload. Archive the intent and approvals privately. Update the independent checkpoint before proceeding.
 5. Only `payments.renew` and `payments.disburse` can lead to handoff. A spending adapter must accept the exact committed payload once, confirm the deadline and active mandate again, validate transaction outputs and fees, and enforce a durable idempotency key. Treat any interruption or uncertain outcome as a stop. Reconcile the original wallet history, transaction and checkpoint before continuing. Never retry a transfer based on elapsed time.
 6. Use `payments.record` after independent settlement verification. Use `payments.revoke` to stop new instructions. Revocation preserves existing reservations for later reconciliation. A journal accepts up to 1,024 reservations. Policy changes and replacement journals require separate authority and reconciliation of all prior exposure.
@@ -44,13 +44,13 @@ The observer must verify canonical inclusion, confirmations, sender intent, exac
 
 ## Connect the renewal agent
 
-The agent supports this journal through an explicit `--hybrid-wallet` option. This invocation **can spend real mainnet ZEC** when configured with a spending wallet.
+The agent supports this journal through an explicit `--pq-wallet` option. This invocation **can spend real mainnet ZEC** when configured with a spending wallet.
 
 ```sh
-bun run renew --grant /private/lease.json --hybrid-wallet /private/adapters.json
+bun run renew --grant /private/lease.json --pq-wallet /private/adapters.json
 ```
 
-The private adapter file contains exactly four absolute paths. Use `wallet` for the [existing spending adapter](../../docs/renew-agent.md), `binary` for `zweb-pay`, `journal` for the initialized journal and `controller` for an independently trusted approval program. The agent pins the selected mode and journal per grant in its SQLite state. Preserve that state and enforce the same mandate in the spending wallet. The original `--wallet` mode remains available to pilot grants.
+The private adapter file contains exactly four absolute paths. Use `wallet` for the [spending adapter](../../docs/renew-agent.md), `binary` for `zweb-pay`, `journal` for the initialized journal and `controller` for an independently trusted approval program. The agent pins the journal per grant in its SQLite state. Preserve that state and enforce the same mandate in the spending wallet.
 
 The controller receives one JSON object on stdin per invocation and has 30 seconds to return one JSON object on stdout. A nonzero exit, timeout, verification error or conflicting checkpoint stops the tick. All messages contain the local `journal` path. The controller gets no bearer token or spending key.
 

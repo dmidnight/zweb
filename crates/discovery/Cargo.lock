@@ -2124,6 +2124,7 @@ dependencies = [
  "keccak",
  "kem",
  "module-lattice",
+ "pkcs8",
  "rand_core 0.10.1",
  "sha3",
  "shake",
@@ -3576,10 +3577,10 @@ name = "web5-identity"
 version = "0.1.0"
 dependencies = [
  "base64",
- "curve25519-dalek",
- "ed25519-dalek",
+ "ml-dsa",
  "serde_json",
  "sha2 0.10.9",
+ "zeroize",
 ]
 
 [[package]]
@@ -3843,20 +3844,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
-name = "x-wing"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "01576e56599d01d75c5efcd5b30fa5de29e776f5a225e43fbf8c92c7302d4c8b"
-dependencies = [
- "kem",
- "ml-kem",
- "sha3",
- "shake",
- "x25519-dalek",
- "zeroize",
-]
-
-[[package]]
 name = "x25519-dalek"
 version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4081,11 +4068,10 @@ name = "zweb-authority"
 version = "0.1.0"
 dependencies = [
  "aes-gcm 0.10.3",
- "base64",
- "ed25519-dalek",
  "hex",
  "hkdf 0.12.4",
  "libc",
+ "ml-kem",
  "rand 0.8.8",
  "serde",
  "serde_json",
@@ -4093,13 +4079,10 @@ dependencies = [
  "tempfile",
  "time",
  "url",
- "web5-identity",
- "x-wing",
- "x25519-dalek",
  "zcash_address",
  "zcash_protocol",
  "zeroize",
- "zweb-hybrid-signature",
+ "zweb-signature",
 ]
 
 [[package]]
@@ -4117,10 +4100,9 @@ dependencies = [
 ]
 
 [[package]]
-name = "zweb-hybrid-signature"
+name = "zweb-signature"
 version = "0.1.0"
 dependencies = [
- "ed25519-dalek",
  "ml-dsa",
  "zeroize",
 ]

@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { sign, generateKeyPairSync, type KeyObject } from 'node:crypto'
+import {pub,sign} from '../packages/pq/index.ts'
 import {test} from 'bun:test'
 import assert from 'node:assert/strict'
 import { bind, bytes, formation, collective, handover, mayAct } from './continuity.ts'
@@ -9,11 +9,10 @@ const k:Charter=JSON.parse(readFileSync('examples/constitution.json','utf8'))
 const actors=[...k.founders,...Object.keys(k.bodies.members),k.publisher,
   ...k.vacancy.certifiers,...k.coverage.stewards,...k.coverage.routes,
   ...k.coverage.registries,'monitor','director','registrar','rowan','casey']
-const controllers:Record<string,string>={}, keys:Record<string,KeyObject>={}, secrets:Record<string,KeyObject>={}
+const controllers:Record<string,string>={}, keys:Record<string,Uint8Array>={}, secrets:Record<string,Uint8Array>={}
 for(const actor of actors) {
-  const {privateKey,publicKey}=generateKeyPairSync('ec',{namedCurve:'P-256'})
-  keys[actor]=publicKey
-  secrets[actor]=privateKey
+  secrets[actor]=crypto.getRandomValues(new Uint8Array(32))
+  keys[actor]=pub(secrets[actor])
   controllers[actor]=actor
 }
 const ctx={k,keys,controllers,now:20,roster:8}
@@ -21,7 +20,7 @@ const controlled=(changes:Context["controllers"])=>({...ctx,controllers:{...cont
 function issue(subject:string) {
   return (actor:string,type:string,at=1,fields:Partial<Omit<Signed['message'],'actor'|'type'|'at'|'subject'>>={}):Signed=>{
     const message={subject,actor,type,at,...fields}
-    return {message,signature:sign('sha256',bytes(message),secrets[actor])}
+    return {message,signature:sign(secrets[actor],bytes(message))}
   }
 }
 

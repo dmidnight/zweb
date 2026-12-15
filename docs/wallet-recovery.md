@@ -1,37 +1,38 @@
-# Wallet recovery and private records
+# Wallet recovery and encrypted files
 
-A lost device should not force someone to abandon a portable DID or the files held at an encrypted provider. The wallet combines independently generated keys in one offline backup. It deliberately separates everyday file access from emergency sign-in authority. An administrator who can replace the web application can also change what it does with secrets. Use a reviewed client and an isolated, trusted browser before assembling a quorum. This implementation needs independent security review and physical-device exercises before consequential use.
+Create a recovery kit before you lose your browser profile. The wallet creates a random encryption key for your files when you register. The same wallet key protects your files and notes across uploads. A replacement kit keeps this key, including access to files saved before you made your first kit.
 
-## Set up before losing a device
+Your browser stores encrypted key material and non-exportable wrapping keys in IndexedDB. A synced passkey alone cannot replace that local state. Clearing site data, using a private window or losing the device can cost you access. Use a trusted browser with persistent storage. Code delivered by a compromised service could capture secrets even from a valid session. This client needs independent security review and physical-device exercises before consequential use.
 
-1. Register a second passkey on an independent device. If you use a portable DID, finish its initial setup and check its latest public head.
-2. Open **Passkeys → Wallet recovery → Set up wallet recovery**. Use a unique, high-entropy passphrase of at least 14 characters for the daily storage key. To preserve an existing storage key while replacing a kit, select **Keep my current daily key** and unlock the current file.
-3. Optionally select one existing portable identity and its two current successor shares. This gives anyone holding a wallet recovery quorum the power to rotate that DID. Leave this option off to keep those authorities independent. Maintain separate kits for other identities.
-4. Download the encrypted daily key, encrypted wallet archive and three wallet shares. Each wallet share is sensitive and unencrypted. Store the archive separately and distribute shares to independent locations. Do not leave a quorum in Downloads, synced folders, backups or trash. A browser download cannot guarantee independent custody.
-5. Reopen the downloaded archive and two distinct wallet shares in the verification form. The wallet checks the reconstructed payload against the new kit before requesting a passkey approval. Check the enabled status. Secure the files even if the network response was lost.
-6. In **Encrypted storage** unlock the **Private vault** with your daily key and passphrase. Notes, titles and credential copies are encrypted client-side. These copies are opaque files and do not automatically become presentable credentials. Ordinary uploads can use the same key by selecting the optional daily key file. Files with independent passwords still require those passwords.
-7. Use **Export ciphertext** for each important record. Keep copies off-host with independently retained receipt fingerprints and IDs. Recovery keys cannot recreate deleted files. The provider can observe metadata. The organization vault and its operational history remain separate and service-readable.
+## Prepare a kit
 
-## Replace a lost passkey
+1. Open **Passkeys → Wallet recovery → Set up wallet recovery**. For an existing kit, select **Replace recovery kit**.
+2. Select **Prepare wallet kit** and confirm with your passkey. Download the encrypted archive and three wallet shares. Each share is sensitive. Keep the three shares in separate secure places and back up the archive independently. Avoid synced folders and remove redundant copies from Downloads and trash.
+3. Reopen the archive and any two distinct shares in the verification form. The browser compares the restored payload to the kit it just generated. Select **Verify and activate with passkey**. Check that the wallet reports recovery enabled. If activation was interrupted, retain the kit and check the status before trying again.
+4. Keep independent backups of [encrypted drive exports](dwn.md) and receipt fingerprints. A recovery kit contains key material only. It cannot recreate deleted files or prove which copy is current. Back up independent signing authorities and organization keys separately.
 
-While signed out on the original service, select **Recover with wallet kit**. Provide the archive, any two matching wallet shares and a new daily passphrase. Save the new daily key. If a portable DID was included, recover its public history and successor shares to separate secure locations. Compare them against independently retained heads before using **Recover identity**. The browser rejects a known conflicting or stale DID history. It cannot detect an unobserved newer head.
+Anyone holding the archive and two shares can read exported files protected by that wallet key. The active kit can also replace all passkeys, subject to any witnessed approval requirements. Disabling or replacing a kit blocks further use of that authority to sign in. It cannot recall offline copies or revoke the ability to read exported ciphertext. If a quorum is compromised, protect any affected data under new keys and retire old copies where possible.
 
-Select **Replace all passkeys**, create the replacement and confirm possession. This consumes the prior recovery authority. Enroll a fresh kit immediately using the restored daily key. Review and revoke any compromised agents, office permissions or external grants separately. Existing membership remains attached to the same account. See the [account protocol](account-recovery.md) for session invalidation and replay rules.
+## Replace lost passkeys
 
-Changing a daily passphrase rewraps the existing storage secret. A leaked archive and quorum can still decrypt old ciphertexts after account recovery is disabled. After exposure, generate a new daily secret, re-encrypt affected records, rotate the DID under its own rules and retire old replicas where possible. Refresh any archive carrying successor shares after every DID rotation. Old DID shares may still control a past branch.
+While signed out on the original service, select **Recover with wallet kit**. Choose your archive and any two matching shares, then **Open wallet archive**. Check the account ID and service. Select **Replace all passkeys**, create a new passkey and confirm possession. Keep your separate signing device available if you enabled witnessed approvals.
 
-## Without the original service
+A successful replacement consumes the account recovery authority and revokes the previous passkeys and sessions. The wallet restores the file key locally. Set up a new kit right away. Review external grants, agent access and affected organizational roles separately. See the [account protocol](account-recovery.md) for replay rules and authority boundaries.
 
-Use a trusted, offline checkout with dependencies already installed. Work on a private encrypted volume. This command reads one exported record and writes the recovered plaintext to a new path using restrictive Unix permissions. It never uses the server, accepts passwords on the command line or overwrites an output file.
+If the connection drops after replacement, try signing in with the new passkey in that same browser. If file access is missing, open **Passkeys → Restore files from wallet kit**. Use the active kit or the kit that most recently replaced the passkeys. The wallet checks the recovered public key against an authenticated service fingerprint before saving a missing file key. This cannot activate a spent recovery authority or overwrite a different local file key.
+
+## Decrypt an export without the service
+
+Use a trusted checkout with dependencies installed, disconnect from the network and work on a private encrypted volume. The following command reads an exported manifest and its encrypted chunks. It writes the plaintext to a new path with restrictive Unix permissions and refuses to overwrite an existing file.
 
 ```sh
-bun scripts/recovery-wallet-offline.ts archive.json part-a.json part-b.json record.encrypted.json restored.bin
+bun --no-env-file scripts/recovery-wallet-offline.ts archive.json part-a.json part-b.json record.encrypted.json restored.bin
 ```
 
-For an included DID use `--history`, `--did-share-1` or `--did-share-2` in place of the record filename. Write each share directly to a separate secure location. Verify history freshness before using the files with another wallet. Local decryption alone does not prove that an export is current, that a credential is valid or that a different service owes anyone access. Lost server accounts cannot be reconstructed by this command.
+The tool authenticates the exported bytes under the archived wallet key. It cannot sign in, check an export's freshness, verify current credential status or restore a deleted account.
 
-## Implementation and evidence
+## Implementation and tests
 
-The [archive codec](../packages/identity/wallet-archive.ts) generates a random AES-256-GCM key. Two out of three replicated XOR parts reconstruct it. A random kit ID binds the envelope and its parts. This is backup sharing, not threshold signing. The daily file wraps only a separate random storage secret using AES-256-GCM, wallet-bound additional authenticated data and PBKDF2-HMAC-SHA256 with a random salt and 600,000 iterations. The [existing storage envelope](dwn.md) encrypts each record independently. The archive is limited to 2 MiB of serialized payload. The browser clears temporary byte arrays where feasible but cannot guarantee erasure of JavaScript strings.
+The [archive codec](../packages/identity/wallet-archive.ts) generates a fresh random AES-256-GCM key and an archive ID. Every share contains two of three XOR pads. Two distinct shares together reconstruct the archive key in the browser. The shares do not sign anything individually. The archived [wallet payload](../apps/console/src/wallet-backup.ts) contains the original origin and account ID, the 32-byte storage secret and fresh 32-byte recovery salt. See the [account protocol](account-recovery.md) for key derivation. Temporary byte arrays are cleared where feasible. JavaScript cannot guarantee erasure of strings.
 
-Run `bun test packages/identity/wallet-archive.test.ts packages/dwn/client-vault.test.ts scripts/recovery-wallet-offline.test.ts`. With the console and debug backend built, run `bun scripts/recovery-wallet.ts`. Two isolated virtual authenticators exercise backup verification, duplicate-share refusal, private record storage, passkey loss, session invalidation, DID export, recovery consumption and note recovery on the second device. The test checks request bodies for selected secrets. It cannot establish independence of actual custodians or the integrity of remotely delivered code.
+Run `bun test packages/identity/wallet-archive.test.ts scripts/recovery-wallet-offline.test.ts`. After building the console and debug backend, run `bun run test:recovery`. The browser exercise uses isolated virtual authenticators and checks that selected secrets do not appear in requests. It cannot establish independent custody of the shares, physical authenticator behavior or integrity of the client code supplied by an operator.

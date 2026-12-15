@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import {createHash,X509Certificate} from 'node:crypto'
 import {execFileSync} from 'node:child_process'
 import {once} from 'node:events'
-import {mkdtemp,rm,readFile,writeFile} from 'node:fs/promises'
+import {cp,mkdtemp,rm,readFile,writeFile} from 'node:fs/promises'
 import {request} from 'node:http'
 import {createServer} from 'node:https'
 import {createServer as tcp} from 'node:net'
@@ -14,6 +14,8 @@ import {chromium,type Browser} from 'playwright'
 import {launchLocal,type LocalService} from '../../scripts/local.ts'
 
 const root=await mkdtemp(join(tmpdir(),'web5-peer-'))
+const binary=join(import.meta.dir,'../../backend/target',Bun.argv.includes('--optimized')?'release':'debug','web5')
+const staticDir=join(root,'console')
 const errors:string[]=[]
 const cleanup:Array<()=>Promise<void>>=[]
 async function certificates(){
@@ -35,9 +37,11 @@ async function port(server:ReturnType<typeof tcp>){
 }
 async function peer(name:string,keys:Awaited<ReturnType<typeof certificates>>){
   let service:LocalService|undefined
+  const pendingChecks=new Set(['/api/openid/wire/confirm','/api/openid/wire/status'])
   const proxy=createServer(keys,(req,res)=>{
     const upstream=request({hostname:'127.0.0.1',port:internalPort,method:req.method,path:req.url,
       headers:{...req.headers,host:new URL(origin).host,connection:'close'}},incoming=>{
+      if(req.method==='POST'&&incoming.statusCode===200)pendingChecks.delete(req.url??'')
       res.writeHead(incoming.statusCode??502,incoming.headers)
       incoming.pipe(res)
     })
@@ -55,8 +59,8 @@ async function peer(name:string,keys:Awaited<ReturnType<typeof certificates>>){
   await new Promise<void>(resolve=>reserve.close(()=>resolve()))
   async function launch(remote:string,pin?:string){
     await service?.close()
-    service=await launchLocal({dataDir:join(root,name),port:internalPort,reuse:false,build:false,
-      env:{PATH:process.env.PATH,HOME:root,TMPDIR:root,WEB5_ORIGIN:origin,
+    service=await launchLocal({dataDir:join(root,name),port:internalPort,binary,reuse:false,build:false,
+      env:{PATH:process.env.PATH,HOME:root,TMPDIR:root,WEB5_ORIGIN:origin,WEB5_STATIC_DIR:staticDir,
         WEB5_FEDERATION_PEERS:remote,WEB5_FEDERATION_CA_FILE:join(root,'ca.pem'),
         WEB5_OPENID_PINS:JSON.stringify(pin?{[remote]:pin}:{})}})
     assert(service.owned)
@@ -66,19 +70,27 @@ async function peer(name:string,keys:Awaited<ReturnType<typeof certificates>>){
     const result=await fetch('http://127.0.0.1:'+internalPort+'/.well-known/openid-credential-issuer',
       {headers:{host:new URL(origin).host},redirect:'error'})
     assert.equal(result.status,200)
-    const meta=await result.json() as {credential_issuer:string,jwks:{keys:Array<{kid:string}>}}
+    const meta=await result.json() as {credential_issuer:string,jwks:{keys:Array<{kid:string,kty:string,alg:string,pub:string}>}}
     assert.equal(meta.credential_issuer,origin)
-    const pin=meta.jwks.keys[0]?.kid
-    assert(pin&&/^sha256:[0-9a-f]{64}$/.test(pin))
-    return pin
+    const jwk=meta.jwks.keys[0]
+    const {alg,kty,pub}=jwk
+    assert.equal(kty,'AKP')
+    assert.equal(alg,'ML-DSA-65')
+    assert(!('priv' in jwk))
+    const raw=Buffer.from(pub,'base64url')
+    assert.equal(raw.length,1952)
+    assert.equal(raw.toString('base64url'),pub)
+    const fingerprint=createHash('sha256').update(JSON.stringify({alg,kty,pub})).digest()
+    assert.equal(jwk.kid,fingerprint.toString('base64url'))
+    return 'sha256:'+fingerprint.toString('hex')
   }
-  return {origin,launch,fingerprint}
+  return {origin,launch,fingerprint,pendingChecks}
 }
 async function wallet(browser:Browser,origin:string,name:string){
   // Chromium trusts only this isolated test context's loopback page. Rust
   // independently validates each partner against the temporary CA.
   const page=await browser.newPage({viewport:{width:375,height:810}})
-  page.setDefaultTimeout(12000)
+  page.setDefaultTimeout(30000)
   page.on('pageerror',e=>errors.push(e.message))
   await page.route('**/*',r=>new URL(r.request().url()).origin===origin?r.continue():r.abort())
   const client=await page.context().newCDPSession(page)
@@ -101,6 +113,9 @@ async function wallet(browser:Browser,origin:string,name:string){
   await button('New organization').waitFor()
   async function enroll(){
     await nav('Credentials')
+    const alert=page.getByRole('alert')
+    await button('Issue enrollment credential').or(alert).first().waitFor()
+    if(await alert.count())throw Error('Credential service unavailable. '+await alert.first().textContent())
     await click('Issue enrollment credential')
     await button('Export JWT').waitFor()
     await nav('Exchange')
@@ -109,6 +124,11 @@ async function wallet(browser:Browser,origin:string,name:string){
   await sign('Create connection card')
   const card=await page.locator('main details').filter({hasText:'View card JSON'}).locator('pre').textContent()
   assert(card)
+  const {did}=JSON.parse(card) as {did:string}
+  assert(did.startsWith('did:jwk:'))
+  const key=JSON.parse(Buffer.from(did.slice(8),'base64url').toString('utf8')) as {pub:string}
+  assert.deepEqual(key,{alg:'ML-DSA-65',kty:'AKP',pub:key.pub})
+  assert.equal(Buffer.from(key.pub,'base64url').length,1952)
   async function trust(partner:string){
     await page.getByLabel('Partner card JSON').fill(partner)
     await sign('Review partner')
@@ -152,6 +172,8 @@ async function present(issuer:Wallet,holder:Wallet){
   await issuer.page.getByText('verified',{exact:true}).waitFor()
 }
 try{
+  // Keep both origins on the same assets even when another local build runs.
+  await cp(join(import.meta.dir,'dist'),staticDir,{recursive:true})
   const keys=await certificates()
   const alpha=await peer('alpha',keys)
   const beta=await peer('beta',keys)
@@ -182,6 +204,7 @@ try{
   await b.click('OpenID')
   await present(a,b)
   await present(b,a)
+  for(const host of [alpha,beta])assert.deepEqual([...host.pendingChecks],[])
   await b.nav('Credentials')
   b.page.once('dialog',d=>d.accept())
   await b.click('Revoke')

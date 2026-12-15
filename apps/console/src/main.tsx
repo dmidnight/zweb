@@ -40,8 +40,8 @@ const pages={
  proofs:['Private proofs',ScanFace,Proofs],
  network:['Discovery',Network,NodeNetwork],
  storage:['Private storage',HardDrive,Storage],
- lease:['Storage lease',Wallet,Lease],
- 'web-identity':['Web compatibility',Globe,WebIdentity],
+ lease:['Storage plan',Wallet,Lease],
+ 'web-identity':['Hosted identity',Globe,WebIdentity],
  identity:['DID & keys',IdCard,Identity],
  federation:['Exchange',Globe,Federation],
  founding:['Joint founding',FileSignature,Founding],
@@ -73,7 +73,7 @@ function WalletIdentity({user}:{user:User}){
      const {items}=await api('/api/portable/list')
      if(controller.signal.aborted)return
      if(!items.length){
-       show('Create a portable did:keri, import a key or recover an identity.')
+       show('Create, import or recover your ML-DSA-65 identity.')
        return
      }
      const {verify}=await import('../../../packages/identity/index.ts')
@@ -109,7 +109,7 @@ function Home({user,items,open,created,navigate}:HomeProps){
   <div className="hub-links">
    <WalletIdentity user={user}/>
    <button className="card" onClick={()=>navigate('market')}><Store/><span><b>Credential marketplace</b><small>Find an issuer or publish an offer</small></span><ChevronRight/></button>
-   <button className="card" onClick={()=>navigate('storage')}><HardDrive/><span><b>Private storage</b><small>Encrypt files and manage your lease</small></span><ChevronRight/></button>
+   <button className="card" onClick={()=>navigate('storage')}><HardDrive/><span><b>Private storage</b><small>Manage your encrypted files</small></span><ChevronRight/></button>
    <button className="card" onClick={()=>navigate('network')}><Network/><span><b>Discovery</b><small>Resolve a public DID through peers</small></span><ChevronRight/></button>
    <button className="card" onClick={()=>navigate('credentials')}><CreditCard/><span><b>Credentials</b><small>Request, verify and export credentials</small></span><ChevronRight/></button>
    <button className="card" onClick={()=>navigate('security')}><KeyRound/><span><b>{user.passkeys} passkey{user.passkeys>1?'s':''}</b><small>{user.passkeys===1?'Add a backup before losing access':'Manage account access'}</small></span><ChevronRight/></button>
@@ -155,7 +155,7 @@ function Shell(){
  },[user?.id])
  async function init(){
    const session=await api('/api/session')
-   bind(session.user?.id||'',session.user?.hybrid)
+   bind(session.user?.id||'',session.user?.witnessed)
    if(session.user)list((await api('/api/org/list')).items)
    update(session)
  }

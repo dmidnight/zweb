@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {init,preview,apply,inspect,exportCommand} from './migration.ts'
 import {initial,compile} from './index.ts'
 import {hash,keypair} from '../kernel/index.ts'
+import {wallet} from '../../scripts/fixture-wallet.ts'
 import * as cases from '../cases/index.ts'
 import procedure from '../../examples/process-change.json' with {type:'json'}
 
@@ -69,10 +70,20 @@ test('signed source is pinned, verified and imported only into a fresh change ca
   apply(state,command,context(publisher))
   const key=keypair(),pin=hash(key.publicKey)
   const input={realm:'signed-source',head:hash('previous'),id:'export',cmd:command}
-  const body={command,realm:input.realm,id:input.id,previous:input.head,actor:publisher.id,
-    proof:{type:'web5.approve.v1',userId:publisher.id,digest:hash(['web5.command.v1','/api/org/command',input])}}
-  const file={event:{body,digest:hash(body),signature:key.sign(body)},publicKey:key.publicKey}
+  const signer=wallet('Publisher')
+  const body={command,realm:input.realm,id:input.id,previous:input.head,actor:signer.user.id,proof:signer.approve('command',input)}
+  const pack=(entry:typeof body)=>({event:{body:entry,digest:hash(entry),signature:key.sign(entry)},publicKey:key.publicKey})
+  const file=pack(body)
   assert.deepEqual(inspect(file,pin,input.realm),command)
+  assert.equal(command.suite,'ML-DSA-65')
+  const stripped=pack({...body,proof:{...body.proof,deviceSignature:''}})
+  assert.throws(()=>inspect(stripped,pin,input.realm),/approval/)
+  const altered=pack({...body,proof:{...body.proof,nonce:signer.approve('command',input).nonce}})
+  assert.throws(()=>inspect(altered,pin,input.realm),/approval/)
+  const unknown=pack({...body,command:{...command,suite:'unsupported'}})
+  assert.throws(()=>inspect(unknown,pin,input.realm),/suite/)
+  const unsafe={...file,publicKey:{...file.publicKey,priv:'unexpected'}}
+  assert.throws(()=>inspect(unsafe,hash(unsafe.publicKey),input.realm),/trusted/)
   assert.throws(()=>inspect(file,pin,'wrong'),/realm/)
   assert.throws(()=>inspect(file,hash('wrong'),input.realm),/trusted/)
   const wrong=structuredClone(file)
@@ -90,22 +101,23 @@ test('signed source is pinned, verified and imported only into a fresh change ca
 test('publish, sign and transfer source between separate live journals without bypassing receiving review',async()=>{
   const {create,execute,replay}=await import('../kernel/live.ts')
   const {pack}=await import('./migration.ts')
-  const people=['owner','reviewer','publisher'].map(id=>({id,name:id}))
+  const people=['owner','reviewer','publisher'].map(wallet)
   function realm(){
     const key=keypair()
-    const proof=(user:{id:string},digest:string)=>({userId:user.id,type:'web5.approve.v1',digest})
-    let book=create(key,{user:people[0],name:'Customer',proof:proof(people[0],hash('found'))})
-    const send=(user:{id:string,name:string},cmd:{type:string,[key:string]:unknown})=>{
-      const id=crypto.randomUUID(),head=book.head
-      const digest=hash(['web5.command.v1','/api/org/command',{realm:book.realm,id,cmd,head}])
-      book=execute(book,key,{id,head,user,cmd,proof:proof(user,digest)})
+    const name='Customer'
+    let book=create(key,{user:people[0].user,name,proof:people[0].approve('create',{name})})
+    const send=(actor:ReturnType<typeof wallet>,cmd:{type:string,[key:string]:unknown})=>{
+      const id=crypto.randomUUID(),head=book.head,realm=book.realm
+      const proof=cmd.type==='member.invite'?actor.approve('invite',{realm,head,roles:cmd.roles}):
+        cmd.type==='member.join'?actor.approve('join',{tokenHash:cmd.tokenHash}):actor.approve('command',{realm,id,cmd,head})
+      book=execute(book,key,{id,head,user:actor.user,cmd,proof})
       return book
     }
     return {get book(){return book},send}
   }
   const a=realm(),b=realm()
   for(const user of people.slice(1)){
-    const grant={roles:[user.id],tokenHash:hash(user.id)}
+    const grant={roles:[user.user.name],tokenHash:hash(user.user.id)}
     a.send(people[0],{type:'member.invite',...grant,expiresAt:new Date(Date.now()+3600000).toISOString()})
     a.send(user,{type:'member.join',...grant})
   }
@@ -121,4 +133,23 @@ test('publish, sign and transfer source between separate live journals without b
   assert.equal(b.book.state.designer.drafts[0].stage,'draft')
   assert.equal(b.book.state.designer.definitions.length,1)
   for(const r of [a,b])assert.equal(replay(r.book,hash(r.book.publicKey)).valid,true)
+})
+
+// Same inputs and expected digests as backend/src/migration.rs.
+test('the ML-DSA source release and first checkpoint match the Rust evaluator',()=>{
+  const d=compile({profile:'process/1',object:'translation',objective:'Publish a reviewed translation',actions:[action('draft'),action('check',['draft']),action('accept',['check'])]})
+  const next=structuredClone(d)
+  next.actions[1].evidence=['review']
+  const item={id:'a',definition:d,lock:hash(d),history:[],revision:3,status:'open',effects:[],facts:{draft:{id:'a1',action:'draft',support:[]},check:{id:'a2',action:'check',support:['a1']}}}
+  const s={designer:{definitions:[next],releases:[],drafts:[]},cases:{items:[item,{...structuredClone(item),id:'b'}]},resources:{orders:[{id:'order',held:500,status:'held'}]},work:{missions:[{id:'m',reserved:50}]}}
+  init(s)
+  const actors=[{id:'designer',controller:'first',roles:['designer','publisher'],kind:'person'},{id:'publisher',controller:'second',roles:['publisher'],kind:'person'}]
+  const ctx=(id:string,index:number)=>({actor:actors[index],actors,id,now,hash,policy:'constitution'})
+  const plan=preview(s,'translation',now)
+  assert.equal(hash(plan),'sha256:c3f6c384b003de086376b2eba92d88098dde1cdf7f024a1e454b0ca8d8147996')
+  apply(s,{type:'migration.plan',process:'translation',preview:hash(plan)},ctx('plan',0))
+  const cmd={type:'migration.approve',batch:'plan',digest:s.migrations.batches[0].digest}
+  apply(s,cmd,ctx('approve',1))
+  apply(s,{...cmd,type:'migration.next',checkpoint:0},ctx('first',1))
+  assert.equal(hash(s),'sha256:e5b4c0dad4025be44fc0aa9ffa9da51f342134d29c344592c88797cfa1219fc3')
 })

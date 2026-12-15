@@ -1,7 +1,8 @@
 #!/usr/bin/env bun
 // Detached, exclusive-seat replay. All roots, the decision and comparison
 // checkpoint come from the verifier, never from the object being verified.
-import {createHash,createPublicKey,verify} from 'node:crypto'
+import {createHash} from 'node:crypto'
+import {validKey,verifyJwk,type PublicKey as Key} from '../../packages/pq/index.ts'
 import {readFileSync,statSync} from 'node:fs'
 
 import {parseExport} from './index.ts'
@@ -11,7 +12,6 @@ type Stamp={earliest:number,latest:number}
 type Binding={appointment:string,actor:string,epoch:number,generation:number}
 type Change={type:string,binding:Binding,start:number,end:number,generation:number}
 type State={active:Change|null,generation:number,epoch:number,used:Set<string>,suspended:boolean}
-type Key=import('node:crypto').KeyObject
 type Envelope={body:Record<string,unknown>,signature:string}
 type Claim={scope:{realm:string},binding:Binding,index:number,action:string}
 type Trust={authority:JsonWebKey,witness:JsonWebKey,status:JsonWebKey,query:Claim,cutoff:Stamp,root:string,size:number}
@@ -41,15 +41,12 @@ export function intervalRoot(realm:string,receipts:unknown[]){
 function signed(envelope:Envelope|undefined,key:Key,kind:string){
   check(envelope,kind+' withheld',2)
   check(exact(envelope,'body signature')&&object(envelope.body)&&typeof envelope.signature==='string',kind+' malformed')
-  const bytes=Buffer.from(envelope.signature,'base64url')
-  check(bytes.length===64&&bytes.toString('base64url')===envelope.signature&&
-    verify(null,canonical(envelope.body),key,bytes),kind+' signature mismatch')
+  check(verifyJwk(key,canonical(envelope.body),envelope.signature),kind+' signature mismatch')
   return envelope.body
 }
 function key(jwk:JsonWebKey){
-  check(exact(jwk,'kty crv x')&&jwk.kty==='OKP'&&jwk.crv==='Ed25519'&&
-    typeof jwk.x==='string'&&Buffer.from(jwk.x,'base64url').toString('base64url')===jwk.x,'Invalid external public key',3)
-  return createPublicKey({key:jwk,format:'jwk'})
+  check(exact(jwk,'kty alg pub')&&validKey(jwk),'Invalid external public key',3)
+  return jwk
 }
 function window(x:unknown):x is Stamp{
   return exact(x,'earliest latest')&&int(x.earliest)&&int(x.latest)&&x.earliest<=x.latest
@@ -118,7 +115,7 @@ export function verifyInterval(document:unknown,trust:unknown){
     check(exact(query,'scope binding index action')&&scope(query.scope)&&identity(query.binding)&&
       int(query.index)&&query.index<size&&validDigest(query.action),'Invalid external query',3)
     const keys=[pins.authority,pins.witness,pins.status].map(key)
-    check(new Set(keys.map(k=>k.export({format:'jwk'}).x)).size===3,'Separate verification keys required',3)
+    check(new Set(keys.map(k=>k.pub)).size===3,'Separate verification keys required',3)
     const request=digest({query,root,size,cutoff})
     check(evidence?.complete,'Missing signed coverage declaration',2)
     check(object(evidence)&&Object.keys(evidence).every(k=>['complete','checkpoint','historical','current','receipts'].includes(k)),

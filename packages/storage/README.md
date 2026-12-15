@@ -4,7 +4,7 @@ The Rust API owns one realm snapshot per dedicated database. The browser simulat
 
 | Environment | Use |
 | --- | --- |
-| DATA_DIR | The Bun launcher defaults to .local/wallet under the checkout. Creates a private directory with mode 0700. For a mounted volume use a child path such as /data/realm. |
+| DATA_DIR | The Bun launcher defaults to .local/wallet-pq under the checkout. Creates a private directory with mode 0700. For a mounted volume use a child path such as /data/realm. |
 | DATABASE_URL | When set, use a dedicated PostgreSQL database via the Rust postgres driver. Otherwise store realm.sqlite under DATA_DIR. Provision the table with [the versioned migration](../../db/migrations/001_realm.sql) before connecting with the restricted application login. The driver currently uses NoTls. Use an isolated local connection or an independently authenticated encrypted tunnel for a remote database. |
 | WEB5_STORE_KEY | Optional 32-byte key, encoded as 64 hexadecimal characters. Without it the first launch writes a private master.key under DATA_DIR, including in PostgreSQL mode. Retain that directory across container replacement. |
 

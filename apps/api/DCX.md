@@ -11,7 +11,7 @@ Neither credential certifies legal identity, an address, employment, creditworth
 
 ## API
 
-All private operations use JSON POST. The holder authenticates through a passkey session. Enrollment, order creation, settlement reconciliation and revocation each require a fresh WebAuthn approval bound to the command. The payment grant conveys no right to obtain credentials, approve other commands or access an account.
+All private operations use JSON POST. The holder authenticates through a passkey session. Enrollment, order creation, settlement reconciliation and revocation each require fresh WebAuthn verification and a device ML-DSA-65 signature bound to the command. The payment grant conveys no right to obtain credentials, approve other commands or access an account.
 
 | Route | Result |
 | --- | --- |
@@ -22,15 +22,17 @@ All private operations use JSON POST. The holder authenticates through a passkey
 | `/api/dcx/reconcile` | Supply order `id` and optionally a `transaction` hash. Checks independent chain evidence for the previously authorized payment. The issuer never resubmits the transfer. |
 | `/api/dcx/revoke` | Supply the credential `id`. Cancels open dependent orders and invalidates all derived credentials together. |
 | GET `/api/dcx/jwks` | Current and historical public issuer verification keys. Obtain a trusted fingerprint separately for independent verification. |
-| GET `/api/dcx/status/{id}` | Public status for a credential UUID. An unavailable or unknown result cannot establish validity. |
+| GET `/api/dcx/status/{id}` | Send a fresh 32-byte random challenge as unpadded base64url in `X-Zweb-Nonce`. Require a signed response for this credential UUID. |
 
-The export uses compact ES256 JWS with a [VC 2.0](https://www.w3.org/TR/vc-data-model-2.0/) payload and [JOSE](https://www.w3.org/TR/vc-jose-cose/) media type. Enrollment type and status terms belong to this application. A verifier must check the issuer, trusted key, algorithm, signature, expected subject and type, dates and current status. The raw export alone cannot prove current holder control. This implementation accepts its own issued credentials only. External issuer trust, interoperable presentation protocols, selective disclosure, and hardware-backed issuer custody remain separate work.
+The export uses compact ML-DSA-65 JWS with a [VC 2.0](https://www.w3.org/TR/vc-data-model-2.0/) payload and [JOSE](https://www.w3.org/TR/vc-jose-cose/) media type. Enrollment type and status terms belong to this application. A verifier must check the issuer, trusted key, algorithm, signature, expected subject and type, dates and current status. The raw export alone cannot prove current holder control. This implementation accepts its own issued credentials only. External issuer trust, interoperable presentation protocols, selective disclosure, and hardware-backed issuer custody remain separate work.
 
-## Signing custody and migration
+## Signing custody and current status
 
-When the [custody service](../../backend/src/custody.rs) is enabled the issuer delegates ES256 signatures over the exact JWS signing input to the DCX signing purpose. Before accepting a result the issuer verifies the signature against the expected public key. A concurrent rotation requires retry with a new key. The service validates the signed key transition chain and records its root identifier in encrypted application storage. Subsequent signing requires that root. Disabling custody or losing the signing service will block issuance. A wallet holder can still list and revoke existing credentials.
+When the [custody service](../../backend/src/custody.rs) is enabled the issuer delegates ML-DSA-65 signatures over the exact JWS signing input to the DCX signing purpose. Before accepting a result the issuer verifies the signature against the expected public key. A concurrent rotation requires retry with a new key. The service validates the signed key transition chain and records its root identifier in encrypted application storage. Subsequent signing requires that root. Disabling custody or losing the signing service will block issuance. A wallet holder can still list and revoke existing credentials.
 
-During an upgrade from local signing, set `WEB5_MIGRATE_JOURNAL=1` and request `GET /api/dcx/jwks` against the configured custody service. Compare the published key fingerprints to the prior independent records before removing the migration flag. This archives the original public verification key. The prior private key stays in the original encrypted keyring and is never used for external signing. Protect historical backups accordingly. No private key is sent to the browser. Save a trusted copy of the JWKS for offline checks with `verifyIssuerSignature(jwt,origin,keys)`. An offline signature match cannot establish current status, current trust or possession by the presenter.
+Public issuer keys use the [RFC 9964 AKP format](https://www.rfc-editor.org/rfc/rfc9964.html#section-6). Each key has exactly `kty`, `alg`, `pub`, `use` and `kid`. For the key ID append the unpadded base64url SHA-256 thumbprint of the canonical public fields `alg`, `kty`, `pub` to the issuer’s `/api/dcx/jwks#` URL. The current key is last. Protect the initial public key pin independently. Keep historical public keys to check credentials issued before rotation. Offline verification alone cannot establish current status.
+
+The issuer signs canonical JSON of the status document excluding `signature`. Require the exact profile `zweb.credential-status/1`, kind `EnrollmentStatus`, expected `issuer`, credential UUID in `id`, current trusted key ID in `kid` and the fresh request challenge in `nonce`. Verify the ML-DSA-65 signature and require `active` true, `revokedAt` null and `expiresAt` equal to the credential’s unexpired `validUntil`. Discard the challenge after this check. Unknown keys, missing proofs and unavailable endpoints must fail closed. A signer outage prevents public status confirmation even if the holder can still revoke locally.
 
 ## Payment safety
 

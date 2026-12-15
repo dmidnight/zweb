@@ -49,15 +49,11 @@ fn pin(v: &V) -> bool {
 }
 fn verify(receipt: &V, key: &V, expected: &V) -> Result<()> {
     require(
-        pin(expected)
-            && expected == &hash(key)
-            && key["kty"] == "EC"
-            && key["crv"] == "P-256"
-            && key.get("d").is_none(),
+        pin(expected) && expected == &hash(key) && key == &public_jwk(key) && valid_ml_dsa(key),
         "Wrong source signing key.",
     )?;
     require(
-        verify_es256(
+        verify_ml_dsa(
             key,
             canonical(&receipt["body"]).as_bytes(),
             text(&receipt["signature"]),
@@ -632,7 +628,7 @@ mod tests {
         json!({"source":"archive","cutoff":"2026-01-03T00:00:00.000Z","process":"review","controls":{"objects":1,"pendingCents":8400},"rows":[record,record]})
     }
     fn signed(key: &V, body: &V) -> V {
-        json!({"publicKey":public_jwk(key),"body":body,"signature":sign_es256(key,canonical(body).as_bytes()).unwrap()})
+        json!({"publicKey":public_jwk(key),"body":body,"signature":sign_ml_dsa(key,canonical(body).as_bytes()).unwrap()})
     }
     #[test]
     fn stage_preserves_gaps_and_refuses_unknown_fields() {

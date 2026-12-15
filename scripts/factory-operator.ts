@@ -4,10 +4,10 @@ import {strict as assert} from 'node:assert'
 import {constants} from 'node:fs'
 import {mkdir,open,rename,writeFile} from 'node:fs/promises'
 import {join} from 'node:path'
-import {p256} from '@noble/curves/p256'
+import {newPair,publicPair,checkPeer} from './factory-envelope.ts'
 import type {Definition} from '../packages/cases/index.ts'
-import {commandPath,publicKey,run,type Assignment,type Stage} from './factory-worker.ts'
-import {hash} from './decisive-client.ts'
+import {commandPath,run,type Assignment,type Stage} from './factory-worker.ts'
+import {hash} from '../packages/kernel/index.ts'
 
 export type Policy=Pick<Assignment,'stage'|'origin'|'realm'|'caseId'|'commit'|'keys'>
 type Job=Pick<Assignment,'head'|'revision'|'prior'>&{expectedHandoff?:string}
@@ -35,10 +35,9 @@ export async function definition(commit:string):Promise<Definition>{
 }
 export async function keygen(stage:Stage,path:string){
   assert(stages.includes(stage))
-  const secret=()=>Buffer.from(p256.utils.randomPrivateKey()).toString('hex')
-  const pair:Credentials={stage,secret:secret(),exchange:secret()}
+  const pair:Credentials={stage,...newPair()}
   await save(path,pair)
-  return {signing:publicKey(pair.secret),exchange:publicKey(pair.exchange)}
+  return publicPair(pair)
 }
 export async function perform(keyPath:string,policyPath:string,jobPath:string,out:string,model?:string){
   const {stage,secret,exchange}=await load<Credentials>(keyPath,true)
@@ -48,12 +47,7 @@ export async function perform(keyPath:string,policyPath:string,jobPath:string,ou
   assert(revision.test(commit)&&/^http:\/\/localhost:\d+$/.test(origin)&&new URL(origin).origin===origin)
   for(const id of [realm,caseId])assert(/^[A-Za-z0-9_-]{1,128}$/.test(id))
   assert.deepEqual(Object.keys(keys).sort(),['implement','review','test'])
-  for(const k of Object.values(keys)){
-    for(const key of [k.signing,k.exchange]){
-      assert(/^0[23][a-f0-9]{64}$/.test(key))
-      p256.Point.fromHex(key).assertValidity()
-    }
-  }
+  for(const k of Object.values(keys))checkPeer(k)
   assert(!model||stage==='review')
   const job=await load<Job>(jobPath)
   const {head,revision:version,prior,expectedHandoff}=job

@@ -1,12 +1,12 @@
 # Detached checkpoint witnesses
 
-These optional Web5 receipts bind one portable identity log to a fresh verifier request. The wallet's KERI events have no native witnesses. Detached receipts leave those signed bytes unchanged and are specific to Web5. No blockchain, RPC endpoint or hosted directory participates.
+These optional ML-DSA-65 receipts bind a `did:zweb:solo` history to a fresh verifier request. The `zweb.solo.checkpoint/1` receipt is separate from the signed event bytes. No blockchain, RPC endpoint or hosted directory participates.
 
 ## Policy
 
-The verifier independently authenticates four distinct Ed25519 public keys controlled by separate operators. Keep this set stable for the identity. Never use keys or a request selected by the presenter. Three different signatures over the same request are required. Two sets of three from the same four overlap in at least two keys. With at most one faulty operator, at least one honest witness in that overlap must refuse an incompatible branch. This argument depends on durable witness state and fails across different policies.
+The verifier independently authenticates four distinct ML-DSA-65 public keys (1,952 bytes each, unpadded base64url) controlled by separate operators. Keep this set stable for the identity. Never use keys or a request selected by the presenter. Three different signatures over the same request are required. Two sets of three from the same four overlap in at least two keys. With at most one faulty operator, at least one honest witness in that overlap must refuse an incompatible branch. This argument depends on durable witness state and fails across different policies.
 
-Witnesses check a prefix of exact authenticated KERI event bodies and retain new bodies. They can learn the DID and correlate requests. A witness that sees a valid branch first can block another branch, including a legitimate attempt to recover. Two witnesses committing to each branch can halt progress. Investigate conflicts separately. There is no automatic fork choice, membership change protocol, global finality or guarantee that a later update does not exist.
+Witnesses check a prefix of exact authenticated Zweb event bodies and retain new bodies. They can learn the DID and correlate requests. A witness that sees a valid branch first can block another branch, including a legitimate attempt to recover. Two witnesses committing to each branch can halt progress. Investigate conflicts separately. There is no automatic fork choice, membership change protocol, global finality or guarantee that a later update does not exist.
 
 ## File exchange
 

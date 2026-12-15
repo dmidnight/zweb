@@ -1,9 +1,8 @@
 //! Independent, append-only organization checkpoints. The IPC service verifies
 //! the full sealed journal in memory but persists only digests and signatures.
 use crate::common::*;
-use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
-use rand::{rngs::OsRng, RngCore};
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rand::{RngCore, rngs::OsRng};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use std::{
     env, fs,
     io::{BufRead, BufReader, Read, Write},
@@ -46,7 +45,10 @@ fn config(path: &Path) -> Result<V> {
     let expected = setting("WEB5_WITNESS_PIN");
     check(
         text(&v["token"]).len() == 64
-            && text(&v["pin"]).len() == 71
+            && text(&v["token"]).bytes().all(|c| c.is_ascii_hexdigit())
+            && text(&v["pin"])
+                .strip_prefix("sha256:")
+                .is_some_and(|id| id.len() == 64 && id.bytes().all(|c| c.is_ascii_hexdigit()))
             && (expected.is_empty() || v["pin"] == expected),
         503,
         "Unexpected witness pin",
@@ -89,16 +91,15 @@ fn signer(e: &V, authority: &str) -> String {
 fn verify_sig(v: &V, pin: &str) -> Result<()> {
     let k = &v["publicKey"];
     check(
-        k["kty"] == "OKP" && k["crv"] == "Ed25519" && k.get("d").is_none() && hash(k) == pin,
+        v.as_object().is_some_and(|fields| fields.len() == 3)
+            && k == &public_jwk(k)
+            && valid_ml_dsa(k)
+            && hash(k) == pin,
         409,
         "Unexpected witness public key",
     )?;
-    let raw: [u8; 32] = unb64(text(&k["x"]))?.try_into().map_err(down)?;
-    let key = VerifyingKey::from_bytes(&raw).map_err(down)?;
-    let sig = Signature::from_slice(&unb64(text(&v["signature"]))?).map_err(down)?;
     check(
-        key.verify_strict(canonical(&v["body"]).as_bytes(), &sig)
-            .is_ok(),
+        verify_ml_dsa(k, canonical(&v["body"]).as_bytes(), text(&v["signature"])),
         409,
         "Invalid witness signature",
     )
@@ -128,15 +129,15 @@ pub fn verify_witness(book: &V, pin: &str, expected_head: &str) -> Result<()> {
 }
 
 struct Identity {
-    key: SigningKey,
+    key: V,
     public: V,
     pin: String,
     token: String,
 }
 impl Identity {
-    fn sign(&self, b: V) -> V {
-        let signature = self.key.sign(canonical(&b).as_bytes());
-        json!({"body":b,"signature":b64(&signature.to_bytes()),"publicKey":self.public})
+    fn sign(&self, b: V) -> Result<V> {
+        let signature = sign_ml_dsa(&self.key, canonical(&b).as_bytes())?;
+        Ok(json!({"body":b,"signature":signature,"publicKey":self.public}))
     }
 }
 struct Recorder {
@@ -188,8 +189,7 @@ impl Recorder {
             .map_err(down)?;
         let (key, token) = if let Some((j, t)) = row {
             let k: V = serde_json::from_str(&j).map_err(down)?;
-            let seed: [u8; 32] = unb64(text(&k["d"]))?.try_into().map_err(down)?;
-            (SigningKey::from_bytes(&seed), t)
+            (k, t)
         } else {
             let empty: bool = db
                 .query_row("SELECT NOT EXISTS(SELECT 1 FROM checkpoints)", [], |r| {
@@ -197,19 +197,23 @@ impl Recorder {
                 })
                 .map_err(down)?;
             check(!client.exists() && empty, 503, "Witness identity missing")?;
-            let mut seed = zeroize::Zeroizing::new([0u8; 32]);
-            OsRng.try_fill_bytes(seed.as_mut()).map_err(down)?;
-            let k = SigningKey::from_bytes(&seed);
+            let k = gen_jwk();
             let t = nonce();
-            let jwk = json!({"kty":"OKP","crv":"Ed25519","x":b64(k.verifying_key().as_bytes()),"d":b64(k.as_bytes())});
             db.execute(
                 "INSERT INTO identity VALUES (1,?,?)",
-                params![jwk.to_string(), t],
+                params![k.to_string(), t],
             )
             .map_err(down)?;
             (k, t)
         };
-        let public = json!({"kty":"OKP","crv":"Ed25519","x":b64(key.verifying_key().as_bytes())});
+        // Never repurpose another algorithm's secret seed or publish an
+        // unverified pin when reopening a witness with a missing IPC volume.
+        let public = signing_public_jwk(&key)?;
+        check(
+            key.as_object().is_some_and(|v| v.len() == 4),
+            503,
+            "Invalid witness identity",
+        )?;
         let pin = hash(&public);
         if !client.exists() {
             let mut f = fs::OpenOptions::new()
@@ -307,7 +311,7 @@ impl Recorder {
                 conflict["type"] = json!("web5.witness.conflict.v1");
                 tx.execute(
                     "INSERT INTO incidents VALUES(?,?,?)",
-                    params![realm, data, id.sign(conflict).to_string()],
+                    params![realm, data, id.sign(conflict)?.to_string()],
                 )
                 .map_err(down)?;
                 tx.commit().map_err(down)?;
@@ -330,10 +334,14 @@ impl Recorder {
             if op == "bootstrap" {
                 b["imported"] = V::Bool(true)
             }
-            result = id.sign(b);
+            result = id.sign(b)?;
             tx.execute(
                 "INSERT INTO checkpoints VALUES(?,?,?)",
-                params![realm, i64::try_from(size).map_err(down)?, result.to_string()],
+                params![
+                    realm,
+                    i64::try_from(size).map_err(down)?,
+                    result.to_string()
+                ],
             )
             .map_err(down)?;
             previous = V::String(hash(&result));
@@ -488,9 +496,8 @@ fn receive(rec: &mut Recorder, stream: &mut UnixStream) -> Result<V> {
     } else {
         rec.record(op, &request["book"])?
     };
-    Ok(rec
-        .id
-        .sign(json!({"op":op,"nonce":challenge,"receipt":receipt})))
+    rec.id
+        .sign(json!({"op":op,"nonce":challenge,"receipt":receipt}))
 }
 fn handle_stream(rec: &mut Recorder, mut stream: UnixStream) -> Result<()> {
     let timeout = Some(Duration::from_secs(15));
@@ -539,21 +546,38 @@ pub fn serve() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn journal(key: &V, labels: &[&str]) -> V {
-        let mut head = V::Null;
+    fn journal(key: &V, prior: Option<&V>, labels: &[&str]) -> V {
+        let mut head = prior.map(|b| b["head"].clone()).unwrap_or(V::Null);
         let state = json!({"note":"é".repeat(50_000)});
-        let mut events = vec![];
-        for (i, label) in labels.iter().enumerate() {
-            let body = json!({"seq":i+1,"id":label,"realm":"realm","actor":"person","time":"2026-12-01T00:00:00.000Z","command":{"type":"example"},"stateDigest":hash(&state),"previous":head});
+        let actor = b64(&sha256(b"person"));
+        let mut events = prior
+            .map(|b| arr(&b["events"]).to_vec())
+            .unwrap_or_default();
+        for label in labels {
+            let (id, command, request) = if events.is_empty() {
+                (
+                    "genesis",
+                    json!({"type":"org.create","name":label}),
+                    json!(["web5.command.v1","/api/org/create",{"name":label}]),
+                )
+            } else {
+                (
+                    *label,
+                    json!({"type":"example"}),
+                    json!(["web5.command.v1","/api/org/command",{"id":label,"head":head,"realm":"realm","cmd":{"type":"example"}}]),
+                )
+            };
+            let proof = crate::auth::tests::signed_approval(&actor, &hash(&request));
+            let body = json!({"seq":events.len()+1,"id":id,"realm":"realm","actor":actor,"time":"2026-12-01T00:00:00.000Z","command":command,"proof":proof,"stateDigest":hash(&state),"previous":head});
             head = json!(hash(&body));
-            events.push(json!({"body":body,"digest":head,"signature":sign_es256(key,canonical(&body).as_bytes()).unwrap()}));
+            events.push(json!({"body":body,"digest":head,"signature":sign_ml_dsa(key,canonical(&body).as_bytes()).unwrap()}));
         }
         let summary =
             json!({"profile":"web5-local/1","realm":"realm","head":head,"count":events.len()});
         let mut out = summary.clone();
         out.as_object_mut().unwrap().remove("count");
         out["publicKey"] = public_jwk(key);
-        out["seal"] = json!(sign_es256(key, canonical(&summary).as_bytes()).unwrap());
+        out["seal"] = json!(sign_ml_dsa(key, canonical(&summary).as_bytes()).unwrap());
         out["state"] = state;
         out["events"] = V::Array(events);
         out
@@ -572,9 +596,9 @@ mod tests {
         let ipc = tmp.path().join("ipc/s");
         let dir = tmp.path().join("db");
         let key = gen_jwk();
-        let first = journal(&key, &["one"]);
-        let second = journal(&key, &["one", "two"]);
-        let other = journal(&key, &["one", "fork"]);
+        let first = journal(&key, None, &["one"]);
+        let second = journal(&key, Some(&first), &["two"]);
+        let other = journal(&key, Some(&first), &["fork"]);
         let mut rec = Recorder::open(&dir, &ipc).unwrap();
         assert!(rec.record("next", &second).is_err());
         let a = rec.record("next", &first).unwrap();
@@ -605,25 +629,63 @@ mod tests {
             let (stream, _) = listen.accept().unwrap();
             handle_stream(&mut rec, stream).unwrap();
         });
-        let first = journal(&gen_jwk(), &["one"]);
+        let first = journal(&gen_jwk(), None, &["one"]);
         let signed = call(&ipc, "next", &first).unwrap();
         assert_eq!(signed["body"]["head"], first["head"]);
         worker.join().unwrap()
     }
 
     #[test]
-    fn imported_signature_rejects_tampering() {
-        let pin = "sha256:193550597ced980d8357c5f95e914766fbcf7551baae500fdb71d2a0db5f0611";
-        // Generated by the pre-migration Node Ed25519 signer.
-        let mut vector = json!({
+    fn reject_classical_witness_even_with_matching_pin() {
+        let vector = json!({
            "body":{"count":1,"head":"sha256:a","realm":"legacy"},
            "signature":"hUBB_lfrucN0UmPpTHZsy91ytwJDMg3h9iQtVmRvGlWO2zPId7XJI3aa6gYHXuJ4IZH2mQp-wVJikz1k-AVVAw",
            "publicKey":{"crv":"Ed25519","x":"dPrLEURMq0o9brWmEP-bgtP6tvLvzZiQCePXENqXu2U","kty":"OKP"}
         });
-        verify_sig(&vector, pin).unwrap();
-        assert!(verify_sig(&vector, "untrusted").is_err());
-        vector["body"]["count"] = json!(2);
-        assert!(verify_sig(&vector, pin).is_err());
+        assert!(verify_sig(&vector, &hash(&vector["publicKey"])).is_err());
+    }
+    #[test]
+    fn witness_checks_profile_pin_and_payload() -> Result<()> {
+        let tmp = tempfile::tempdir().unwrap();
+        let rec = Recorder::open(&tmp.path().join("db"), &tmp.path().join("ipc/s"))?;
+        let mut receipt = rec
+            .id
+            .sign(json!({"count":1,"head":"sha256:a","realm":"test"}))?;
+        let pin = &rec.id.pin;
+        assert_eq!(receipt["publicKey"]["alg"], "ML-DSA-65");
+        assert_eq!(unb64(text(&receipt["publicKey"]["pub"]))?.len(), 1952);
+        assert_eq!(unb64(text(&receipt["signature"]))?.len(), 3309);
+        verify_sig(&receipt, pin)?;
+        assert!(verify_sig(&receipt, "untrusted").is_err());
+        let mut unexpected = receipt.clone();
+        unexpected["extra"] = json!("unsigned");
+        assert!(verify_sig(&unexpected, pin).is_err());
+        let mut altered = receipt.clone();
+        altered["publicKey"]["priv"] = json!(token(32));
+        assert!(verify_sig(&altered, &hash(&altered["publicKey"])).is_err());
+        receipt["body"]["count"] = json!(2);
+        assert!(verify_sig(&receipt, pin).is_err());
+        Ok(())
+    }
+    #[test]
+    fn mismatched_key_on_disk_never_replaces_pin() -> Result<()> {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("db");
+        let path = tmp.path().join("ipc/s");
+        let rec = Recorder::open(&dir, &path)?;
+        let trusted = config(&path)?;
+        let mut wrong = rec.id.key.clone();
+        wrong["priv"] = json!(token(32));
+        rec.db
+            .execute(
+                "UPDATE identity SET privateKey=? WHERE id=1",
+                [wrong.to_string()],
+            )
+            .unwrap();
+        drop(rec);
+        assert!(Recorder::open(&dir, &path).is_err());
+        assert_eq!(config(&path)?, trusted);
+        Ok(())
     }
     #[test]
     fn explicit_import_is_visible_and_cannot_roll_back() {
@@ -631,12 +693,12 @@ mod tests {
         let path = tmp.path().join("ipc/s");
         let mut rec = Recorder::open(&tmp.path().join("db"), &path).unwrap();
         let key = gen_jwk();
-        let two = journal(&key, &["one", "two"]);
+        let two = journal(&key, None, &["one", "two"]);
         let receipt = rec.record("bootstrap", &two).unwrap();
         assert_eq!(receipt["body"]["imported"], true);
         assert_eq!(rec.record("inspect", &two).unwrap(), receipt);
         let third = rec
-            .record("next", &journal(&key, &["one", "two", "three"]))
+            .record("next", &journal(&key, Some(&two), &["three"]))
             .unwrap();
         assert_eq!(third["body"]["previous"], hash(&receipt));
         assert!(rec.record("bootstrap", &two).is_err());

@@ -10,14 +10,14 @@ The reviewer provides a separate trusted JSON file containing exactly these fiel
 
 | Field | Value |
 | --- | --- |
-| `authority`, `witness`, `status` | Distinct independently authenticated Ed25519 public JWKs containing only kty, crv and x. Verify operator independence separately. |
+| `authority`, `witness`, `status` | Distinct independently authenticated ML-DSA-65 public JWKs with exactly `kty` set to `AKP`, `alg` set to `ML-DSA-65` and `pub` encoding the public key. Verify operator independence separately. |
 | `query.scope` | Object with realm, seat, duty, unit and policy. Pin one disjoint scope unit and the exact policy digest. |
 | `query.binding` | Object with appointment, actor, epoch and generation. Identify one appointment, its grant epoch and recovery generation. |
 | `query.index`, `query.action` | Zero-based decision position and digest of the exact independently reviewed action. |
 | `root`, `size` | Independently retained Merkle root and positive group count through the comparison horizon. |
 | `cutoff` | Inclusive comparison clock bounds as earliest and latest integer ticks. Supply the correct checkpoint and trustworthy clock bounds for the question asked. |
 
-Identifiers use 1–256 ASCII letters, digits or the characters `._:-`. Times, epochs and indices are safe nonnegative integers. Use a single common clock unit. Digests are `sha256:` followed by lowercase hexadecimal SHA-256 of UTF-8 canonical JSON. The [canonical helper](witness.ts) uses compact JSON with recursively sorted keys for this restricted vocabulary. Encode signatures and JWK coordinates as unpadded base64url. All signed records contain exactly `body` and `signature`. The signer signs the canonical bytes of the body directly. Derive `context` by hashing the trusted scope, and `request` by hashing the object containing query, root, size and cutoff.
+Identifiers use 1–256 ASCII letters, digits or the characters `._:-`. Times, epochs and indices are safe nonnegative integers. Use a single common clock unit. Digests are `sha256:` followed by lowercase hexadecimal SHA-256 of UTF-8 canonical JSON. The [canonical helper](witness.ts) uses compact JSON with recursively sorted keys for this restricted vocabulary. Encode 3,309-byte signatures and 1,952-byte public keys as unpadded base64url. All signed records contain exactly `body` and `signature`. The signer signs the canonical bytes of the body directly. Derive `context` by hashing the trusted scope, and `request` by hashing the object containing query, root, size and cutoff.
 
 ## Evidence file
 

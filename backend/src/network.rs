@@ -1,4 +1,4 @@
-// Separate protocols carry public KERI events and signed market offers. Existing HTTP mirrors require
+// Separate protocols carry public single-controller events and signed market offers. Existing HTTP mirrors require
 // separate opt-in before the node announces them to its overlay.
 mod pq;
 use crate::{auth, common::*};
@@ -54,20 +54,24 @@ pub async fn start(dir: &Path, store: Store) -> Result<Option<Network>> {
                 ))
             })
             .await;
-            if let Ok(Ok((bundles, offers, hybrid))) = events {
-                if handle.sync_hybrid(hybrid).await.is_err() {
+            if let Ok(Ok((bundles, offers, witnessed))) = events {
+                if handle.sync_witnessed(witnessed).await.is_err() {
                     // Never keep the previous public set after a failed replacement.
-                    let _ = handle.sync_hybrid(Vec::new()).await;
-                    eprintln!("Hybrid identity sync failed");
+                    let _ = handle.sync_witnessed(Vec::new()).await;
+                    eprintln!("Witnessed identity sync failed");
                 }
                 if handle.sync_offers(offers).await.is_err() {
+                    let _ = handle.sync_offers(Vec::new()).await;
                     eprintln!("Marketplace sync failed");
                 }
                 if handle.sync(bundles).await.is_err() {
+                    let _ = handle.sync(Vec::new()).await;
                     eprintln!("Identity advertisement sync failed");
                 }
             } else {
-                let _ = handle.sync_hybrid(Vec::new()).await;
+                let _ = handle.sync_witnessed(Vec::new()).await;
+                let _ = handle.sync_offers(Vec::new()).await;
+                let _ = handle.sync(Vec::new()).await;
                 eprintln!("Cannot load public identity histories");
             }
             tokio::select! { _=changed.notified()=>(),_=tokio::time::sleep(Duration::from_secs(90))=>() }
@@ -85,7 +89,7 @@ pub fn request(node: Option<&Network>, r: &mut Request) -> Result<V> {
         401,
         "Account changed. Reload.",
     )?;
-    if r.path.starts_with("/api/network/hybrid/") {
+    if r.path.starts_with("/api/network/witnessed/") {
         return pq::request(node, r, db);
     }
     let rt = tokio::runtime::Handle::current();

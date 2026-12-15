@@ -6,7 +6,7 @@ For a standard publication the evaluator regenerates the compiled action graph a
 
 ## Enhanced and high
 
-1. Operate the [checker CLI](../../apps/verifier/assurance.ts) on an independently controlled checkout of the same release. Install locked dependencies and Z3. Run `bun scripts/fingerprint.ts --check` after building. Enroll the public fingerprint of a P-256 key held by the checker operator. The fingerprint is the kernel hash of the public JWK with kty, crv, x and y. Never send the private JWK to the wallet service.
+1. Operate the [checker CLI](../../apps/verifier/assurance.ts) on an independently controlled checkout of the same release. Install locked dependencies and Z3. Run `bun scripts/fingerprint.ts --check` after building. Create an ML-DSA-65 key once with `bun apps/verifier/assurance.ts --init /private/location/checker.jwk`. Independently confirm and enroll the printed public fingerprint. It is the kernel hash of the public JWK with `kty`, `alg` and `pub`. Never send the private JWK to the wallet service.
 2. In Process studio, export the requested check for a saved draft. It includes process definitions, assignments and controller identifiers. Protect these files like other organization exports.
 3. Run `bun apps/verifier/assurance.ts request.json /private/location/checker.jwk 8 > check.json`. The private JWK requires owner-only file permissions. Inspect the result before attaching it to the draft. The receiving runtime pins the request, checker, policy, level, executable, approval view and translation evidence. An organization trusting a compromised checker may receive an untruthful solver attestation. Enroll only an independently verified checker.
 4. The enhanced check requires solver acceptance of both assignment feasibility and concrete witnesses. High adds two-worker finite exploration, graph-specific correction slices and separate review of the exact signed report. The receiver re-executes the bounded model. Examine depth, assumptions, representative schedules and omitted system behavior. These checks cannot show unbounded liveness.
@@ -14,7 +14,7 @@ For a standard publication the evaluator regenerates the compiled action graph a
 
 ## Restricted formal scope
 
-A formal request is refused by default. After enrolling an independent checker, the owner may explicitly approve the named scope in **Assurance**. The passkey approval binds the receiver runtime and exact statement catalog. A rebuild requires fresh approval for its new fingerprint. This approval does not itself authorize any publication.
+A formal request is refused by default. After enrolling an independent checker, the owner may explicitly approve the named scope in **Assurance**. The wallet approval binds the receiver runtime and exact statement catalog. A rebuild requires fresh approval for its new fingerprint. This approval does not itself authorize any publication.
 
 The only permitted scope is `web5.positive-guards/1`. It covers positive dependency checks, topological ordering and permanent checker revocation. The business process must contain at most 48 human steps with no external effects. Procedure changes and first-party exceptions are out of scope. Export the request again after changing the policy. The verifier independently reconstructs the obligations, and the receiving evaluator checks the certificate and its actual target binding. Rejected, incomplete or substituted proof material cannot be replaced by a signed success claim.
 

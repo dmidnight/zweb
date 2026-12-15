@@ -1,10 +1,11 @@
 // Trust anchors and action bindings must come from the relying application.
 // Neither a DHT advertisement nor a credential supplies its own trust policy.
-import { p256 } from '@noble/curves/p256'
+import { validKey, verifyJwk, type PublicKey } from '../pq/index.ts'
 import { sha256 } from '@noble/hashes/sha256'
+import { bytesToHex } from '@noble/hashes/utils'
 
 type Obj = Record<string,unknown>
-type IssuerKey = {kty:'EC',crv:'P-256',x:string,y:string,kid:string,alg:'ES256',use:'sig'}
+export type IssuerKey = PublicKey & {kid:string,use:'sig'}
 export type Issuer = {origin:string,realm:string,key:IssuerKey}
 export type Beneficiary = {id:string,receiver:string}
 export type Filter = Issuer & {beneficiary?:Beneficiary,credentialType:string,maxAmount:string,ageIssuer?:string}
@@ -15,6 +16,10 @@ export type Offer = Issuer & {
 export type Discovery = {node:string,token:string}
 export type Transport = (url:string,options:RequestInit)=>Promise<Response>
 const utf8 = new TextEncoder()
+// Match the node's 256 local listings, 128 remote results and 16 KiB per
+// signed listing. The JSON envelope and optional warning fit within 1 KiB.
+const catalogRows=256,discoveryRows=catalogRows+128,offerBytes=16*1024
+const responseBytes=(rows:number)=>rows*(offerBytes+1)+1024
 const object = (v:unknown):v is Obj=>typeof v==='object'&&v!==null&&!Array.isArray(v)
 const text = (v:unknown):v is string=>typeof v==='string'&&v.trim().length>0
 const price = (v:unknown):v is string=>typeof v==='string'&&/^(0|[1-9]\d{0,15})$/.test(v)&&BigInt(v)<=2100000000000000n
@@ -27,10 +32,14 @@ function date(value:unknown) {
   check(text(value)&&Number.isFinite(Date.parse(value))&&new Date(value).toISOString()===value,'Invalid UTC time')
   return Date.parse(value)
 }
-function encode(v:Uint8Array) {return Buffer.from(v).toString('base64url')}
+function encode(v:Uint8Array) {
+  let raw=''
+  for(const b of v) raw+=String.fromCharCode(b)
+  return btoa(raw).replaceAll('+','-').replaceAll('/','_').replaceAll('=','')
+}
 function decode(v:unknown) {
-  check(text(v),'Missing base64url')
-  const data=Buffer.from(v,'base64url')
+  check(text(v)&&v.length<=65536&&/^[A-Za-z0-9_-]+$/.test(v),'Invalid base64url')
+  const data=Uint8Array.from(atob(v.replaceAll('-','+').replaceAll('_','/')),c=>c.charCodeAt(0))
   check(encode(data)===v,'Invalid base64url')
   return data
 }
@@ -45,17 +54,20 @@ function endpoint(origin:string,local=false) {
   check(origin===parsed.origin&&(local?loopback:parsed.protocol==='https:'||loopback)&&
     ['https:','http:'].includes(parsed.protocol),'Invalid pinned origin')
 }
+export function validIssuerKey(origin:string,key:unknown):key is IssuerKey {
+  if(typeof origin!=='string'||origin.length>512)return false
+  try { endpoint(origin) } catch { return false }
+  // RFC 9964 §6 computes the thumbprint from these three public members.
+  return object(key)&&validKey(key)&&Object.keys(key).length===5&&
+    Object.hasOwn(key,'use')&&key.use==='sig'&&Object.hasOwn(key,'kid')&&
+    key.kid===origin+'/api/dcx/jwks#'+encode(sha256(bytes({alg:key.alg,kty:key.kty,pub:key.pub})))
+}
 function trusted(policy:Issuer) {
   endpoint(policy.origin)
-  const {key}=policy
-  check(clean(policy.realm,256)&&Object.keys(key).length===7&&key.kty==='EC'&&key.crv==='P-256'&&key.alg==='ES256'&&key.use==='sig'&&
-    !Object.hasOwn(key,'d')&&decode(key.x).length===32&&decode(key.y).length===32&&
-    key.kid===policy.origin+'/api/dcx/jwks#'+encode(sha256(utf8.encode(key.x+'.'+key.y))),'Untrusted issuer')
+  check(clean(policy.realm,256)&&validIssuerKey(policy.origin,policy.key),'Untrusted issuer')
 }
 function verify(key:IssuerKey, message:Uint8Array, signature:unknown) {
-  const raw=decode(signature)
-  check(raw.length===64&&p256.verify(raw,sha256(message),Uint8Array.of(4,...decode(key.x),...decode(key.y)),
-    {format:'compact'}),'Invalid ES256 signature')
+  check(typeof signature==='string'&&verifyJwk(key,message,signature),'Invalid ML-DSA-65 signature')
 }
 function agePolicy(p:Filter|Capability) {
   const age=/^AgeAtLeast(18|21|25|65)$/.exec(p.credentialType)
@@ -93,31 +105,32 @@ export function verifyOffer(value:unknown,f:Filter):Offer {
     Number(doc.ratingCount)>=0&&Number(doc.ratingCount)<=1000000&&Number(doc.ratingSum)>=Number(doc.ratingCount)&&
     Number(doc.ratingSum)<=5*Number(doc.ratingCount)&&
     date(doc.expiresAt)-date(doc.createdAt)===30*86400000&&date(doc.createdAt)<=Date.now()&&date(doc.expiresAt)>Date.now()&&
-    JSON.stringify(canonical(doc.key))===JSON.stringify(canonical(f.key)),'Offer outside policy')
+    validIssuerKey(f.origin,doc.key)&&doc.key.pub===f.key.pub,'Offer outside policy')
+  check(bytes(value).length<=offerBytes,'Oversize offer')
   verify(f.key,bytes(doc),signature)
   return structuredClone(value) as Offer
 }
-async function read(send:Transport,url:string,options:RequestInit={}) {
+async function read(send:Transport,url:string,maxBytes:number,options:RequestInit={}) {
   const response=await send(url,{...options,cache:'no-store',credentials:'omit',redirect:'error',signal:AbortSignal.timeout(20000)})
   check(response.status===200&&response.body&&!response.redirected,'Marketplace service unavailable')
   const reader=response.body.getReader()
-  const data:Uint8Array[]=[]
-  let size=0
+  const decoder=new TextDecoder('utf-8',{fatal:true})
+  let size=0,data=''
   try {
     for(;;) {
       const {done,value}=await reader.read()
       if(done)break
       size+=value.length
-      check(size<=4194304,'Oversize response')
-      data.push(value)
+      check(size<=maxBytes,'Oversize response')
+      data+=decoder.decode(value,{stream:true})
     }
   } finally {await reader.cancel()}
-  const result:unknown=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(data)))
+  const result:unknown=JSON.parse(data+decoder.decode())
   check(object(result),'Invalid marketplace response')
   return result
 }
-function matching(doc:Obj,f:Filter) {
-  check(Array.isArray(doc.offers)&&doc.offers.length<=1024,'Invalid catalog')
+function matching(doc:Obj,f:Filter,maxRows:number) {
+  check(Array.isArray(doc.offers)&&doc.offers.length<=maxRows,'Invalid catalog')
   const results=new Map<string,Offer>()
   for(const row of doc.offers) {
     let offer:Offer
@@ -130,17 +143,18 @@ function matching(doc:Obj,f:Filter) {
 export async function catalog(policy:Filter,send:Transport=fetch) {
   const f=structuredClone(policy)
   filter(f)
-  return [...matching(await read(send,f.origin+'/api/market/catalog'),f).values()]
+  const doc=await read(send,f.origin+'/api/market/catalog',responseBytes(catalogRows))
+  return [...matching(doc,f,catalogRows).values()]
 }
 export async function discover({node,token}:Discovery,policy:Filter,send:Transport=fetch) {
   const f=structuredClone(policy)
   filter(f)
   endpoint(node,true)
   check(text(token)&&token.length>=32&&!/[\s\p{Cc}]/u.test(token),'Invalid discovery token')
-  const doc=await read(send,node+'/api/market/discover',{method:'POST',
+  const doc=await read(send,node+'/api/market/discover',responseBytes(discoveryRows),{method:'POST',
     headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},
     body:JSON.stringify({credentialType:f.credentialType})})
-  const hits=matching(doc,f)
+  const hits=matching(doc,f,discoveryRows)
   // Use fresh issuer data for statistics. Never rank on an unconfirmed DHT result.
   const confirmed=hits.size?(await catalog(f,send)).filter(offer=>{
     const hit=hits.get(offer.id)
@@ -153,12 +167,14 @@ export async function discover({node,token}:Discovery,policy:Filter,send:Transpo
 export type Capability = Issuer & {
   credentialType:string,offerId:string,subject:string,maxAgeSeconds:number,
   beneficiary?:Beneficiary,agent:string,action:string,resource:string,commitment?:string,ageIssuer?:string
+  // If the issuer rotated, independently pin the current status key.
+  statusKey?:IssuerKey
 }
 export type Grant = Pick<Capability,'subject'|'agent'|'action'|'resource'> & {expiresAt:string,revoked:boolean}
 export type ResolveGrant = (binding:Readonly<Pick<Grant,'subject'|'agent'|'action'|'resource'>>)=>Promise<Grant|null>
 function parsePart(part:string):Obj {
   const value:unknown=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(decode(part)))
-  check(object(value),'Invalid JWT')
+  check(object(value)&&encode(bytes(value))===part,'Invalid JWT')
   return value
 }
 // Verify evidence AND live, separately delegated authority. Invoke per action.
@@ -166,13 +182,15 @@ function parsePart(part:string):Obj {
 export async function authorize(jwt:string,policy:Capability,resolveGrant:ResolveGrant,send:Transport=fetch) {
   const p=structuredClone(policy)
   trusted(p)
+  const statusKey=p.statusKey===undefined?p.key:p.statusKey
+  check(validIssuerKey(p.origin,statusKey),'Untrusted status key')
   check(kind(p.credentialType)&&[p.agent,p.action,p.resource,p.subject,p.offerId].every(text)&&
     Number.isSafeInteger(p.maxAgeSeconds)&&p.maxAgeSeconds>0&&p.maxAgeSeconds<=31536000,'Invalid capability policy')
   check(text(jwt)&&jwt.length<=65536,'Invalid JWT')
   const [header,body,signature,...rest]=jwt.split('.')
   check(rest.length===0,'Invalid JWT')
   const h=parsePart(header)
-  check(Object.keys(h).length===3&&h.alg==='ES256'&&h.typ==='vc+jwt'&&h.kid===p.key.kid,'Wrong JWT header')
+  check(Object.keys(h).length===3&&h.alg==='ML-DSA-65'&&h.typ==='vc+jwt'&&h.kid===p.key.kid,'Wrong JWT header')
   verify(p.key,utf8.encode(header+'.'+body),signature)
   const claims=parsePart(body),subject=claims.credentialSubject,status=claims.credentialStatus
   check(claims.issuer===p.origin&&Array.isArray(claims.type)&&claims.type.length===2&&
@@ -198,8 +216,12 @@ export async function authorize(jwt:string,policy:Capability,resolveGrant:Resolv
   } else check(p.commitment===undefined,'Unsupported receipt')
   const until=Math.min(expires,observed+p.maxAgeSeconds*1000)
   check(observed<=issued&&issued<=Date.now()&&Date.now()<until,'Stale credential')
-  const live=await read(send,url)
-  check(live.id===id&&live.revoked===false,'Credential revoked or unknown')
+  const nonce=encode(crypto.getRandomValues(new Uint8Array(32)))
+  const live=await read(send,url,16*1024,{headers:{'X-Zweb-Nonce':nonce}})
+  const expected={profile:'zweb.credential-status/1',kind:'MarketStatus',issuer:p.origin,id,nonce,kid:statusKey.kid,revoked:false}
+  check(Object.keys(live).length===8&&Object.entries(expected).every(([name,value])=>live[name]===value)&&
+    typeof live.signature==='string'&&verifyJwk(statusKey,bytes(expected),live.signature),'Credential revoked or unknown')
+  check(Date.now()<until,'Stale credential')
   const {subject:holder,agent,action,resource}=p
   const grant=await resolveGrant(Object.freeze({subject:holder,agent,action,resource}))
   check(grant&&grant.subject===holder&&grant.agent===agent&&grant.action===action&&grant.resource===resource&&
@@ -211,5 +233,5 @@ export async function authorize(jwt:string,policy:Capability,resolveGrant:Resolv
 export function receiptCommitment(channel:string,address:string,opening:string) {
   check(['EmailReceipt','SmsReceipt','WhatsAppReceipt','PostalReceipt'].includes(channel)&&
     text(address)&&decode(opening).length===32,'Invalid receipt input')
-  return 'sha256:'+Buffer.from(sha256(bytes(['zweb.contact.v1',channel,address,opening]))).toString('hex')
+  return 'sha256:'+bytesToHex(sha256(bytes(['zweb.contact.v1',channel,address,opening])))
 }

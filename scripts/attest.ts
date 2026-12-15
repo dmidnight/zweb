@@ -1,6 +1,7 @@
-// Bun-only release tool. The compatibility imports are built into Bun.
-import {createPrivateKey,createPublicKey,sign,verify} from 'node:crypto'
-import {readFileSync,readdirSync,writeFileSync,mkdirSync,lstatSync,existsSync} from 'node:fs'
+// OpenSSL is only invoked by an offline publisher with a configured private key.
+import {publicPin,verifySignature} from './release-signature.ts'
+import {readFileSync,readdirSync,writeFileSync,mkdirSync,lstatSync,existsSync,mkdtempSync,rmSync} from 'node:fs'
+import {tmpdir} from 'node:os'
 import {verifyIfWatch} from './verify-if-watch.ts'
 import {verifyPostcard} from '../crates/treasury/verify-postcard.ts'
 import {assess} from './readiness.ts'
@@ -11,7 +12,7 @@ const root=resolve(import.meta.dir,'..')
 const vaultCrates=['treasury','treasury-wallet','treasury-observer'].map(name=>({
   dir:'crates/'+name, binary:'crates/'+name+'/target/release/zweb-'+name
 }))
-const crates=[...vaultCrates.map(c=>c.dir),'crates/authority','crates/hybrid-signature','crates/hybrid-kem','crates/identity','crates/discovery','crates/proofs','backend','apps/audit','apps/orchard']
+const crates=[...vaultCrates.map(c=>c.dir),'crates/authority','crates/device-signature','crates/signature','crates/kem','crates/identity','crates/discovery','crates/proofs','backend','apps/audit','apps/orchard']
 const digest=(bytes:Uint8Array|string)=>new Bun.CryptoHasher('sha256').update(bytes).digest('hex')
 const read=(p:string)=>readFileSync(resolve(root,p))
 function run(...cmd:string[]){
@@ -87,7 +88,7 @@ function inventory(){
 function paths(){
   const inputs=files(['LICENSE','CONTRIBUTING.md','SECURITY.md','docs/zcash-review.md','package.json','bun.lock','compose.yaml','compose.node.yaml','compose.zec.yaml','compose.zakura.yaml','compose.zebra-external.yaml','compose.age.yaml','compose.vaults.yaml','compose.observer.yaml','Dockerfile','.dockerignore',
     ...['tsconfig.json','bunfig.toml'].filter(name=>existsSync(resolve(root,name))),
-    ...[...vaultCrates.map(c=>c.dir),'backend','crates/authority','crates/hybrid-signature','crates/hybrid-kem','crates/identity','crates/discovery','crates/proofs','apps','packages','contracts','db','formal','examples','scripts','tools','.github/workflows']
+    ...[...vaultCrates.map(c=>c.dir),'backend','crates/authority','crates/device-signature','crates/signature','crates/kem','crates/identity','crates/discovery','crates/proofs','apps','packages','contracts','db','formal','examples','scripts','tools','.github/workflows']
       .filter(dir=>existsSync(resolve(root,dir))).flatMap(list).filter(p=>!p.includes('/dist/'))])
   const binaries=[...['authority','pay','agent','credential','seal','governance','update'].map(name=>'crates/authority/target/release/zweb-'+name),...vaultCrates.map(c=>c.binary),'crates/proofs/target/release/zweb-proofs','backend/target/release/web5','apps/audit/target/release/web5-audit','apps/orchard/target/release/web5-orchard','apps/orchard/target/release/import-ivk']
   const output=files([...list('apps/console/dist'),...binaries])
@@ -106,6 +107,30 @@ function buildEvidence(image?:string){
     ...(image?{imageId:image}:{})
   }
   return {sbom,bytes:Buffer.from(JSON.stringify(manifest,null,2)+'\n')}
+}
+export function signManifest(path:string,bytes:Buffer){
+  const file=resolve(root,path)
+  const stat=lstatSync(file)
+  if(!stat.isFile()||stat.mode&0o077||stat.uid!==process.getuid?.())
+    throw Error('Expected owner-only signing key file')
+  const openssl=Bun.which('openssl')
+  if(!openssl)throw Error('Signing requires OpenSSL 3.5+ with ML-DSA-65')
+  const runSigner=(...args:string[])=>{
+    const result=Bun.spawnSync([openssl,...args],{stdin:'ignore',stderr:'ignore',timeout:30000})
+    if(!result.success)throw Error('OpenSSL ML-DSA-65 signing operation failed')
+    return result.stdout
+  }
+  const signer=publicPin(runSigner('pkey','-in',file,'-passin','pass:','-pubout').toString())
+  // OpenSSL's one-shot ML-DSA operation needs a sized input file. The key
+  // remains with OpenSSL, and no manifest is published until verified here.
+  const work=mkdtempSync(join(tmpdir(),'zweb-sign-'))
+  try{
+    const input=join(work,'manifest.json')
+    writeFileSync(input,bytes,{mode:0o600,flag:'wx'})
+    const signature=runSigner('pkeyutl','-sign','-rawin','-inkey',file,'-passin','pass:','-in',input)
+    if(!verifySignature(signer,bytes,signature))throw Error('Publisher signature did not verify')
+    return signature
+  }finally{rmSync(work,{recursive:true,force:true})}
 }
 function main(){
   const [command='build',argument]=Bun.argv.slice(2)
@@ -131,31 +156,22 @@ function main(){
   const sbom=snapshot.sbom
   const bytes=Buffer.from(JSON.stringify({...JSON.parse(snapshot.bytes.toString()),report:digest(report)},null,2)+'\n')
   if(command==='verify'){
-    if(!argument)throw Error('Supply trusted Ed25519 public PEM path')
-    const pem=read(argument)
-    if(!pem.toString().startsWith('-----BEGIN PUBLIC KEY-----'))throw Error('Expected public key')
-    const publicKey=createPublicKey(pem)
+    if(!argument)throw Error('Supply trusted ML-DSA-65 public PEM path')
+    const signer=publicPin(read(argument).toString())
     if(!bytes.equals(read(path))||!read(join(dir,'sbom.cdx.json')).equals(Buffer.from(sbom))||
       (Bun.argv[4] && Bun.argv[4]!==digest(bytes)))throw Error('Manifest or inventory mismatch')
-    if(publicKey.asymmetricKeyType!=='ed25519'||!verify(null,bytes,publicKey,read(path+'.sig')))throw Error('Invalid signature')
+    if(!verifySignature(signer,bytes,read(path+'.sig')))throw Error('Invalid signature')
     console.log('Verified qualified image, artifacts, inventory and signed manifest',image)
     return
   }
   if(command!=='build'||argument!==image)throw Error('Supply the exact qualified OCI image ID')
   if(existsSync(path+'.sig')&&read(path+'.sig').length)throw Error('Refusing to overwrite signed evidence. Use a new WEB5_RELEASE_DIR.')
   const pem=Bun.env.WEB5_RELEASE_SIGNING_KEY_FILE
-  let signature:Buffer|undefined
-  if(pem){
-    const stat=lstatSync(resolve(root,pem))
-    if(!stat.isFile()||stat.mode&0o077)throw Error('Expected owner-only signing key file')
-    const key=createPrivateKey(read(pem))
-    if(key.asymmetricKeyType!=='ed25519')throw Error('Expected Ed25519 private key')
-    signature=sign(null,bytes,key)
-  }
+  const signature=pem?signManifest(pem,bytes):undefined
   mkdirSync(dir,{recursive:true,mode:0o700})
   writeFileSync(join(dir,'sbom.cdx.json'),sbom)
   writeFileSync(path,bytes)
   writeFileSync(path+'.sig',signature??'')
   console.log(signature?'Signed':'Unsigned','manifest SHA256',digest(bytes))
 }
-main()
+if(import.meta.main)main()

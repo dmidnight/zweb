@@ -49,7 +49,7 @@ pub struct Device {
     /// Digest of the trusted RP, credential ID and credential public key.
     pub credential: String,
     pub label: String,
-    /// Separate hybrid device key, never derived from the passkey.
+    /// Separate ML-DSA-65 device key, never derived from the passkey.
     pub key: String,
 }
 
@@ -128,7 +128,7 @@ struct State {
     audience: String,
     revision: u64,
     devices: BTreeMap<String, Device>,
-    // Permanently burn credentials, both device halves, session and grant IDs.
+    // Permanently burn credentials, device keys, session and grant IDs.
     retired: BTreeSet<String>,
     sessions: BTreeMap<String, Lease>,
     grants: BTreeMap<String, Lease>,
@@ -149,17 +149,8 @@ fn only(key: &str) -> Quorum {
     }
 }
 
-fn parts(key: &str) -> Result<(&str, &str)> {
-    key.split_at_checked(64).ok_or("invalid device key")
-}
-
-fn fingerprints(device: &Device) -> Result<[String; 3]> {
-    let (classical, lattice) = parts(&device.key)?;
-    Ok([
-        device.credential.clone(),
-        digest(&classical)?,
-        digest(&lattice)?,
-    ])
+fn fingerprints(device: &Device) -> Result<[String; 2]> {
+    Ok([device.credential.clone(), digest(&device.key)?])
 }
 
 impl Wallet {
@@ -291,7 +282,7 @@ impl Wallet {
     pub fn prepare(&self, identity: &Resolved, command: &Command, fresh: &Fresh) -> Result<Intent> {
         self.current(identity)?;
         Ok(Intent {
-            profile: "zweb.intent/1".into(),
+            profile: crate::INTENT_PROFILE.into(),
             network: self.0.network.clone(),
             audience: self.0.audience.clone(),
             purpose: match command {
@@ -315,7 +306,7 @@ impl Wallet {
 
     fn check_device(&self, identity: &Resolved, device: &Device, new: bool) -> Result<()> {
         let policy = identity.policy.as_ref().ok_or("retired identity")?;
-        let (a, b) = parts(&device.key)?;
+        only(&device.key).validate()?;
         for key in policy
             .current
             .keys
@@ -323,8 +314,7 @@ impl Wallet {
             .chain(&policy.witnesses.keys)
             .chain(&policy.recovery.keys)
         {
-            let (other_a, other_b) = parts(key)?;
-            if a == other_a || b == other_b {
+            if &device.key == key {
                 return Err("device shares identity key");
             }
         }
@@ -340,13 +330,13 @@ impl Wallet {
             {
                 return Err("invalid device");
             }
-            let parts = fingerprints(device)?;
-            if parts.iter().any(|p| self.0.retired.contains(p)) {
+            let ids = fingerprints(device)?;
+            if ids.iter().any(|p| self.0.retired.contains(p)) {
                 return Err("retired device");
             }
             for entry in self.0.devices.values() {
                 if entry.label == device.label
-                    || fingerprints(entry)?.iter().any(|p| parts.contains(p))
+                    || fingerprints(entry)?.iter().any(|p| ids.contains(p))
                 {
                     return Err("device already enrolled");
                 }
@@ -571,14 +561,14 @@ mod tests {
         verify(&expected, &proof, 125).unwrap();
         assert!(verify_request(&id, &expected, &[], 125).is_err());
         assert!(verify(&expected, &proof, 201).is_err());
-        for half in [0, 128] {
+        for offset in [0, proof.signature.len() - 1] {
             let mut broken = proof.clone();
-            let flip = if broken.signature.as_bytes()[half] == b'0' {
+            let flip = if broken.signature.as_bytes()[offset] == b'0' {
                 "1"
             } else {
                 "0"
             };
-            broken.signature.replace_range(half..half + 1, flip);
+            broken.signature.replace_range(offset..offset + 1, flip);
             assert!(verify(&expected, &broken, 125).is_err());
         }
         let mut substituted = expected.clone();
@@ -595,7 +585,7 @@ mod tests {
         bad = expected.clone();
         bad.purpose = "wallet.unlock".into();
         assert!(verify(&bad, &sign(&current, &bad).unwrap(), 125).is_err());
-        bad.profile = "zweb.intent/2".into();
+        bad.profile = "zweb.intent/1".into();
         assert!(verify(&bad, &proof, 125).is_err());
         let mut retired = id.clone();
         retired.policy = None;

@@ -1,6 +1,6 @@
 import {type FormEvent,useEffect,useRef,useState} from 'react'
 import {Bot,Server,Fingerprint,Plus,ShieldOff,X} from 'lucide-react'
-import {active} from '../../../packages/kernel/delegation.ts'
+import {active,machineId,validWorkloadKey} from '../../../packages/kernel/delegation.ts'
 import './agents.css'
 
 type Named={id:string,name:string}
@@ -86,7 +86,7 @@ function Directory({state,workspace,user,send}:DirectoryProps){
      <dt>Accounts</dt><dd>{describe(g.scope.accountIds??[],accounts)}</dd>
      <dt>Per-lease ceiling</dt><dd>{usd(g.scope.maxCost)}</dd>
      <dt>Expires</dt><dd>{when(g.expiresAt)}</dd>
-     <dt>Public key</dt><dd><code>{g.publicKey}</code></dd>
+     <dt>ML-DSA-65</dt><dd><details><summary>View public key</summary><code>{g.publicKey}</code></details></dd>
    </dl>
  }
  function start(action:'grant'|'revoke',target?:Grant){
@@ -109,9 +109,11 @@ function Directory({state,workspace,user,send}:DirectoryProps){
    if(scope.actions.includes('resource.observe')&&!list('roles').includes('oracle'))return report('An oracle role is required for observations.')
    if(scope.actions.some(a=>a.startsWith('dispatch.'))&&!list('roles').includes('runner'))return report('A runner role is required for dispatch.')
    if(!read('name')||!(parent?.provider||read('provider')))return report('Enter a name and provider.')
+   const publicKey=read('publicKey')
+   if(!validWorkloadKey(publicKey))return report('Paste the ML-DSA-65 public key printed by your worker.')
    const expiresAt=new Date(read('expiry'))
    if(!(expiresAt.getTime()>Date.now()&&expiresAt.getTime()<=limit))return report('Select a future expiry within the permitted interval.')
-   review({type:'delegate.grant',kind:parent?.kind??read('kind'),name:read('name'),publicKey:read('publicKey').toLowerCase(),
+   review({type:'delegate.grant',kind:parent?.kind??read('kind'),name:read('name'),publicKey,
      roles:list('roles'),provider:parent?.provider??read('provider'),controller:parent?.controller??read('controller'),
      scope,expiresAt:expiresAt.toISOString(),...(parent?{parent:parent.id}:{})})
    report('')
@@ -134,7 +136,7 @@ function Directory({state,workspace,user,send}:DirectoryProps){
    </div>
    <section className="card stack">
     <div className="agents-title"><span className="agents-icon"><Bot size={24}/></span><div><h2>Worker access</h2>
-    <p className="muted">Each worker signs requests with its own key. Grants limit what it can do, where it can act and when its access ends.</p></div></div>
+    <p className="muted">Each worker signs requests with its own ML-DSA-65 key. Grants limit what it can do, where it can act and when its access ends.</p></div></div>
     <details><summary>Connect a machine</summary>
      <div className="stack agents-line">
       <p>Generate a key on the machine that will run the worker. Keep the private key file on that machine.<code>zweb-node keygen "$HOME/.zweb-worker-key.json"</code></p>
@@ -169,7 +171,7 @@ function Directory({state,workspace,user,send}:DirectoryProps){
      {mode==='grant'&&<div hidden={!!packet}>
       <form key={formKey} className="stack" onSubmit={prepare}>
        <label className="agents-label">Worker name<input required name="name" maxLength={80}/></label>
-       <label className="agents-label">Compressed P-256 public key<input required name="publicKey" autoComplete="off" spellCheck={false} pattern="0[23][a-fA-F0-9]{64}" title="66 hexadecimal characters starting with 02 or 03" maxLength={66}/></label>
+       <label className="agents-label">ML-DSA-65 public key<input required name="publicKey" autoComplete="off" autoCapitalize="none" spellCheck={false} placeholder="Paste the worker public key" title="2,603 unpadded base64url characters" maxLength={2603}/></label>
        <label className="agents-label">Worker type<select name="kind" disabled={!!parent} defaultValue={parent?.kind??'agent'}><option value="agent">Agent</option><option value="system">System</option></select></label>
        {parent?<p>Inherits {parent.name}’s controller {person(parent.controller)} and provider {parent.provider}.</p>:<>
          <label className="agents-label">Accountable controller<select name="controller" required defaultValue=""><option disabled value="">Choose a member</option>{members.map(m=><option key={m.id} value={m.id}>{m.name} · {m.id.slice(0,8)}</option>)}</select></label>
@@ -189,7 +191,7 @@ function Directory({state,workspace,user,send}:DirectoryProps){
      </div>}
      {packet&&<>
       <h3>{packet.type==='delegate.grant'?packet.name:current?.name}</h3>
-      {packet.type==='delegate.grant'?<><p>Confirm the public key and scope with the operator before granting access.</p>{fields(packet)}</>:<>
+      {packet.type==='delegate.grant'?<><p>Confirm the machine ID and scope with the operator before granting access.</p><code>{machineId(packet.publicKey)}</code>{fields(packet)}</>:<>
         <p className="agents-warning">This blocks further use of this grant and any grants derived from it. Check outstanding leases and uncertain actions before reassigning work.</p>
         {current&&fields(current)}
       </>}

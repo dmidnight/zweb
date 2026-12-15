@@ -10,7 +10,9 @@ type Offer={asset:string,scheme:string,network:string,payTo:string,amount:string
 type Challenge={x402Version:number,accepts:[Offer],resource:{url:string}}
 type Order={id:string,status:'open'|'pending'|'expired',transaction?:string,required:Challenge,expiresAt:string}
 type Grant={token:string,renewUrl:string,cycles:number,plan:Plan,expiresAt:string}
+type SelfHosted={storageMode:'self-hosted',usedBytes:number,quotaBytes:null,lastReceipt:object|null}
 type LeaseState={
+  storageMode:'hosted',usedBytes:number,
   active:boolean,quotaBytes:number,freeBytes:number,expiresAt:string|null,
   plan:Plan|null,order:Order|null,expiredOrder?:Order|null,lastReceipt:object|null,
   renewal:{remaining:number,expiresAt:string,amount:string}|null
@@ -42,7 +44,8 @@ function terms(o:Order,p:Plan|null){
 }
 
 export default function Lease({user}:{user:{id:string}}){
-  const [data,set]=useState<LeaseState>()
+  const [storage,set]=useState<LeaseState|SelfHosted>()
+  const data=storage?.storageMode==='hosted'?storage:undefined
   const [error,fail]=useState('')
   const [notice,tell]=useState('')
   const [busy,wait]=useState(false)
@@ -53,15 +56,29 @@ export default function Lease({user}:{user:{id:string}}){
   const generation=useRef(0)
   async function load(){
     const rev=++generation.current
-    const state:LeaseState=await api(base+'status')
-    if(rev===generation.current){set(state);tick(Date.now())}
+    const state:LeaseState|SelfHosted=await api(base+'status')
+    if(rev!==generation.current)return
+    if(!state||!Number.isSafeInteger(state.usedBytes)||state.usedBytes<0||
+       !(state.storageMode==='self-hosted'&&state.quotaBytes===null||
+         state.storageMode==='hosted'&&Number.isSafeInteger(state.quotaBytes)&&state.quotaBytes>=0)){
+      set(undefined)
+      throw Error('Could not verify the storage settings for this node.')
+    }
+    if(state.storageMode==='self-hosted'){saveGrant(undefined);tell('')}
+    set(state)
+    tick(Date.now())
   }
   useEffect(()=>{
     let active=true
+    set(undefined);saveGrant(undefined);fail('');tell('')
     load().catch(e=>{if(active)fail(errorMessage(e))})
-    const timer=setInterval(()=>tick(Date.now()),1000)
-    return ()=>{active=false;generation.current++;clearInterval(timer)}
+    return ()=>{active=false;generation.current++}
   },[user.id])
+  useEffect(()=>{
+    if(!data)return
+    const timer=setInterval(()=>tick(Date.now()),1000)
+    return ()=>clearInterval(timer)
+  },[data])
   async function run(task:()=>Promise<void>){
     if(locked.current)return
     locked.current=true
@@ -106,26 +123,40 @@ export default function Lease({user}:{user:{id:string}}){
   const authorized=!!renewal&&renewal.remaining>0&&Date.parse(renewal.expiresAt)>clock
   return <div className="stack lease">
     <div className="page-head">
-      <div><div className="eyebrow">Personal wallet</div><h1>Storage lease</h1></div>
-      <div className="row"><a href="#/storage">My records</a><button className="btn small" disabled={busy} onClick={()=>run(load)}><RefreshCw size={15}/>Refresh lease</button></div>
+      <div><div className="eyebrow">Personal wallet</div><h1>Storage plan</h1></div>
+      <div className="row"><a href="#/storage">My files</a><button className="btn small" disabled={busy} onClick={()=>run(load)}><RefreshCw size={15}/>Refresh usage</button></div>
     </div>
     {error&&<p role="alert">{error}</p>}
     {notice&&<p role="status">{notice}</p>}
-    {!data&&!error&&<p role="status">Checking storage allowance…</p>}
+    {!storage&&!error&&<p role="status">Checking storage…</p>}
+    {storage?.storageMode==='self-hosted'&&<section className="card stack">
+      <div className="page-head"><h2><HardDrive size={20}/> Your storage node</h2>
+        <span className="badge on">Self-hosted</span>
+      </div>
+      <div className="lease-grid">
+        <div><small>Encrypted data stored</small><strong>{size(storage.usedBytes)}</strong></div>
+        <div><small>Capacity</small><strong>Available disk space</strong></div>
+        <div><small>Node</small><strong>{location.host}</strong></div>
+      </div>
+      <p>You run this node. Zweb sets no account quota or expiration date. Keep enough disk space available for your files and backups.</p>
+      {storage.lastReceipt&&<details><summary>Previous payment receipt</summary><pre>{JSON.stringify(storage.lastReceipt,null,2)}</pre></details>}
+    </section>}
     {data&&<>
       <section className="card stack">
         <div className="page-head"><h2><HardDrive size={20}/> Storage allowance</h2>
           <span className={'badge'+(active?' on':'')}>{active?'Lease active':data.expiresAt?'Lease expired':'Free storage'}</span>
         </div>
         <div className="lease-grid">
+          <div><small>Encrypted data stored</small><strong>{size(data.usedBytes)}</strong></div>
           <div><small>Current capacity</small><strong>{size(active?data.quotaBytes:data.freeBytes)}</strong></div>
-          <div><small>Free allowance</small><strong>{size(data.freeBytes)}</strong></div>
-          <div><small>{active?'Paid through':'Last expiry'}</small><strong>{data.expiresAt?date(data.expiresAt):'No prior lease'}</strong></div>
+          {active&&<div><small>Free allowance</small><strong>{size(data.freeBytes)}</strong></div>}
+          {data.expiresAt&&<div><small>{active?'Paid through':'Last expiry'}</small><strong>{date(data.expiresAt)}</strong></div>}
         </div>
-        <p>When the lease expires, the free allowance applies. You can still download and delete existing records. If you are over the limit, renew or free up space before uploading more.</p>
+        {active?<p>After expiry, your free allowance applies. You can still download and delete files. If you exceed the allowance, renew or free up space before uploading more.</p>:
+          <p>Your provider includes {size(data.freeBytes)} of storage. You can still download and delete files if you exceed this allowance.</p>}
         {data.lastReceipt&&<details><summary>Latest payment receipt</summary><pre>{JSON.stringify(data.lastReceipt,null,2)}</pre></details>}
       </section>
-      <section className="card stack">
+      {(supported(plan)||data.expiresAt)&&<section className="card stack">
         <div className="page-head"><h2><Clock3 size={19}/> Prepaid capacity</h2><span className="badge">x402 · Shielded ZEC</span></div>
         {supported(plan)?<>
           <div><h3>{size(plan.bytes)} total · {zec(plan.amount)} ZEC per {plan.days} {plan.days===1?'day':'days'}</h3>
@@ -139,7 +170,7 @@ export default function Lease({user}:{user:{id:string}}){
             <p>{authorized?'An agent can request renewals. Revoke its access before ordering manually.':'Your passkey requests a quote. You authorize each payment separately in a Zcash wallet.'}</p>
           </div>}
         </>:<p>The provider has not enabled a supported shielded payment plan. Check back later or use your free allowance.</p>}
-      </section>
+      </section>}
       {order&&<section className="card stack">
         <div className="page-head"><h2><Wallet size={19}/> Lease invoice</h2><span className="badge">{pending?'Pending':expired?'Expired':'Open'}</span></div>
         <code>{order.id}</code>
@@ -170,7 +201,7 @@ export default function Lease({user}:{user:{id:string}}){
           </form>
         </>:<p role="alert">Invoice unavailable or terms changed. Contact the provider if you already paid.</p>}
       </section>}
-      <section className="card stack">
+      {(authorized||supported(plan))&&<section className="card stack">
         <h2><Bot size={20}/> Recurring renewals</h2>
         {authorized?<><h3>{renewal.remaining} {renewal.remaining===1?'period':'periods'} remaining · Grant expires {date(renewal.expiresAt)}</h3>
           <p>{zec(renewal.amount)} ZEC per period, plus network fees. Revoking access stops further requests. An existing invoice or a payment already sent may still settle.</p>
@@ -197,7 +228,7 @@ export default function Lease({user}:{user:{id:string}}){
           <div><button className="btn" disabled={busy||!valid||open}>Authorize agent</button></div>
           {open&&<p>Finish the current invoice before authorizing an agent.</p>}
         </form>:<p>Renewal delegation requires an active payment plan.</p>}
-      </section>
+      </section>}
     </>}
   </div>
 }

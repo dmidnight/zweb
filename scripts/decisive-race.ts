@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import {setTimeout as sleep} from 'node:timers/promises'
 import {randomUUID} from 'node:crypto'
-import {hash,signRequest,type Fields,type Ticket,type Wallet,type Send} from './decisive-client.ts'
+import {hash,signRequest,newSecret,publicKey as signingPublicKey,type Fields,type Ticket,type Wallet,type Send} from './decisive-client.ts'
 import type {Book} from '../packages/kernel/index.ts'
 import type {LiveState} from '../packages/kernel/live.ts'
 type LiveBook=Book<LiveState>
@@ -12,8 +12,8 @@ export async function race(owner:Wallet,before:LiveBook,cmd:Fields){
   const {realm,head}=before
   async function prepare(inputs:Request[]){
     // Collect challenges first. Their lifetime exceeds the 60s throttle window.
-    // Each submission, even an idempotent retry, needs its own passkey assertion.
-    const pending=[]
+    // Every retry needs a fresh passkey assertion and device signature.
+    const pending:Ticket[]=[]
     for(const input of inputs){
       const digest=hash(['web5.command.v1',path,input])
       for(;;){
@@ -29,7 +29,7 @@ export async function race(owner:Wallet,before:LiveBook,cmd:Fields){
     }
     const requests=[]
     for(const [i,ticket] of pending.entries()){
-      const {approvalId}=await owner.post('/api/auth/approve/verify',owner.credential(ticket as Ticket))
+      const {approvalId}=await owner.post('/api/auth/approve/verify',owner.credential('approve',ticket))
       requests.push({...inputs[i],approvalId})
     }
     return requests
@@ -53,21 +53,22 @@ export async function race(owner:Wallet,before:LiveBook,cmd:Fields){
   assert.deepEqual(before.state.work,book.state.work)
   console.log('Single winner and 99 rejected competitors. Requesting retry approvals.')
   const changed={...winner,head:book.head,cmd:{...winner.cmd,evidence:'Changed after approval'}}
-  const retries=await prepare([...Array(100).fill(winner),changed])
-  const conflict=retries.pop()
-  for(const request of retries){
+  // Retries are sequential. Request each challenge just in time so approvals
+  // never sit behind a full batch of journal replays or a throttle window.
+  for(let i=0;i<100;i++){
+    const [request]=await prepare([winner])
     const again=await owner.post(path,request)
     assert.deepEqual(again.book,book)
   }
-  await assert.rejects(owner.post(path,conflict!),/409 Request ID conflict/i)
+  const [conflict]=await prepare([changed])
+  await assert.rejects(owner.post(path,conflict),/409 Request ID conflict/i)
   assert.deepEqual((await owner.post('/api/org/read',{realm})).book,book)
   return {book,race:{contenders:100,conflicts:99,winner:winner.id,head:book.head,retries:100,alteredBytesRejected:true,effect:effects[0].id}}
 }
 
 export async function reserveRace({owner,controller,send,read,origin,client}:{owner:Wallet,controller:Wallet,send:Send,read:()=>LiveBook,origin:string,client:typeof import('./decisive-client.ts').client}){
-  const {p256}=await import('@noble/curves/p256')
-  const secret=Buffer.from(p256.utils.randomPrivateKey()).toString('hex')
-  const publicKey=Buffer.from(p256.getPublicKey(secret,true)).toString('hex')
+  const secret=newSecret()
+  const publicKey=signingPublicKey(secret)
   const actor='machine:'+hash(publicKey).slice(7)
   const provider='acceptance-provider'
   await send(owner,{type:'work.create',title:'Release quality',objective:'Prevent repeat defects',budget:100,metric:'Reopened defects'})

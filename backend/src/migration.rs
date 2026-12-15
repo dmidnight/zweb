@@ -23,7 +23,7 @@ fn source(state: &V, process: &str) -> Result<V> {
         .unwrap_or("standard");
     Ok(
         json!({"definition":designer::compile(definition)?,"packet":release["packet"],
-        "firstParty":release["firstParty"]==true,"level":level,"suite":"ES256"}),
+        "firstParty":release["firstParty"]==true,"level":level,"suite":"ML-DSA-65"}),
     )
 }
 
@@ -38,7 +38,7 @@ pub fn inspect(file: &V, pin: &str, realm: &str) -> Result<V> {
     let key = &file["publicKey"];
     let event = &file["event"];
     require(
-        hash(key) == pin && key["kty"] == "EC" && key["crv"] == "P-256" && key.get("d").is_none(),
+        hash(key) == pin && key == &public_jwk(key) && valid_ml_dsa(key),
         "Expected the independently trusted signing key.",
     )?;
     let body = &event["body"];
@@ -47,7 +47,7 @@ pub fn inspect(file: &V, pin: &str, realm: &str) -> Result<V> {
         !realm.is_empty()
             && body["realm"] == realm
             && cmd["profile"] == "web5.definition/1"
-            && cmd["suite"] == "ES256"
+            && cmd["suite"] == "ML-DSA-65"
             && cmd["type"] == "migration.export",
         "Unexpected realm or package suite.",
     )?;
@@ -57,7 +57,7 @@ pub fn inspect(file: &V, pin: &str, realm: &str) -> Result<V> {
     )?;
     require(
         event["digest"] == hash(body)
-            && verify_es256(key, canonical(body).as_bytes(), text(&event["signature"])),
+            && verify_ml_dsa(key, canonical(body).as_bytes(), text(&event["signature"])),
         "Package signature failed.",
     )?;
     let request = json!(["web5.command.v1","/api/org/command",{
@@ -66,7 +66,8 @@ pub fn inspect(file: &V, pin: &str, realm: &str) -> Result<V> {
     require(
         proof["userId"] == body["actor"]
             && proof["type"] == "web5.approve.v1"
-            && proof["digest"] == hash(&request),
+            && proof["digest"] == hash(&request)
+            && crate::auth::verify_device_receipt(proof).is_ok(),
         "Package approval does not match the exported source.",
     )?;
     require(
@@ -394,7 +395,7 @@ mod tests {
         // and the state after one signed step must replay across implementations.
         assert_eq!(
             hash(&plan),
-            "sha256:fae02cede67baf6d9270c025ee96b554b58a8f65e9b95bfc2e975066b543e172"
+            "sha256:c3f6c384b003de086376b2eba92d88098dde1cdf7f024a1e454b0ca8d8147996"
         );
         assert_eq!(plan["rows"][0]["retained"], json!(["draft"]));
         assert_eq!(plan["rows"][0]["invalidated"], json!(["check"]));
@@ -411,7 +412,7 @@ mod tests {
         apply(&mut s, &cmd, &ctx("first", 1))?;
         assert_eq!(
             hash(&s),
-            "sha256:35db40f07c6778b706bc781a2d8b707df012ea1f23cc7bda8ee5d6df1173cdac"
+            "sha256:e5b4c0dad4025be44fc0aa9ffa9da51f342134d29c344592c88797cfa1219fc3"
         );
         assert_eq!(s["cases"]["items"][0]["lock"], plan["target"]);
         assert!(s["cases"]["items"][0]["facts"].get("check").is_none());
@@ -437,10 +438,11 @@ mod tests {
         let key = public_jwk(&secret);
         let pin = hash(&key);
         let request = json!(["web5.command.v1","/api/org/command",{"realm":"source","head":"old","id":"export","cmd":command}]);
-        let mut body = json!({"command":command,"realm":"source","previous":"old","id":"export","actor":"publisher","signingKid":pin,
-            "proof":{"type":"web5.approve.v1","userId":"publisher","digest":hash(&request)}});
+        let actor = token(32);
+        let proof = crate::auth::tests::signed_approval(&actor, &hash(&request));
+        let mut body = json!({"command":command,"realm":"source","previous":"old","id":"export","actor":actor,"signingKid":pin,"proof":proof});
         let sign = |b: &V| -> Result<V> {
-            let signature = sign_es256(&secret, canonical(b).as_bytes())?;
+            let signature = sign_ml_dsa(&secret, canonical(b).as_bytes())?;
             Ok(json!({"publicKey":key,"event":{"body":b,"digest":hash(b),"signature":signature}}))
         };
         let mut package = sign(&body)?;
@@ -449,6 +451,13 @@ mod tests {
         assert!(inspect(&package, "bad", "source").is_err());
         package["event"]["body"]["command"]["level"] = json!("formal");
         assert!(inspect(&package, &pin, "source").is_err());
+        // Even the pinned service cannot strip the device signature.
+        let mut stripped = body.clone();
+        stripped["proof"]["deviceSignature"] = V::Null;
+        assert!(inspect(&sign(&stripped)?, &pin, "source").is_err());
+        let mut unknown_suite = body.clone();
+        unknown_suite["command"]["suite"] = json!("unsupported");
+        assert!(inspect(&sign(&unknown_suite)?, &pin, "source").is_err());
         body["proof"]["digest"] = json!("swapped");
         assert!(inspect(&sign(&body)?, &pin, "source").is_err());
         Ok(())

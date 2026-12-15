@@ -5,8 +5,19 @@ license = "MIT"
 version = "0.1.0"
 publish = false
 
+# The offline treasury ceremony reuses the authenticated envelope without
+# importing a second Zcash stack alongside the pinned spending libraries.
+[features]
+default = ["payments"]
+payments = ["dep:zcash_address", "dep:zcash_protocol", "dep:url", "dep:time"]
+
+[[bin]]
+name = "zweb-pay"
+path = "src/bin/zweb-pay.rs"
+required-features = ["payments"]
+
 [dependencies]
-zweb-hybrid-signature = { path = "../hybrid-signature" }
+zweb-signature = { path = "../signature" }
 serde = {version="1", features=["derive"]}
 serde_json = "1"
 hex = "0.4"
@@ -15,15 +26,11 @@ zeroize = "1.8"
 rand = "0.8"
 aes-gcm = "0.10"
 hkdf = "0.12"
-x25519-dalek="3"
-zcash_address="0.15"
-zcash_protocol="0.12"
-url="2"
-time={version="0.3",features=["parsing","formatting"]}
-web5-identity={path="../identity"}
-ed25519-dalek="3"
-base64="0.22"
+zcash_address={version="0.15",optional=true}
+zcash_protocol={version="0.12",optional=true}
+url={version="2",optional=true}
+time={version="0.3",features=["parsing","formatting"],optional=true}
 libc="0.2"
-x-wing = {version="=0.1.1",features=["getrandom","zeroize"]}
+ml-kem = {version="=0.3.8",features=["getrandom","zeroize"]}
 
 tempfile = "3"

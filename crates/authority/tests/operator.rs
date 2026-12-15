@@ -10,7 +10,7 @@ use std::{
 use zweb_authority::{
     canonical, decode,
     identity::{Checkpoint, Resolved},
-    Intent,
+    Intent, Proof,
 };
 
 struct Ceremony(tempfile::TempDir);
@@ -75,9 +75,13 @@ fn strict_secret_and_wire_handling() {
     cli.keygen("key");
     let path = cli.dir().join("key");
     let meta = fs::metadata(&path).unwrap();
-    assert_eq!(meta.len(), 64);
+    assert_eq!(meta.len(), 32);
     assert_eq!(meta.permissions().mode() & 0o777, 0o600);
     cli.reject(&["keygen", "key"]);
+    let invalid = cli.dir().join("invalid");
+    fs::copy(&path, &invalid).unwrap();
+    fs::write(&invalid, [1u8; 64]).unwrap();
+    cli.reject(&["public", "invalid"]);
     assert_eq!(
         cli.call(&["public", "key"], true),
         fs::read(cli.dir().join("key.pub")).unwrap()
@@ -86,7 +90,7 @@ fn strict_secret_and_wire_handling() {
     symlink("key", cli.dir().join("alias")).unwrap();
     cli.reject(&["public", "alias"]);
     let mut intent = Intent {
-        profile: "zweb.intent/1".into(),
+        profile: zweb_authority::INTENT_PROFILE.into(),
         purpose: "wallet.request".into(),
         network: "test".into(),
         audience: "service".into(),
@@ -109,6 +113,24 @@ fn strict_secret_and_wire_handling() {
     cli.save("sig", &["sign", "key", "input"]);
     cli.save("q", &["quorum", "1", "key.pub"]);
     cli.call(&["verify", "q", "input", "sig"], true);
+    let mut extended: Proof = decode(&fs::read(cli.dir().join("sig")).unwrap()).unwrap();
+    assert_eq!(extended.key.len(), 2 * 1952);
+    assert_eq!(extended.signature.len(), 2 * 3309);
+    extended.signature.insert_str(0, &"ab".repeat(64));
+    fs::write(cli.dir().join("extended"), canonical(&extended).unwrap()).unwrap();
+    cli.reject(&["verify", "q", "input", "extended"]);
+    extended.key.insert_str(0, &"cd".repeat(32));
+    fs::write(
+        cli.dir().join("extended.pub"),
+        canonical(&extended.key).unwrap(),
+    )
+    .unwrap();
+    cli.reject(&["quorum", "1", "extended.pub"]);
+    let mut unknown = intent.clone();
+    unknown.profile = "zweb.intent/1".into();
+    fs::write(&path_i, canonical(&unknown).unwrap()).unwrap();
+    cli.reject(&["sign", "key", "input"]);
+    cli.reject(&["verify", "q", "input", "sig"]);
     intent.epoch += 1;
     let mut changed = canonical(&intent).unwrap();
     fs::write(&path_i, &changed).unwrap();

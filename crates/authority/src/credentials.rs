@@ -30,15 +30,10 @@ pub struct Policy {
     pub status: Quorum,
 }
 
-// Prevent reusing even one component across roles or rebuilding a pair
-// from components belonging to different members.
 fn distinct<'a>(keys: impl Iterator<Item = &'a String>) -> Result<()> {
-    let (mut ed, mut ml) = (HashSet::new(), HashSet::new());
+    let mut seen = HashSet::new();
     for k in keys {
-        let Some((a, b)) = k.split_at_checked(64) else {
-            return Err("bad credential key");
-        };
-        if !ed.insert(a) || !ml.insert(b) {
+        if !seen.insert(k) {
             return Err("credential roles share key material");
         }
     }
@@ -107,7 +102,7 @@ impl Policy {
             return Err("empty credential transition");
         }
         let intent = Intent {
-            profile: "zweb.intent/1".into(),
+            profile: crate::INTENT_PROFILE.into(),
             network: self.network.clone(),
             audience: previous.clone(),
             purpose: "credentials.transition".into(),
@@ -144,7 +139,7 @@ pub struct Presentation {
 }
 
 fn holder_quorum(policy: &Policy, key: &String) -> Result<Quorum> {
-    if key.len() != zweb_hybrid_signature::PUBLIC_BYTES * 2 {
+    if key.len() != crate::PUBLIC_BYTES * 2 {
         return Err("bad holder key");
     }
     let holder = Quorum {
@@ -396,7 +391,7 @@ impl Verifier {
             return Err("too many pending age requests");
         }
         let request = Intent {
-            profile: "zweb.intent/1".into(),
+            profile: crate::INTENT_PROFILE.into(),
             network: self.policy.network.clone(),
             epoch: self.policy.epoch,
             purpose: "credentials.request".into(),
@@ -593,12 +588,12 @@ mod tests {
         other.body["fact"] = json!("CL");
         assert!(Holder::prepare(&other, &keys.policy, "service", 100).is_err());
         other.body = req.body.clone();
-        other.profile = "zweb.intent/2".into();
+        other.profile = "zweb.intent/1".into();
         assert!(Holder::prepare(&other, &keys.policy, "service", 100).is_err());
         req.body["birthDate"] = json!("withheld");
         assert!(Holder::prepare(&req, &keys.policy, "service", 100).is_err());
         let mut mixed = keys.policy.clone();
-        mixed.status.keys[0].replace_range(..64, &mixed.issuer.keys[0][..64]);
+        mixed.status.keys[0] = mixed.issuer.keys[0].clone();
         assert!(mixed.pin().is_err());
     }
 
@@ -625,13 +620,13 @@ mod tests {
     }
 
     #[test]
-    fn all_three_hybrid_signatures_are_mandatory() {
+    fn all_three_ml_dsa_signatures_are_mandatory() {
         let keys = keys(1);
         let mut v = keys.verifier();
         let request = v.request(Requirement::AttestedOver18, 100).unwrap();
         let p = keys.issue(&request);
         for role in 0..3 {
-            for remove_left in [true, false] {
+            for oversized in [true, false] {
                 let mut invalid = p.clone();
                 let proof = match role {
                     0 => &mut invalid.holder,
@@ -639,10 +634,10 @@ mod tests {
                     _ => &mut invalid.authorization.status[0],
                 };
                 let signature = &mut proof.signature;
-                if remove_left {
-                    signature.drain(..128);
+                if oversized {
+                    signature.push_str("00");
                 } else {
-                    signature.truncate(128);
+                    signature.truncate(signature.len() - 2);
                 }
                 assert!(v.consume(&request.operation, &invalid, 110).is_err());
             }

@@ -1,6 +1,6 @@
 # Federation, identity continuity and credential exchange
 
-The [federation profile](profiles.md) uses HTTPS. Mailbox, hybrid cryptography and anchoring requirements apply only to their respective profiles. Require each enabled capability end to end.
+The [federation profile](profiles.md) uses HTTPS. Mailboxes and anchoring are optional. [D36](post-quantum.md) applies to every exchange. The [implemented wallet carrier](../apps/api/FEDERATION.md) covers enrollment claims. The broader exchange and institutional trust rules below define the conformance target.
 
 ## Trust boundary
 
@@ -12,7 +12,7 @@ Keep three receipts distinct. The carrier acknowledges delivery, the peer signs 
 
 ## Portable identity
 
-The [portable identity profile](wallet-identity.md) verifies a private or mirrored key history. Federation transport and credential holder keys remain separate. The following relationship policy describes requirements for governed exchanges. Recovering a portable DID does not satisfy partner recovery policy or confer an organization role.
+Verify a [solo controller](wallet-identity.md) or [witnessed group](../crates/authority/operator.md) against an independent checkpoint. Federation transport and credential holder keys remain separate. The following relationship policy describes requirements for governed exchanges. Recovering a portable DID does not satisfy partner recovery policy or confer an organization role.
 
 A person, agent or system retains an opaque local principal ID. The authority privately maps pairwise aliases to that ID. Each peer sees a distinct alias. Bind a transport DID, signing key and encryption key separately to each relationship. Discovery may use a DHT or a signed HTTPS directory. Verify the latest binding against the trusted root and last accepted sequence before sending. An empty or stale directory never authorizes a new key.
 
@@ -22,9 +22,9 @@ Changing a DID requires copying and re-encrypting records, checking a recovery r
 
 ## Exchange profile
 
-Use the [credential marketplace](marketplace.md) to locate issuers. The shared libp2p process uses separate namespaces for KERI history and signed offers. Verify issuer keys against independent trust anchors. Public search is outside the authenticated application. For the [private age profile](private-proofs.md) a wallet presents a fresh predicate proof to obtain an identified derivative without disclosing the underlying date.
+Use the [credential marketplace](marketplace.md) to locate issuers. The shared libp2p process uses separate namespaces for identity histories and signed offers. Verify issuer keys against independent trust anchors. Public search is outside the authenticated application. The experimental [private age profile](private-proofs.md) cannot meet D36. Decline unsupported proof requests without revealing the birth date.
 
-Preserve the asynchronous applicant, issuer and provider roles from [DCX](https://github.com/TBD54566975/incubation-dcx). The following message contract is local to this project. Support [OpenID4VP](https://openid.net/specs/openid-4-verifiable-presentations-1_0-final.html) for presentation and [OpenID4VCI](https://openid.net/specs/openid-4-verifiable-credential-issuance-1_0-final.html) for issuance through adapters. Use [VC 2.0](https://www.w3.org/TR/vc-data-model-2.0/) with [JOSE proofs](https://www.w3.org/TR/vc-jose-cose/) for portable outputs. Preserve original signed bytes for verification. Never treat a presentation as a local event.
+Preserve the asynchronous applicant, issuer and provider roles from [DCX](https://github.com/TBD54566975/incubation-dcx). The following message contract is local to this project. Support [OpenID4VP](https://openid.net/specs/openid-4-verifiable-presentations-1_0-final.html) for presentation and [OpenID4VCI](https://openid.net/specs/openid-4-verifiable-credential-issuance-1_0-final.html) for issuance through adapters. Use [VC 2.0](https://www.w3.org/TR/vc-data-model-2.0/) with [JOSE proofs](https://www.w3.org/TR/vc-jose-cose/) for portable outputs. Preserve original signed bytes for verification. An external format cannot bypass the required verification suite. Reject an incompatible proof without converting it to a local assertion. Never treat a presentation as a local event.
 
 1. **Offer.** Publish a signed manifest naming required predicates, accepted issuers, subject and holder relationships, freshness, price in minor units and currency, retention, output schema, validity semantics, reply deadline and policy version. An amendment gets a new digest.
 2. **Challenge.** The issuer signs a single-use random 256-bit nonce bound to the exchange ID, offer digest, audience, authorized reply key and expiry. The wallet previews disclosed fields, recipient, purpose and cost. Record consent or the exact delegated grant. Prefer a narrower issuer assertion when selective disclosure is unavailable. Decline if that would still exceed policy.
@@ -43,13 +43,15 @@ An issuer may price fulfillment through [x402 v2](https://github.com/x402-founda
 
 The wallet’s [custom Ironwood ZEC profile](../apps/api/X402.md) and [one-order agent](../apps/api/PAY-AGENT.md) implement the restricted issuer-local path. Test authorization substitution, payment races, expired delegation, Zakura outage, repeated retrieval, revocation and issuer recovery. The issuer uses a dedicated incoming viewing key in a separate process. Clients must support the custom exact-zec scheme. Transparent transfers and custodial token settlement are excluded.
 
-The NU7 profile requires the [Ironwood bundle](https://docs.rs/zcash_primitives/latest/zcash_primitives/transaction/struct.TransactionData.html#method.ironwood_bundle) for the payment output. Ironwood uses the Orchard protocol and receiver encoding. A valid address alone cannot establish which pool received a note. Verify the transaction ID, canonical block, required depth and one decrypted note for the order’s unique receiver and exact amount. Reject a matching output confined to the legacy pool. Test both a displaced block and a wrong-pool payment. No personal data is required in a memo.
+The NU7 profile requires the [Ironwood bundle](https://docs.rs/zcash_primitives/latest/zcash_primitives/transaction/struct.TransactionData.html#method.ironwood_bundle) for the payment output. Ironwood uses the Orchard protocol and receiver encoding. A valid address alone cannot establish which pool received a note. Verify the transaction ID, canonical block, required depth and one decrypted note for the order’s unique receiver and exact amount. Reject a matching output confined to the Orchard pool. Test both a displaced block and a wrong-pool payment. No personal data is required in a memo.
 
 Reserve Tachyon for a future versioned payment profile. Require an activated network protocol, supported wallet and receiver implementations, independent test vectors and a governed migration before enabling it. Preserve the original verification rules for outstanding orders.
 
 ## Wire and privacy rules
 
-Every exchange message carries profile, kind, random exchange and message IDs, sender and audience aliases, offer digest, issued and expiry times, preceding message digest and typed body. Use null for the opening predecessor. Sign [canonical JSON](https://www.rfc-editor.org/rfc/rfc8785) with [JWS](https://www.rfc-editor.org/rfc/rfc7515) ES256, protected type and key ID. Use the domain-separated SHA-256 digest rule in the [protocol](protocol.md) for project messages. Preserve third-party formats unchanged. Seal signed private messages to the audience using [HPKE](https://www.rfc-editor.org/rfc/rfc9180) base mode with X25519, HKDF-SHA256 and AES-256-GCM. Bind profile and recipient key ID as associated data. Verify sender signature after decryption.
+The wallet carrier uses `zweb.federation/1`. Each pinned root certifies the transport signing key and recipient key at the active sequence. A compact ML-DSA-65 JWS binds the exact message type and key identifier. Require an `AKP` public signing key and separate ML-KEM-768 recipient key. Each encrypted direction uses fresh encapsulation, HKDF-SHA384 and AES-256-GCM. Bind the direction, recipient origin, root pin, alias, DID, sequence, key, encapsulation, nonce and envelope profile. Authenticate the signed body after opening and match the reply to the request digest. The service can read admitted claims. Its stable alias can link relationships.
+
+The full exchange additionally requires profile, kind, random exchange and message IDs, sender and audience aliases, offer digest, issued and expiry times, preceding message digest and typed body. Use null for the opening predecessor. Use the domain-separated digest rules in the [protocol](protocol.md) for project messages. Preserve third-party formats unchanged. Reject peers that cannot satisfy the required profile.
 
 Deliver over HTTPS or an optional [Enbox](https://github.com/enboxorg/enbox) encrypted mailbox. Use random record identifiers, generic paths and no business tags. Providers can still observe sizes, routing and timing. Restrict reply endpoints to enrolled destinations. Keep claims, challenge material and bearer tokens out of logs and indexes. Expire private payloads under retention policy, preserving allowed decision commitments and holds.
 
@@ -57,7 +59,7 @@ Deduplicate by partner, exchange and message ID. Return the stored receipt for i
 
 ## Long-term verification
 
-Pin suite policy by epoch. A dual-signature profile requires ES256 and [ML-DSA-65](https://csrc.nist.gov/pubs/fips/204/final) over the same domain-bound bytes, with both key IDs and suites covered. Require a reviewed hybrid key establishment profile incorporating [ML-KEM-768](https://csrc.nist.gov/pubs/fips/203/final) when confidentiality policy demands it. Block incompatible peers without downgrade. Rewrap recoverable keys and reseal historical checkpoints before retiring suites. Prior ciphertext copies remain a residual risk.
+Pin suite policy by epoch. Reject incompatible peers and any attempt to replace required signatures or recipient keys. Require verified continuity and independently witnessed checkpoints before adopting a successor suite. Rewrap recoverable keys before retiring a suite. Prior ciphertext copies remain a residual risk.
 
 Where permitted, submit only a randomized commitment to a signed checkpoint root through [OpenTimestamps](https://opentimestamps.org/). Retain the private salt, inclusion path, proof and Bitcoin block reference. Distinguish pending, confirmed under local depth policy and displaced after reorganization. A timestamp supports prior existence only. Keep independent witness receipts and block only actions explicitly requiring confirmed anchoring.
 
@@ -68,4 +70,4 @@ Where permitted, submit only a randomized commitment to a signed checkpoint root
 - Replace routing keys, replay a retired binding and present conflicting successors. Verify freeze, recovery and historical proof evaluation.
 - Remove the mailbox and verify the exported credential independently. Report unknown status separately from valid signature.
 - Withdraw a continuing input. Suspend dependent work while retaining the original snapshot and decision history.
-- Strip either required signature or simulate anchor displacement. Reject the downgraded proof and recompute only affected gates.
+- Strip a required proof, substitute a recipient key or simulate anchor displacement. Reject the downgraded proof and recompute only affected gates.

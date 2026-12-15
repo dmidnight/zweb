@@ -8,7 +8,7 @@ const SAVE: &str = "/api/portable/save";
 
 fn challenge(r: &Request, state: &V) -> String {
     canonical(&json!([
-        "web5.portable.v1",
+        "zweb.solo.save/1",
         r.origin,
         r.user["id"],
         state["did"],
@@ -23,10 +23,10 @@ fn verify_save(r: &Request) -> Result<V> {
     require(
         input.as_object().is_some_and(|m| m.len() == 4)
             && input["published"].is_boolean()
-            && input
-                .get("previous")
-                .is_some_and(|v| v.is_null() || v.is_string())
-            && text(&input["proof"]).len() == 86,
+            && input.get("previous").is_some_and(|v| {
+                v.is_null() || v.as_str().is_some_and(web5_identity::valid_digest)
+            })
+            && text(&input["proof"]).len() == web5_identity::SIGNATURE_CHARS,
         "Expected a signed portable identity update.",
     )?;
     let state = web5_identity::verify(&input["bundle"])
@@ -63,8 +63,11 @@ fn save(db: &mut V, r: &Request, state: &V) -> Result<V> {
         if record["bundle"]["did"] != *did {
             continue;
         }
+        // Detached signatures may differ over identical event bodies.
+        let known = arr(&record["bundle"]["events"]);
         check(
-            events.starts_with(arr(&record["bundle"]["events"])),
+            events.len() >= known.len()
+                && events.iter().zip(known).all(|(a, b)| a["raw"] == b["raw"]),
             409,
             "Identity history is stale or conflicts with a known event.",
         )?;
@@ -133,16 +136,8 @@ pub fn handle(r: &mut Request) -> Result<V> {
 }
 
 pub fn public(store: &Store, aid: &str) -> Result<V> {
-    check(
-        aid.len() == 44
-            && aid.starts_with('I')
-            && aid
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
-        404,
-        "Unknown identity.",
-    )?;
-    let did = format!("did:keri:{aid}");
+    check(web5_identity::valid_digest(aid), 404, "Unknown identity.")?;
+    let did = format!("{}{aid}", web5_identity::PREFIX);
     // Only verified, strictly typed public event bundles are persisted by save.
     // Keep the wallet approval and account metadata out of this projection.
     let db = store.read()?;
@@ -156,10 +151,10 @@ pub fn public(store: &Store, aid: &str) -> Result<V> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ed25519_dalek::{Signer, SigningKey};
+    use ml_dsa::{MlDsa65, Seed, Signature, Signer, SigningKey};
 
-    fn key(n: u8) -> SigningKey {
-        SigningKey::from_bytes(&[n; 32])
+    fn key(n: u8) -> web5_identity::Public {
+        web5_identity::public(&[n; 32]).unwrap()
     }
 
     fn request(store: Store, user: &str) -> Result<Request> {
@@ -187,7 +182,7 @@ mod tests {
         r.store.update(|db| {
             push(
                 &mut db["auth"]["sessions"],
-                json!({"hash":session,"userId":user,"expires":millis()+120000}),
+                json!({"hash":session,"userId":user,"expires":millis()+120000,"profile":"zweb.device/1"}),
             );
             push(&mut db["auth"]["users"], json!({"id":user}));
             Ok(())
@@ -199,9 +194,9 @@ mod tests {
         let state = web5_identity::verify(bundle).unwrap();
         r.path = SAVE.into();
         r.input = json!({"bundle":bundle,"previous":previous,"published":published});
-        r.input["proof"] = json!(b64(&key(signer)
-            .sign(challenge(r, &state).as_bytes())
-            .to_bytes()));
+        let key = SigningKey::from_seed(&Seed::from([signer; 32]));
+        let proof: Signature<MlDsa65> = key.sign(challenge(r, &state).as_bytes());
+        r.input["proof"] = json!(b64(&proof.encode()));
     }
 
     fn approve(r: &mut Request) -> Result<()> {
@@ -209,9 +204,13 @@ mod tests {
         r.approval_id = token(32);
         let cookie = r.header("cookie").split_once('=').unwrap().1;
         let session = hex::encode(sha256(cookie.as_bytes()));
-        r.store.update(|db|{
-            push(&mut db["auth"]["approvals"],json!({"session":session,"expires":millis()+120000,
-                "id":hex::encode(sha256(r.approval_id.as_bytes())),"proof":{"userId":r.user["id"],"digest":r.digest}}));
+        let receipt = crate::auth::tests::signed_approval(text(&r.user["id"]), &r.digest);
+        r.store.update(|db| {
+            push(
+                &mut db["auth"]["approvals"],
+                json!({"session":session,"expires":millis()+120000,
+                "id":hex::encode(sha256(r.approval_id.as_bytes())),"proof":receipt}),
+            );
             Ok(())
         })
     }
@@ -226,12 +225,14 @@ mod tests {
     fn mirror_requires_active_control_consent_and_a_fresh_approval() -> Result<()> {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("wallet"), "", "")?;
-        let mut r = request(store.clone(), "owner")?;
-        let mut other = request(store.clone(), "other")?;
-        let bundle = web5_identity::create(&[1; 32], &key(2).verifying_key().to_bytes()).unwrap();
+        let mut r = request(store.clone(), &token(32))?;
+        let mut other = request(store.clone(), &token(32))?;
+        let bundle = web5_identity::create(&[1; 32], &key(2)).unwrap();
         let state = web5_identity::verify(&bundle).unwrap();
         let head = &state["head"];
-        let aid = text(&bundle["did"]).strip_prefix("did:keri:").unwrap();
+        let aid = text(&bundle["did"])
+            .strip_prefix(web5_identity::PREFIX)
+            .unwrap();
         assert_eq!(list(&mut r)?, json!([]));
         prepare(&mut r, &bundle, &V::Null, false, 1);
         assert_eq!(handle(&mut r).unwrap_err().status, 403);
@@ -254,8 +255,7 @@ mod tests {
         handle(&mut r)?;
         assert_eq!(public(&store, aid)?, bundle);
 
-        let next =
-            web5_identity::rotate(&bundle, &[2; 32], &key(3).verifying_key().to_bytes()).unwrap();
+        let next = web5_identity::rotate(&bundle, &[2; 32], &key(3)).unwrap();
         prepare(&mut r, &next, head, true, 1);
         approve(&mut r)?;
         assert_eq!(handle(&mut r).unwrap_err().status, 403);
@@ -270,8 +270,7 @@ mod tests {
         prepare(&mut r, &bundle, head, true, 1);
         approve(&mut r)?;
         assert_eq!(handle(&mut r).unwrap_err().status, 409);
-        let fork =
-            web5_identity::rotate(&bundle, &[2; 32], &key(4).verifying_key().to_bytes()).unwrap();
+        let fork = web5_identity::rotate(&bundle, &[2; 32], &key(4)).unwrap();
         prepare(&mut r, &fork, head, true, 2);
         approve(&mut r)?;
         assert_eq!(handle(&mut r).unwrap_err().status, 409);

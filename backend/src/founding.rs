@@ -368,7 +368,7 @@ mod tests {
     use super::*;
     use crate::formation::joint_governance;
     fn actor(i: usize) -> V {
-        json!({"id":format!("wallet-{i}"),"name":format!("Party {i}")})
+        json!({"id":b64(&sha256(format!("wallet-{i}").as_bytes())),"name":format!("Party {i}")})
     }
     fn ref_for(d: &V) -> V {
         json!({"id":d["id"],"digest":d["digest"]})
@@ -376,9 +376,13 @@ mod tests {
     fn call(db: &mut V, i: usize, op: &str, input: &V) -> Result<V> {
         shape(op, input)?;
         let user = actor(i);
-        let proof = json!({"userId":user["id"],"type":"web5.approve.v1","publicKey":format!("key{i}"),
-     "digest":hash(&json!(["web5.command.v1",format!("/api/founding/{op}"),input]))});
-        mutate(db, &user, "https://example.invalid", op, input, &proof)
+        let digest = hash(&json!([
+            "web5.command.v1",
+            format!("/api/founding/{op}"),
+            input
+        ]));
+        let proof = crate::auth::tests::signed_approval(text(&user["id"]), &digest);
+        mutate(db, &user, "https://example.org", op, input, &proof)
     }
     fn roster(db: &mut V, collective: bool) -> Result<V> {
         let mut d = call(
@@ -456,9 +460,29 @@ mod tests {
         assert_eq!(arr(&g["collective"]["board"]).len(), 2);
         assert_eq!(arr(&g["collective"]["executives"]).len(), 2);
         assert_eq!(g["collective"]["delayHours"], 24);
-        f["consents"][1]["proof"]["publicKey"] = json!("key0");
+        let key = gen_jwk();
+        let pair = json!({"publicKey":public_jwk(&key),"privateKey":key});
+        let digest = hash(&json!([
+            "web5.command.v1",
+            "/api/founding/activate",
+            ref_for(&d)
+        ]));
+        let approval = crate::auth::tests::signed_approval(text(&actor(2)["id"]), &digest);
+        let create = |f: &V| {
+            kernel::create(
+                &pair,
+                &json!({"realm":d["id"],"user":actor(2),"name":"Civic",
+            "proof":approval,"formation":{"packet":f["packet"],"digest":f["digest"],"consents":f["consents"]}}),
+            )
+        };
+        kernel::replay(&create(&f)?)?;
+        let mut altered = f.clone();
+        altered["consents"][1]["proof"]["deviceSignature"] = json!(token(3309));
+        assert!(create(&altered).is_err());
+        let original = f["consents"][1]["proof"]["publicKey"].clone();
+        f["consents"][1]["proof"]["publicKey"] = f["consents"][0]["proof"]["publicKey"].clone();
         assert!(check_packet(&f).is_err());
-        f["consents"][1]["proof"]["publicKey"] = json!("key1");
+        f["consents"][1]["proof"]["publicKey"] = original;
         f["packet"]["appendix"] = json!("Substitution");
         f["digest"] = json!(hash(&f["packet"]));
         assert!(check_packet(&f).is_err());

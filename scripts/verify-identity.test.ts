@@ -1,25 +1,22 @@
 import {test,expect} from 'bun:test'
-import {createHash,generateKeyPairSync,sign} from 'node:crypto'
+import {createHash,randomBytes} from 'node:crypto'
+import {jwk,sign} from '../packages/pq/index.ts'
 import {verifyIdentity} from './verify-identity.ts'
 
 const alias=Buffer.alloc(32,1).toString('base64url')
 const did='did:web:localhost%3A4180:identities:'+alias
 const url='http://localhost:4180/identities/'+alias+'/did.json'
-const canonical=(value:unknown)=>JSON.stringify(value,['alg','at','crv','did','digest','kid','kind','kty','previous','proof','protocol','publicKeyJwk','successor','typ','version','x','y'])
+const canonical=(value:unknown)=>JSON.stringify(value,['alg','at','did','digest','kid','kind','kty','previous','proof','protocol','pub','publicKeyJwk','successor','typ','version'])
 const digest=(value:unknown)=>'sha256:'+createHash('sha256').update(canonical(value)).digest('hex')
 const encode=(value:unknown)=>Buffer.from(canonical(value)).toString('base64url')
 function signer(version:number){
-  const {publicKey,privateKey}=generateKeyPairSync('ec',{namedCurve:'P-256'})
+  const seed=randomBytes(32)
   const kid=did+'#key-'+version
   function jws(kind:string,statement:unknown){
-    const data=encode({alg:'ES256',kid,typ:'web5-identity+jws'})+'.'+encode({protocol:'web5.identity/1',kind,digest:digest(statement)})
-    const sig=sign('sha256',Buffer.from(data),{key:privateKey,dsaEncoding:'ieee-p1363'})
-    const order=0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n
-    const s=BigInt('0x'+sig.subarray(32).toString('hex'))
-    if(s>order/2n)Buffer.from((order-s).toString(16).padStart(64,'0'),'hex').copy(sig,32)
-    return data+'.'+sig.toString('base64url')
+    const data=encode({alg:'ML-DSA-65',kid,typ:'web5-identity+jws'})+'.'+encode({protocol:'web5.identity/1',kind,digest:digest(statement)})
+    return data+'.'+Buffer.from(sign(seed,Buffer.from(data))).toString('base64url')
   }
-  return {kid,publicKeyJwk:publicKey.export({format:'jwk'}),jws}
+  return {kid,publicKeyJwk:jwk(seed),jws}
 }
 const first=signer(1),next=signer(2)
 function entry(key:ReturnType<typeof signer>,version:number,previous:string|null,prior?:ReturnType<typeof signer>){
@@ -57,4 +54,14 @@ test('reject substituted resolution metadata or older document',()=>{
   const latest=snapshot(root,rotated)
   expect(()=>verifyIdentity({...latest,document:snapshot(root).document})).toThrow(/Document/)
   expect(()=>verifyIdentity({...latest,url:'https://example.com/'})).toThrow(/metadata/)
+})
+
+test('reject untrusted algorithms, malformed public keys and embedded signing material',()=>{
+  for(const change of [{alg:'ES256'},{pub:first.publicKeyJwk.pub+'='},{priv:'secret'},{kty:'EC'}]){
+    const malformed={...first,publicKeyJwk:{...first.publicKeyJwk,...change}}
+    const row=entry(malformed as typeof first,1,null)
+    expect(()=>verifyIdentity(snapshot(row))).toThrow(/public key/)
+  }
+  const proof=root.proof.split('.')
+  expect(()=>verifyIdentity(snapshot({...root,proof:encode({alg:'ES256',kid:first.kid,typ:'web5-identity+jws'})+'.'+proof.slice(1).join('.')}))).toThrow(/statement/)
 })

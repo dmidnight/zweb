@@ -1,7 +1,8 @@
 #![forbid(unsafe_code)]
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-pub use zweb_hybrid_signature::Authority;
+pub use zweb_signature::{Authority, PUBLIC_BYTES, SEED_BYTES, SIGNATURE_BYTES};
+pub const INTENT_PROFILE: &str = "zweb.intent/2";
 pub type Result<T> = std::result::Result<T, &'static str>;
 #[derive(Clone, Debug, Serialize, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -29,14 +30,13 @@ pub struct Quorum {
     pub keys: Vec<String>,
     pub threshold: usize,
 }
-// keys lowercase hex full public keys. Intent profile zweb.intent/1, purpose surface.action,
+// keys lowercase hex full public keys. Intent profile zweb.intent/2, purpose surface.action,
 // challenge and operation 64 lowercase hex each. Times unix seconds, max window 600s. epoch >=1.
 // body object using only safe integer JSON. Caller supplies authoritative expected Intent.
 use rand::{RngCore, rngs::OsRng};
 use sha2::{Digest, Sha384};
 use std::collections::HashSet;
 use zeroize::Zeroizing;
-use zweb_hybrid_signature as hybrid;
 const MAX_SAFE: u64 = (1 << 53) - 1;
 pub const MAX_WIRE: usize = 32 * 1024 * 1024;
 
@@ -87,24 +87,17 @@ pub fn decode<T: serde::de::DeserializeOwned + Serialize>(bytes: &[u8]) -> Resul
 pub fn digest(value: &impl Serialize) -> Result<String> {
     Ok(hex::encode(Sha384::digest(canonical(value)?)))
 }
-pub fn seeds() -> Result<Zeroizing<[u8; 64]>> {
-    let mut buffer = Zeroizing::new([0; 64]);
-    for half in buffer.chunks_exact_mut(32) {
-        OsRng
-            .try_fill_bytes(half)
-            .map_err(|_| "entropy unavailable")?
-    }
+/// The returned 32 bytes are private ML-DSA signing material.
+pub fn seeds() -> Result<Zeroizing<[u8; SEED_BYTES]>> {
+    let mut buffer = Zeroizing::new([0; SEED_BYTES]);
+    OsRng
+        .try_fill_bytes(buffer.as_mut())
+        .map_err(|_| "entropy unavailable")?;
     Ok(buffer)
 }
 pub fn import(data: &[u8]) -> Result<Authority> {
-    if data.len() != 64 {
-        return Err("invalid seed length");
-    }
-    Authority::from_seeds(
-        Zeroizing::new(data[..32].try_into().unwrap()),
-        Zeroizing::new(data[32..].try_into().unwrap()),
-    )
-    .map_err(|_| "invalid seeds")
+    let seed = Zeroizing::new(data.try_into().map_err(|_| "invalid seed length")?);
+    Authority::from_seed(seed).map_err(|_| "invalid signing seed")
 }
 pub fn generate() -> Result<Authority> {
     import(seeds()?.as_ref())
@@ -115,7 +108,11 @@ pub fn public(key: &Authority) -> String {
 pub fn sign(key: &Authority, intent: &Intent) -> Result<Proof> {
     intent.validate(intent.issued)?;
     let sig = key
-        .sign(&intent.purpose, b"zweb.intent/1", &canonical(intent)?)
+        .sign(
+            &intent.purpose,
+            INTENT_PROFILE.as_bytes(),
+            &canonical(intent)?,
+        )
         .map_err(|_| "signing failed")?;
     Ok(Proof {
         key: public(key),
@@ -131,10 +128,15 @@ impl Intent {
     pub fn validate(&self, now: u64) -> Result<()> {
         let label =
             |s: &str| (1..=256).contains(&s.len()) && s.bytes().all(|c| c.is_ascii_graphic());
-        if self.profile != "zweb.intent/1"
+        if self.profile != INTENT_PROFILE
             || !label(&self.network)
             || !label(&self.audience)
             || self.purpose.len() > 64
+            || !self
+                .purpose
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_lowercase)
             || !self.purpose.contains('.')
             || !self.purpose.split('.').all(|p| {
                 !p.is_empty()
@@ -148,7 +150,7 @@ impl Intent {
             || now >= self.expires
             || self.expires - self.issued > 600
             || !self.body.is_object()
-            || canonical(self)?.len() > hybrid::MAX_BODY
+            || canonical(self)?.len() > zweb_signature::MAX_BODY
         {
             return Err("invalid or expired intent");
         }
@@ -160,21 +162,11 @@ impl Quorum {
         if self.threshold == 0 || self.keys.len() > 16 || self.threshold > self.keys.len() {
             return Err("invalid threshold");
         }
-        let mut classical = HashSet::new();
-        let mut lattice = HashSet::new();
+        let mut unique = HashSet::new();
         for k in &self.keys {
-            if !exact_hex(k, 2 * hybrid::PUBLIC_BYTES)
-                || !classical.insert(&k[..64])
-                || !lattice.insert(&k[64..])
-                || k[64..].bytes().all(|b| b == b'0')
-                || ed25519_dalek::VerifyingKey::try_from(
-                    hex::decode(&k[..64])
-                        .map_err(|_| "key encoding")?
-                        .as_slice(),
-                )
-                .map_or(true, |p| p.is_weak())
+            if !exact_hex(k, 2 * PUBLIC_BYTES) || k.bytes().all(|b| b == b'0') || !unique.insert(k)
             {
-                return Err("duplicate or invalid key component");
+                return Err("duplicate or invalid ML-DSA-65 key");
             }
         }
         Ok(())
@@ -190,18 +182,18 @@ impl Quorum {
         for proof in proofs {
             if !self.keys.contains(&proof.key)
                 || !used.insert(&proof.key)
-                || !exact_hex(&proof.signature, 2 * hybrid::SIGNATURE_BYTES)
+                || !exact_hex(&proof.signature, 2 * SIGNATURE_BYTES)
             {
                 return Err("unauthorized or malformed proof");
             }
-            hybrid::verify(
+            zweb_signature::verify(
                 &hex::decode(&proof.key).map_err(|_| "key encoding")?,
                 &expected.purpose,
-                b"zweb.intent/1",
+                INTENT_PROFILE.as_bytes(),
                 &body,
                 &hex::decode(&proof.signature).map_err(|_| "signature encoding")?,
             )
-            .map_err(|_| "invalid hybrid signature")?;
+            .map_err(|_| "invalid ML-DSA-65 signature")?;
         }
         Ok(())
     }
@@ -209,7 +201,7 @@ impl Quorum {
 #[cfg(test)]
 pub fn sample(purpose: &str, body: Value) -> Intent {
     Intent {
-        profile: "zweb.intent/1".into(),
+        profile: INTENT_PROFILE.into(),
         network: "test".into(),
         audience: "service".into(),
         epoch: 1,
@@ -235,7 +227,36 @@ mod tests {
         );
     }
     #[test]
-    fn each_surface_needs_both_signatures_and_exact_authority() {
+    fn only_ml_dsa65_material_and_current_intents_are_accepted() {
+        assert_eq!(seeds().unwrap().len(), 32);
+        assert!(import(&[9; 64]).is_err());
+        assert!(import(&[0; 32]).is_err());
+        let key = import(&[9; 32]).unwrap();
+        let mut quorum = Quorum {
+            keys: vec![public(&key)],
+            threshold: 1,
+        };
+        let mut intent = sample("wallet.request", serde_json::json!({}));
+        let proof = sign(&key, &intent).unwrap();
+        assert_eq!(proof.key.len(), 3904);
+        assert_eq!(proof.signature.len(), 6618);
+        let proofs = std::slice::from_ref(&proof);
+        quorum.verify(&intent, proofs, 100).unwrap();
+        assert!(
+            sample("1.request", serde_json::json!({}))
+                .validate(100)
+                .is_err()
+        );
+        intent.profile = "zweb.intent/1".into();
+        assert!(sign(&key, &intent).is_err());
+        assert!(quorum.verify(&intent, proofs, 100).is_err());
+        quorum.keys[0].insert_str(0, &"bb".repeat(32));
+        assert!(quorum.validate().is_err());
+        quorum.keys[0] = "00".repeat(PUBLIC_BYTES);
+        assert!(quorum.validate().is_err());
+    }
+    #[test]
+    fn each_surface_requires_threshold_and_exact_authority() {
         let a = generate().unwrap();
         let b = generate().unwrap();
         let q = Quorum {
@@ -258,7 +279,7 @@ mod tests {
             q.verify(&i, &ps, 100).unwrap();
             assert!(q.verify(&i, &ps, 200).is_err());
             assert!(q.verify(&i, &[ps[0].clone(), ps[0].clone()], 100).is_err());
-            for offset in [0, 128] {
+            for offset in [0, 2 * SIGNATURE_BYTES - 1] {
                 let mut bad = ps.clone();
                 let c = if bad[0].signature.as_bytes()[offset] == b'0' {
                     "1"
@@ -275,7 +296,7 @@ mod tests {
             bad.profile.push('2');
             assert!(q.verify(&bad, &ps, 100).is_err());
             let mut bad = q.clone();
-            bad.keys[0].replace_range(..64, &q.keys[1][..64]);
+            bad.keys[0] = q.keys[1].clone();
             assert!(bad.validate().is_err());
         }
     }
@@ -286,6 +307,7 @@ pub mod discovery;
 pub mod distribution;
 pub mod governance;
 pub mod identity;
+#[cfg(feature = "payments")]
 pub mod payments;
 pub mod storage;
 pub mod wallet;

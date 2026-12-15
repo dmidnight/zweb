@@ -4,7 +4,7 @@ A [provider vault](provider-vaults.md) has a named human roster, an immutable si
 
 ## Propose, approve and release
 
-All operations use authenticated JSON POST under `/api/treasury/spend/` with a fresh WebAuthn approval over the precise command. Read the current officer view from `/api/treasury/status`. Every transition returns a spend object under `spend`.
+All operations use authenticated JSON POST under `/api/treasury/spend/` with a fresh WebAuthn user verification and ML-DSA-65 device approval bound to the precise command. Read the current officer view from `/api/treasury/status`. Every transition returns a spend object under `spend`.
 
 1. A current signer submits `propose` with realm, vaultId, recipient, amount, maxFee, reason, expiryHeight and expiresAt. Use an Orchard-only mainnet Unified Address, positive decimal strings in zatoshis, a trimmed reason of 1–240 characters, an integer consensus expiry height and a UTC ISO timestamp within 24 hours. The initiating signer counts as the first approval. Check status before resubmitting an uncertain proposal. A fresh proposal is a distinct request.
 2. Other signers each call `approve` with realm, vaultId, id and digest. Compare the recipient and amount independently with the source obligation. The service requires distinct controllers, the current constitution, current appointment epochs and a live active vault. The approved package digest is `sha256:` followed by the lowercase hexadecimal SHA-256 of the canonical UTF-8 JSON package. All keys in the flat payment package sort lexically.
@@ -17,9 +17,9 @@ The ceiling is enforced per vault across all open reservations including fees, u
 
 ## Independent settlement observation
 
-Set `ZWEB_OBSERVER_JWK_FILE` to an absolute path to a trusted, read-only, regular JSON file containing exactly kty, crv, x and y for an EC P-256 public key. Use base64url without padding for coordinates. No group or world write permissions are allowed. Pin the file through an independent deployment channel. Key replacement affects future releases. Retain access to the original observer for unresolved exports.
+Set `ZWEB_OBSERVER_JWK_FILE` to an absolute path to a trusted, read-only, regular JSON file containing the [independent observer](../crates/treasury-observer/README.md) public JWK. Require exactly three fields. Set `kty` to `AKP`, `alg` to `ML-DSA-65` and `pub` to the 1,952-byte public key in unpadded base64url. No group or world write permissions are allowed. Pin the file through an independent deployment channel. Key replacement affects future releases. Retain access to the original observer for unresolved exports.
 
-The observer independently validates the exact transaction against the exported package, including source, recipient, amount, fee, expiry and return of change. It signs the following object with ES256 over canonical UTF-8 JSON.
+The observer independently validates the exact transaction against the exported package, including source, recipient, amount, fee, expiry and return of change. It signs the following object with ML-DSA-65 over canonical UTF-8 JSON.
 
 ```json
 {
@@ -30,4 +30,4 @@ The observer independently validates the exact transaction against the exported 
 }
 ```
 
-An authorized officer submits `reconcile` with realm, vaultId, id, digest, transaction, fee and signature (unpadded base64url of the 64-byte raw P-256 signature). The service verifies against the public key saved at release, checks the fee bound and independently requires a shielded transaction on the active Zcash mainnet chain, mined after handoff by expiryHeight, with configured depth of at least ten confirmations. Each txid can settle only one outgoing instruction. The receipt retains the signature and chain evidence. Shielded contents rely on the trusted observer. Inclusion alone cannot verify a hidden recipient. Monitor deep reorganizations and suspend affected custody operations during investigation. No automated reversal or release of uncertain exports is implemented.
+An authorized officer submits `reconcile` with realm, vaultId, id, digest, transaction, fee and signature (4,412 unpadded base64url characters encoding the 3,309-byte ML-DSA-65 signature). The service verifies against the public key saved at release, checks the fee bound and independently requires a shielded transaction on the active Zcash mainnet chain, mined after handoff by expiryHeight, with configured depth of at least ten confirmations. Each txid can settle only one outgoing instruction. The receipt retains the signature and chain evidence. Shielded contents rely on the trusted observer. Inclusion alone cannot verify a hidden recipient. Monitor deep reorganizations and suspend affected custody operations during investigation. No automated reversal or release of uncertain exports is implemented.

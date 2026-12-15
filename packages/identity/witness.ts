@@ -1,9 +1,9 @@
-// Detached Web5 checkpoint attestations, separate from KERI protocol receipts.
-import {ed25519} from '@noble/curves/ed25519'
+// Detached attestations of an exact single-controller event history.
+import {sign,verify as verifySignature} from '../pq/index.ts'
 import {sha256} from '@noble/hashes/sha256'
 import {verify, publicKey} from './index.ts'
 
-const domain='web5.kel.checkpoint/1'
+const domain='zweb.solo.checkpoint/1'
 const utf8=new TextEncoder()
 const encode=(v:Uint8Array)=>btoa(String.fromCharCode(...v)).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'')
 function check(condition:unknown,message:string):asserts condition {
@@ -22,9 +22,9 @@ function exact(v:unknown,fields:string[]):asserts v is Record<string,unknown>{
 function policy(keys:unknown){
   check(Array.isArray(keys) && keys.length===4 && new Set(keys).size===4,'Pin four distinct witnesses')
   return keys.map((key:unknown)=>{
-    const point=ed25519.Point.fromBytes(bytes(key),false)
-    check(!point.isSmallOrder() && point.isTorsionFree(),'Invalid witness key')
-    return encode(point.toBytes())
+    const raw=bytes(key,1952)
+    check(raw.some(Boolean),'Invalid witness key')
+    return encode(raw)
   })
 }
 export function challenge(bundle:unknown,keys:string[]){
@@ -52,7 +52,7 @@ export function signCheckpoint(bundle:unknown,request:unknown,seed:Uint8Array){
   const {keys,id}=validateRequest(bundle,request)
   const witness=publicKey(seed)
   check(keys.includes(witness),'Unpinned witness')
-  return {profile:domain,id,witness,sig:encode(ed25519.sign(message(id,witness),seed))}
+  return {profile:domain,id,witness,sig:encode(sign(seed,message(id,witness)))}
 }
 // expected is local verifier state. Never take a policy or nonce from the presenter.
 export function verifyReceipts(bundle:unknown,expected:unknown,receipts:unknown[]){
@@ -64,7 +64,7 @@ export function verifyReceipts(bundle:unknown,expected:unknown,receipts:unknown[
     const {witness,sig}=receipt
     check(receipt.profile===domain && receipt.id===id && typeof witness==='string' &&
       keys.includes(witness) && !witnesses.has(witness),'Duplicate, unrelated or untrusted witness')
-    check(ed25519.verify(bytes(sig,64),message(id,witness),bytes(witness),{zip215:false}),'Invalid checkpoint signature')
+    check(verifySignature(bytes(witness,1952),message(id,witness),bytes(sig,3309)),'Invalid checkpoint signature')
     witnesses.add(witness)
   }
   return {did,head,version,witnesses:[...witnesses],status:'witnessed' as const}

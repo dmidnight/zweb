@@ -1,5 +1,8 @@
 import {test} from 'bun:test'
 import assert from 'node:assert/strict'
+import {mkdtempSync,readFileSync,rmSync,statSync} from 'node:fs'
+import {join} from 'node:path'
+import {tmpdir} from 'node:os'
 import type {Trust} from '../../packages/designer/fragment.ts'
 import {hash,keypair} from '../../packages/kernel/index.ts'
 import {actors} from '../../packages/kernel/actors.ts'
@@ -11,6 +14,23 @@ import example from '../../examples/permit.json' with {type:'json'}
 import {check,solve,signCheck,checkTranslation} from './assurance.ts'
 import {receive} from './assurance-receive.ts'
 import {explore} from './assurance-model.ts'
+
+test('checker initialization stores a private ML-DSA seed and publishes only the matching public key',()=>{
+  const cwd=mkdtempSync(join(tmpdir(),'zweb-checker-'))
+  try{
+    const file=join(cwd,'checker.jwk')
+    const init=()=>Bun.spawnSync([process.execPath,join(import.meta.dir,'assurance.ts'),'--init',file],{cwd})
+    const created=init()
+    assert.equal(created.exitCode,0,created.stderr.toString())
+    assert.equal(statSync(file).mode&0o077,0)
+    const jwk=JSON.parse(readFileSync(file,'utf8'))
+    const {publicKey}=keypair(jwk)
+    assert.equal(publicKey.alg,'ML-DSA-65')
+    assert.deepEqual(JSON.parse(created.stdout.toString()),{publicKey,fingerprint:hash(publicKey)})
+    assert.notEqual(init().exitCode,0)
+    assert.deepEqual(JSON.parse(readFileSync(file,'utf8')),jwk)
+  }finally{rmSync(cwd,{recursive:true,force:true})}
+})
 
 function packet(level='high',permit=example){
   const target=compile(permit)
@@ -70,6 +90,8 @@ test.skipIf(!z3)('formal receiver authorizes only scoped proof checked on local 
   const report=signCheck(request,key)
   assert.equal(accept(report).manifest.level,'formal')
   assert.equal(receive(request,report,hash(key.publicKey)).verified,request.scope!.profile)
+  assert.throws(()=>receive(request,{...report,signature:report.signature+'='},hash(key.publicKey)),/signature/)
+  assert.throws(()=>receive(request,{...report,signature:keypair().sign(report.body)},hash(key.publicKey)),/signature/)
   assert.throws(()=>receive(request,report,hash('other signer')),/Untrusted/)
   type Attack={statement:string,axioms:string[],target:string,translation?:{absent:number[]}[],program:number[][],induction:{operations:string[]}}
   const attacks:((proof:Attack)=>void)[]=[p=>p.statement=hash('weaker'),p=>p.axioms.push('admit'),

@@ -5,14 +5,18 @@ import {guard as assurance} from './assurance.ts'
 import {validateDefinition} from '../cases/dispatch.ts'
 import {project} from '../cases/index.ts'
 import {hash,bytes} from '../kernel/index.ts'
-import {p256} from '@noble/curves/p256'
+import {validKey,verifyJwk} from '../pq/index.ts'
 import {sha256} from '@noble/hashes/sha256'
 
 import type {Definition, DesignerState} from './index.ts'
 import type {CaseItem,CaseState} from '../cases/index.ts'
 import type {Actor,Data} from '../types.ts'
 type Manifest=ReturnType<typeof exportCommand>
-type PackageEvent={body:{signingKid?:string,realm:string,actor:string,id:string,previous:string,command:Manifest,proof?:{userId:string,type:string,digest:string}},signature:string,digest:string}
+type Approval={
+  userId:string,type:string,digest:string,nonce:string,challenge:string,origin:string,requestId:string,
+  devicePublicKey:string,deviceSignature:string,credentialId:string,assertion:{type:string,id:string,rawId:string}
+}
+type PackageEvent={body:{signingKid?:string,realm:string,actor:string,id:string,previous:string,command:Manifest,proof?:Approval},signature:string,digest:string}
 type Package={publicKey:JsonWebKey,event:PackageEvent}
 type KeyBook={publicKey:JsonWebKey,keyHistory?:{kid:string,publicKey:JsonWebKey}[]}
 type Batch={
@@ -29,18 +33,12 @@ type Input={type:string,definition:Definition,firstParty?:boolean,file:Package,p
 type Context={hash:typeof hash,actor:Actor,id:string,now:string,policy:string,actors:Actor[]}
 function check(ok:unknown,msg:string):asserts ok {if(!ok)throw Error(msg)}
 const hex=(s:unknown)=>typeof s==='string'&&/^sha256:[a-f0-9]{64}$/.test(s)
-function decode(s:unknown,len:number){
-  check(typeof s==='string'&&/^[A-Za-z0-9_-]+$/.test(s),'Invalid package encoding')
-  const data=Uint8Array.from(atob(s.replaceAll('-','+').replaceAll('_','/')),c=>c.charCodeAt(0))
-  check(data.length===len,'Invalid package key or signature length')
-  return data
-}
 function source(state:State,process:string){
   const d=state.designer.definitions.find(d=>d.object===process)
   check(d&&process!=='process-change','Select a published business process.')
   const release=state.designer.releases.filter(r=>r.process===process).at(-1)
   const level=state.designer.drafts.find(d=>d.id===release?.draftId)?.level??'standard'
-  return {definition:compile(d),packet:release?.packet??null,firstParty:!!release?.firstParty,level,suite:'ES256'}
+  return {definition:compile(d),packet:release?.packet??null,firstParty:!!release?.firstParty,level,suite:'ML-DSA-65'}
 }
 export function exportCommand(input:unknown,process:string){
   const state=input as State
@@ -51,15 +49,29 @@ export function pack<B,E>(source:B,event:E){
   const publicKey=signingKid?book.keyHistory?.find(k=>k.kid===signingKid)?.publicKey??book.publicKey:book.publicKey
   return {publicKey,event}
 }
+// Replay the device authorization over the exact browser assertion. The
+// receiving service additionally checks WebAuthn before admitting the draft.
+function deviceApproval(proof:Approval){
+  const {userId,digest,nonce,origin,requestId,assertion,devicePublicKey,deviceSignature}=proof
+  const challenge=btoa(String.fromCharCode(...sha256(bytes(['web5.approve.v1',userId,digest,nonce]))))
+    .replaceAll('+','-').replaceAll('/','_').replaceAll('=','')
+  const message=['zweb.device/1',origin,'approve',requestId,challenge,assertion,devicePublicKey]
+  return [userId,nonce,requestId].every(id=>typeof id==='string'&&/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(id))
+    && typeof origin==='string'&&challenge===proof.challenge&&assertion?.type==='public-key'
+    && !!proof.credentialId&&proof.credentialId===assertion.id&&assertion.rawId===assertion.id
+    && verifyJwk({kty:'AKP',alg:'ML-DSA-65',pub:devicePublicKey},bytes(message),deviceSignature)
+}
 export function inspect(input:unknown,pin:string,realm:string){
   const file=input as Package
   const {publicKey:key,event}=file
-  check(hex(pin)&&hash(key)===pin&&key.kty==='EC'&&key.crv==='P-256'&&!('d' in key),'Expected the independently trusted signing key.')
+  check(hex(pin)&&hash(key)===pin&&validKey(key)&&Object.keys(key).length===3,'Expected the independently trusted signing key.')
   const b=event.body, c=b.command
-  check(realm&&b.realm===realm&&c.profile==='web5.definition/1'&&c.suite==='ES256'&&c.type==='migration.export','Unexpected realm or package suite.')
-  check(!b.signingKid||b.signingKid===pin,'Signing key does not match the exporting authority.')
-  check(hash(b)===event.digest&&p256.verify(decode(event.signature,64),sha256(bytes(b)),Uint8Array.of(4,...decode(key.x,32),...decode(key.y,32))),'Package signature failed.')
-  check(b.proof?.userId===b.actor&&b.proof.type==='web5.approve.v1'&&b.proof.digest===hash(['web5.command.v1','/api/org/command',{realm,head:b.previous,id:b.id,cmd:c}]),'Package approval does not match the exported source.')
+  check(realm&&b.realm===realm&&c.profile==='web5.definition/1'&&c.suite==='ML-DSA-65'&&c.type==='migration.export','Unexpected realm or package suite.')
+  check(b.signingKid==null||b.signingKid===pin,'Signing key does not match the exporting authority.')
+  check(hash(b)===event.digest&&verifyJwk(key,bytes(b),event.signature),'Package signature failed.')
+  check(b.proof?.userId===b.actor&&b.proof.type==='web5.approve.v1'
+    &&b.proof.digest===hash(['web5.command.v1','/api/org/command',{realm,head:b.previous,id:b.id,cmd:c}])
+    &&deviceApproval(b.proof),'Package approval does not match the exported source.')
   check(['standard','enhanced','high','formal'].includes(c.level)&&hash(compile(c.definition))===hash(c.definition)&&c.definition.object!=='process-change','Unsupported definition, assurance level or process.')
   return c
 }

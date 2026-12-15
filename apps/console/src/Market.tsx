@@ -1,6 +1,8 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react'
 import {BadgeCheck,Download,ExternalLink,Globe,Plus,RefreshCw,Search,Star} from 'lucide-react'
 import {bytes,hash} from '../../../packages/kernel/index.ts'
+import {validIssuerKey} from '../../../packages/marketplace/index.ts'
+import {verifyJwk} from '../../../packages/pq/index.ts'
 import {api,command} from './session'
 import {errorMessage} from './errors'
 import MarketPayment,{type Order,type Beneficiary,validBeneficiary} from './MarketPayment'
@@ -56,10 +58,7 @@ async function validOffer(offer:Offer){
     const url=new URL(offer.origin)
     if(url.origin!==offer.origin||offer.status!=='active'||!(Date.parse(offer.expiresAt)>Date.now()))return false
     if(offer.origin!==location.origin&&url.protocol!=='https:'&&!(url.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(url.hostname)))return false
-    if(key.kty!=='EC'||key.crv!=='P-256'||key.d||!key.x||!key.y)return false
-    const pub=await crypto.subtle.importKey('jwk',key,{name:'ECDSA',namedCurve:'P-256'},false,['verify'])
-    const sig=Uint8Array.from(atob(signature.replaceAll('-','+').replaceAll('_','/')),c=>c.charCodeAt(0))
-    return await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},pub,sig,bytes({...body,key}))
+    return validIssuerKey(offer.origin,key)&&verifyJwk(key,bytes({...body,key}),signature)
   }catch{return false}
 }
 

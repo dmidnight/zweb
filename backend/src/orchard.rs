@@ -1,6 +1,10 @@
 //! The web service never receives viewing keys or decrypted notes.
 //! The Orchard receiver in a ZIP 316 unified address receives Ironwood notes.
 use crate::common::*;
+use pasta_curves::{
+    group::{Group, GroupEncoding},
+    pallas,
+};
 use std::{
     io::{Read, Write},
     os::unix::net::UnixStream,
@@ -16,7 +20,17 @@ pub fn valid_address(address: &str) -> bool {
     let Ok((NetworkType::Main, Revision::R0, ua)) = Address::decode(address) else {
         return false;
     };
-    matches!(ua.items().as_slice(), [Receiver::Orchard(_)])
+    // ZIP 316 decodes the receiver container without validating the Orchard
+    // transmission key. After its 11-byte diversifier require a canonical
+    // nonidentity Pallas point, matching the wallet and Orchard's key decoder.
+    let items = ua.items();
+    let [Receiver::Orchard(raw)] = items.as_slice() else {
+        return false;
+    };
+    let mut compressed = [0_u8; 32];
+    compressed.copy_from_slice(&raw[11..]);
+    Option::<pallas::Point>::from(pallas::Point::from_bytes(&compressed))
+        .is_some_and(|p| !bool::from(p.is_identity()) && p.to_bytes() == compressed)
         && ua.encode(&NetworkType::Main) == address
 }
 
@@ -64,7 +78,7 @@ fn scoped(mut input: V, vault: Option<&str>) -> Result<V> {
         input["vault"] = json!(pin);
     }
     let result = query(&input)?;
-    // A legacy or misconfigured receiver must never silently use its default.
+    // A misconfigured receiver must never silently use its default.
     check(
         result.get("vault") == input.get("vault"),
         503,
@@ -96,6 +110,25 @@ pub fn verify_note(note: &V) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn valid_checksum_cannot_rescue_a_malformed_transmission_key() {
+        use zcash_address::unified::Uitem;
+        let address = |key: [u8; 32]| {
+            let mut bytes = [0; 43];
+            bytes[11..].copy_from_slice(&key);
+            Address::try_from_items(Revision::R0, vec![Uitem::Data(Receiver::Orchard(bytes))])
+                .unwrap()
+                .encode(&NetworkType::Main)
+        };
+        assert!(valid_address(&address(
+            pallas::Point::generator().to_bytes()
+        )));
+        for key in [[0; 32], [0xbb; 32], [0xff; 32]] {
+            let value = address(key);
+            assert!(Address::decode(&value).is_ok());
+            assert!(!valid_address(&value));
+        }
+    }
     #[test]
     fn accepts_only_orchard_only_mainnet() {
         let address="u1p09xfn8mkr59jkwv0newkt84fhl65yfun53sa0jwdjq25f9dfl3r08fxtpf8np0cvsmnukzknmt398yr7lm77lk2sq3lfg8wp5852c2x";

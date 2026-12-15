@@ -1,24 +1,38 @@
 # Private storage client
 
-This TypeScript module runs in Bun and secure browser contexts. The storage wire profile is specific to this project. It makes no claim of compatibility with other DWN servers.
+The [wallet file codec](drive.ts) runs in Bun and secure browser contexts. It needs an unlocked, non-extractable AES-256-GCM wallet key and the original wallet account ID. A file produces one encrypted manifest plus encrypted chunks for content over 4 KiB. Keep these records together when sending a [batch](../../docs/dwn.md#api) or exporting a file.
 
 ```ts
-import {encryptFile, recordID, decryptFile, deliveryProvider, fanout} from './index.ts'
+import {openFile, openManifest, sealFile, storedBytes} from './drive.ts'
+import {recordID, deliveryProvider, fanout} from './index.ts'
 
-const ciphertext = await encryptFile(file.name, new Uint8Array(await file.arrayBuffer()), phrase)
-const id = recordID(ciphertext)
-const bytes = Math.floor(ciphertext.length * 3 / 4)
+const records = await sealFile(walletKey, accountId, file)
+const batch = {write: records}
+const objects = records.map(ciphertext => ({
+  ciphertext,
+  id: recordID(ciphertext),
+  bytes: storedBytes(ciphertext),
+}))
 ```
 
-Ask each destination wallet for a passkey-authorized upload grant using the exact `{id, bytes}` and `/api/dwn/grant`. A grant authorizes one immutable object until expiry or revocation. Choose each destination and pin its origin, account and P-256 public key independently. Do not derive these from an unsolicited grant, a DHT announcement or a user-supplied URL. Keep bearer grants out of logs and public metadata.
+To replicate a file, ask each destination wallet for an authorized upload grant for each object's exact `{id, bytes}` at `/api/dwn/grant`. A grant authorizes one immutable object until expiry or revocation. Pin each destination's origin, account and ML-DSA-65 public key independently. Do not derive these from an unsolicited grant, a DHT announcement or a user-supplied URL. Keep bearer grants out of logs and public metadata.
 
 ```ts
-const providers = targets.map((target, i) => deliveryProvider(target, grants[i]))
-const result = await fanout(ciphertext, providers, 2)
+for (const {ciphertext, id} of objects) {
+  const providers = targets.map((target, i) => deliveryProvider(target, grants[id][i]))
+  const result = await fanout(ciphertext, providers, 2)
+  if (!result.met) throw Error('Insufficient signed acknowledgments for ' + id)
+}
 ```
 
 Run multi-origin delivery from a trusted client with network access to those nodes. Browser origin and content policies can prevent direct delivery. The wallet UI uses its own node. The SDK rejects duplicate origins or keys and counts only acknowledgments signed by the expected key and bound to the destination account and record digest. Preserve the ciphertext when retrying. A timeout leaves delivery uncertain. Retrying an identical ciphertext keeps the same ID. A signed write receipt does not prove ongoing retention or provider independence.
 
-Decrypt an exported ciphertext locally with `await decryptFile(id, ciphertext, phrase)`. Supply a previously authenticated ID if you need to detect substitution of an entire export. The result contains `name` and `bytes`. Each file requires a strong unique passphrase kept separately from the record. Neither a wallet recovery kit nor a passkey recovers a lost file passphrase. Use a trusted client build since code delivered by a compromised host can observe decryption.
+The threshold above applies per record. For complete copies on specific providers, verify that those providers signed receipts for every object. To open an export, check its manifest ID against an independently retained receipt. Use the original encryption account ID even if the ciphertext came from another provider.
 
-The envelope starts with ASCII ZDW1, a fresh 16-byte salt and a 12-byte nonce. PBKDF2-HMAC-SHA256 uses 600,000 iterations on the exact UTF-8 passphrase. AES-256-GCM authenticates the complete 32-byte header as associated data. Plaintext contains the big-endian two-byte UTF-8 filename length, filename and file bytes. Transmission uses unpadded base64url. The record ID is SHA-256 of the decoded envelope. Storage operators observe the encrypted size, upload time and account. Replicating identical ciphertext links the copies. Expired storage capacity can block new uploads. Keep independent backups.
+```ts
+if (backup.id !== expectedManifestId) throw Error('Unexpected file')
+const manifest = await openManifest(walletKey, accountId, backup.id, backup.ciphertext)
+const contents = await openFile(walletKey, accountId, manifest, async id => backup.chunks[id])
+```
+
+Keep a [wallet recovery kit](../../docs/wallet-recovery.md) and independent backups. The provider can observe the account, record types, ciphertext sizes and upload timing. Reusing identical ciphertext across providers links the copies. Use a reviewed client build since a compromised host could change the code that handles plaintext.

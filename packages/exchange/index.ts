@@ -1,7 +1,7 @@
 // Local DCX exercise. Public deterministic fixture keys intentionally convey NO
 // real trust. Never substitute user input for the fixed principals or claims.
-import { p256 } from '@noble/curves/p256'
 import { sha256 } from '@noble/hashes/sha256'
+import { jwk, sign as signBytes, verifyJwk } from '../pq/index.ts'
 
 import type {Actor, Command, Data} from '../types.ts'
 
@@ -32,32 +32,33 @@ const hex=(data:Uint8Array)=>Array.from(data,x=>x.toString(16).padStart(2,'0')).
 const canonical=(x:unknown):string=>Array.isArray(x)?'['+x.map(canonical).join(',')+']':
   record(x)?'{'+Object.keys(x).sort().map(k=>JSON.stringify(k)+':'+canonical(x[k])).join(',')+'}':JSON.stringify(x)
 const digest=(profile:string,x:unknown)=>'sha256:'+hex(sha256(bytes(profile+'\0'+canonical(x))))
-const idOf=(x:unknown)=>digest('dcx-local/1',x)
-const key=(did:string)=>sha256(bytes('PUBLIC-DEMO-ONLY/web5/'+did))
+const profile='zweb.dcx-local/1'
+const bundleProfile='zweb.demo-credential/1'
+const idOf=(x:unknown)=>digest(profile,x)
+const key=(did:string)=>sha256(bytes('PUBLIC-DEMO-ONLY/'+profile+'/'+did))
+const issuerKey={...jwk(key(issuer)),kid:issuer+'#demo'}
 const base64=(data:Uint8Array)=>btoa(String.fromCharCode(...data)).replace(/=/g,'').replace(/\+/g,'-').replace(/\//g,'_')
-const decode=(s:string)=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0))
 const encode=(x:unknown)=>base64(bytes(canonical(x)))
-const header=(did:string,type:string)=>encode({alg:'ES256',typ:type,kid:did+'#demo'})
+const header=(did:string,type:string)=>encode({alg:'ML-DSA-65',typ:type,kid:did+'#demo'})
 const plus=(iso:string,ms:number)=>new Date(Date.parse(iso)+ms).toISOString()
 function check(condition:unknown,message:string):asserts condition{if(!condition) throw Error(message)}
-const fingerprint=(did:string)=>digest('key/1',hex(p256.getPublicKey(key(did),false)))
+const fingerprint=(did:string)=>digest('key/1',jwk(key(did)))
 function sign<T>(did:string,payload:T,type='dcx+jws') {
   const h=header(did,type)
-  const signature=p256.sign(sha256(bytes(h+'.'+encode(payload))),key(did)).toCompactRawBytes()
+  const signature=signBytes(key(did),bytes(h+'.'+encode(payload)))
   return {payload,jws:h+'..'+base64(signature)}
 }
 function valid(did:string,document:unknown,type='dcx+jws'):document is Signed<Data>{
   if(!record(document)||typeof document.jws!=='string'||!record(document.payload))return false
   try{
     const [h,detached,sig,...rest]=document.jws.split('.')
-    if(rest.length!==0 || detached!=='' || h!==header(did,type) || sig.length!==86) return false
-    const raw=decode(sig)
-    return base64(raw)===sig && p256.verify(raw,sha256(bytes(h+'.'+encode(document.payload))),p256.getPublicKey(key(did)))
+    if(rest.length!==0 || detached!=='' || h!==header(did,type)) return false
+    return verifyJwk(did===issuer?issuerKey:jwk(key(did)),bytes(h+'.'+encode(document.payload)),sig)
   }catch{return false}
 }
 const inTime=(doc:Timed,now:string)=>doc.issuedAt<=now && now<doc.expires
 const offer={
-  profile:'dcx-local/1',issuer,kind:'offer',purpose:'Confirm two rental application requirements',
+  profile,issuer,kind:'offer',purpose:'Confirm two rental application requirements',
   claims:[{issuer:payroll,claim:'incomeAtLeast6000USD'},{issuer:bank,claim:'activeAccount'}],
   price:{currency:'USD',minor:0},retention:'Synthetic records remain in this local workspace.',
   output:credentialType,policy:1,validity:'Continuing for seven days unless withdrawn'
@@ -113,8 +114,12 @@ export function inspect(credential:unknown,status:unknown,now:string) {
 }
 export function exportBundle(r:Pick<ExchangeRecord,'credential'|'status'>) {
   check(r.credential,'No credential to export')
-  return {profile:'demo-credential/1',credential:r.credential,status:r.status,
-    issuerKey:{kid:issuer+'#demo',uncompressedHex:hex(p256.getPublicKey(key(issuer),false))}}
+  return {profile:bundleProfile,credential:r.credential,status:r.status,issuerKey:{...issuerKey}}
+}
+export function readBundle(data:unknown){
+  check(record(data)&&data.profile===bundleProfile&&record(data.issuerKey)&&
+    canonical(data.issuerKey)===canonical(issuerKey),'Unknown sample profile or issuer')
+  return {credential:data.credential,status:data.status}
 }
 export function apply(state:ExchangeState,cmd:Command,ctx:Context) {
   const {actor,now}=ctx

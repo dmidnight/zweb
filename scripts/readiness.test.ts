@@ -1,5 +1,5 @@
 import {test,expect} from 'bun:test'
-import {generateKeyPairSync,sign} from 'node:crypto'
+import {reviewerFixture as keys} from './review-fixture.ts'
 import {assess,verifyReview} from './readiness.ts'
 import {mandatory,sha,gateChecks} from './qualification.ts'
 
@@ -17,12 +17,11 @@ test('qualification is complete, unique, ordered and source-specific',()=>{
   for(let i=1;i<=32;i++) expect(gateChecks['A'+String(i).padStart(2,'0')].length).toBeGreaterThan(0)
 })
 test('review evidence binds gate, release, image, report, separate signer and deadline',()=>{
-  const pair = () => generateKeyPairSync('ed25519',{publicKeyEncoding:{type:'spki',format:'pem'},privateKeyEncoding:{type:'pkcs8',format:'pem'}})
-  const author=pair(), reviewer=pair()
+  const author=keys(), reviewer=keys()
   const binding={commit:source.commit,manifest:sha('manifest'),image:'sha256:'+sha('image'),report:sha('report')}
   const evidence=Buffer.from('field report')
   const bytes=Buffer.from(JSON.stringify({...binding,profile:'zweb.review/1',gate:'A09',issued:100,expires:200,decision:'approved',evidence:sha(evidence)}))
-  const signature=sign(null,bytes,reviewer.privateKey)
+  const signature=reviewer.sign(bytes)
   const check=(now=150,release=author.publicKey,gate='A09',b=binding,e=evidence)=>verifyReview(gate,b,release,reviewer.publicKey,bytes,signature,e,now)
   expect(check()).toBe(true)
   expect(check(200)).toBe(false)
@@ -36,7 +35,6 @@ test('review evidence binds gate, release, image, report, separate signer and de
 })
 
 test('settlement review also needs a recent matching runtime and canonical readbacks',()=>{
-  const keys = () => generateKeyPairSync('ed25519',{publicKeyEncoding:{type:'spki',format:'pem'},privateKeyEncoding:{type:'pkcs8',format:'pem'}})
   const publisher=keys(), reviewer=keys()
   const binding={commit:source.commit,manifest:sha('manifest'),image:'sha256:'+sha('image'),report:sha('report')}
   const now=1800000000
@@ -45,7 +43,7 @@ test('settlement review also needs a recent matching runtime and canonical readb
     const evidence=Buffer.from(JSON.stringify({profile:'zweb.settlement-recheck/1',network:'zcash:mainnet',runtime,ok:true,
       batchSha256:sha('batch'),checkedAt:new Date(now*1000).toISOString(),receipts:4,passes:2,matchingRetries:4,consecutiveLeasePeriods:2,...change}))
     const statement=Buffer.from(JSON.stringify({...binding,profile:'zweb.review/1',gate:'settlement',issued:now,expires:now+60,decision:'approved',evidence:sha(evidence)}))
-    return verifyReview('settlement',binding,publisher.publicKey,reviewer.publicKey,statement,sign(null,statement,reviewer.privateKey),evidence,now)
+    return verifyReview('settlement',binding,publisher.publicKey,reviewer.publicKey,statement,reviewer.sign(statement),evidence,now)
   }
   expect(check({})).toBe(true)
   expect(check({runtime:'different'})).toBe(false)
@@ -63,12 +61,11 @@ test('deployed asset comparison checks exact names and bytes',()=>{
 })
 
 test('operations accepts signed recovery evidence bound to the qualified build',()=>{
-  const keys=()=>generateKeyPairSync('ed25519',{publicKeyEncoding:{type:'spki',format:'pem'},privateKeyEncoding:{type:'pkcs8',format:'pem'}})
   const release=keys(), reviewer=keys()
   const binding={commit:source.commit,manifest:sha('manifest'),image:'sha256:'+sha('image'),report:sha('report')}
   const proof=Buffer.from('Fenced writer. Restored snapshot and verified signed receipts against the retained head.')
   const bytes=Buffer.from(JSON.stringify({...binding,profile:'zweb.review/1',gate:'operations',issued:100,expires:200,decision:'approved',evidence:sha(proof)}))
-  const signature=sign(null,bytes,reviewer.privateKey)
+  const signature=reviewer.sign(bytes)
   const valid=(evidence:Buffer)=>verifyReview('operations',binding,release.publicKey,reviewer.publicKey,bytes,signature,evidence,150)
   expect(valid(proof)).toBe(true)
   expect(valid(Buffer.from('different report'))).toBe(false)

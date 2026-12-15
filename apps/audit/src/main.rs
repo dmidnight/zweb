@@ -1,7 +1,7 @@
 mod graph;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
-use p256::ecdsa::{signature::Verifier, Signature, VerifyingKey};
+use ml_dsa::{EncodedVerifyingKey, MlDsa65, Signature, Verifier, VerifyingKey};
 use serde::{
     de::{Error, MapAccess, SeqAccess, Visitor},
     Deserialize, Deserializer,
@@ -115,24 +115,29 @@ fn text(v: &V) -> &str {
     v.as_str().filter(|s| !s.is_empty()).expect("expected text")
 }
 fn bytes(v: &V, n: usize) -> Vec<u8> {
-    let data = B64.decode(text(v)).expect("bad base64url");
+    let encoded = text(v);
+    assert_eq!(encoded.len(), (n * 8).div_ceil(6), "wrong encoded length");
+    let data = B64.decode(encoded).expect("bad base64url");
     assert!(data.len() == n, "wrong key or signature length");
     data
 }
-fn key(v: &V) -> VerifyingKey {
+fn key(v: &V) -> VerifyingKey<MlDsa65> {
     assert!(
-        v["kty"] == "EC" && v["crv"] == "P-256" && v.get("d").is_none(),
-        "invalid public key"
+        v.as_object().is_some_and(|jwk| jwk.len() == 3)
+            && v["kty"] == "AKP"
+            && v["alg"] == "ML-DSA-65",
+        "invalid ML-DSA-65 public key"
     );
-    VerifyingKey::from_sec1_bytes(&[vec![4], bytes(&v["x"], 32), bytes(&v["y"], 32)].concat())
-        .expect("invalid curve point")
+    let raw = bytes(&v["pub"], 1952);
+    assert!(raw.iter().any(|b| *b != 0), "zero public key");
+    let encoded = EncodedVerifyingKey::<MlDsa65>::try_from(raw.as_slice()).expect("bad key");
+    VerifyingKey::decode(&encoded)
 }
-fn verify(key: &VerifyingKey, v: &V, sig: &V) {
-    key.verify(
-        canonical(v).as_bytes(),
-        &Signature::from_slice(&bytes(sig, 64)).expect("invalid signature"),
-    )
-    .expect("signature mismatch")
+fn verify(key: &VerifyingKey<MlDsa65>, v: &V, sig: &V) {
+    let raw = bytes(sig, 3309);
+    let proof = Signature::<MlDsa65>::try_from(raw.as_slice()).expect("invalid signature");
+    key.verify(canonical(v).as_bytes(), &proof)
+        .expect("signature mismatch")
 }
 fn audit(b: &V, pin: &str, head: Option<&str>) -> V {
     assert!(
@@ -158,31 +163,24 @@ fn audit(b: &V, pin: &str, head: Option<&str>) -> V {
     }
     let realm = text(&b["realm"]);
     assert!(hash(&b["publicKey"]) == pin, "root mismatch");
-    let mut keys = vec![(pin, key(&b["publicKey"]))];
-    if let Some(h) = b.get("keyHistory") {
+    // A decoded ML-DSA key includes a large expanded matrix. Keep only the
+    // active one, even for exports containing many certified rotations.
+    let mut signer = key(&b["publicKey"]);
+    let mut signer_id = pin;
+    let mut seen_keys = HashSet::from([pin]);
+    let successors = if let Some(h) = b.get("keyHistory") {
         let chain = h.as_array().expect("missing key history");
         assert!(
-            !chain.is_empty() && chain[0]["kid"] == pin && chain[0]["publicKey"] == b["publicKey"],
+            !chain.is_empty() && chain[0] == json!({"kid":pin, "publicKey":b["publicKey"]}),
             "missing root"
         );
-        for entry in &chain[1..] {
-            let kid = text(&entry["kid"]);
-            let jwk = &entry["publicKey"];
-            assert!(
-                hash(jwk) == kid && !keys.iter().any(|k| k.0 == kid),
-                "bad rotation key"
-            );
-            let prev = keys.last().unwrap();
-            let cert = json!({"type":"web5.rotate.v1","purpose":"journal","previousKid":prev.0,"kid":kid,"publicKey":jwk});
-            let tr = &entry["transition"];
-            assert!(tr["body"] == cert, "invalid rotation");
-            verify(&prev.1, &cert, &tr["signature"]);
-            keys.push((kid, key(jwk)));
-        }
-    }
+        &chain[1..]
+    } else {
+        &[][..]
+    };
+    let mut successors = successors.iter();
     let events = b["events"].as_array().expect("missing events");
     let mut previous = V::Null;
-    let mut generation = 0;
     let mut seen = HashSet::new();
     for (i, e) in events.iter().enumerate() {
         let body = &e["body"];
@@ -213,16 +211,33 @@ fn audit(b: &V, pin: &str, head: Option<&str>) -> V {
             "noncanonical time"
         );
         let kid = body.get("signingKid").map(text).unwrap_or(pin);
-        generation += keys[generation..]
-            .iter()
-            .position(|k| k.0 == kid)
-            .expect("unknown or rolled back signer");
-        verify(&keys[generation].1, body, &e["signature"]);
+        while signer_id != kid {
+            assert!(!seen_keys.contains(kid), "rolled back signer");
+            let entry = successors.next().expect("unknown signer");
+            let next_id = text(&entry["kid"]);
+            let jwk = &entry["publicKey"];
+            assert!(
+                entry.as_object().is_some_and(|obj| obj.len() == 3)
+                    && hash(jwk) == next_id
+                    && seen_keys.insert(next_id),
+                "bad rotation key"
+            );
+            let cert = json!({"type":"web5.rotate.v1","purpose":"journal","previousKid":signer_id,"kid":next_id,"publicKey":jwk});
+            let tr = &entry["transition"];
+            assert!(
+                tr.as_object().is_some_and(|obj| obj.len() == 2) && tr["body"] == cert,
+                "invalid rotation"
+            );
+            verify(&signer, &cert, &tr["signature"]);
+            signer = key(jwk);
+            signer_id = next_id;
+        }
+        verify(&signer, body, &e["signature"]);
         previous = json!(hash(body));
         assert!(previous == e["digest"], "digest mismatch");
     }
     assert!(
-        generation + 1 == keys.len() && b["head"] == previous,
+        successors.len() == 0 && b["head"] == previous,
         "invalid head"
     );
     if let Some(h) = head {
@@ -234,7 +249,7 @@ fn audit(b: &V, pin: &str, head: Option<&str>) -> V {
     );
     let mut summary =
         json!({"realm":realm,"profile":b["profile"],"head":previous,"count":events.len()});
-    verify(&keys[generation].1, &summary, &b["seal"]);
+    verify(&signer, &summary, &b["seal"]);
     summary["root"] = json!(pin);
     summary["checkpointCompared"] = json!(head.is_some());
     summary["verified"] = json!("journal integrity and final snapshot only");
@@ -285,6 +300,27 @@ fn run() {
     };
     println!("{out}");
 }
+#[test]
+fn rejects_ambiguous_or_noncanonical_journal_keys() {
+    let raw = B64.encode([1; 1952]);
+    let mut ambiguous = raw.clone();
+    // The same decoded bytes with a nonzero unused bit in the final sextet.
+    assert_eq!(ambiguous.pop(), Some('E'));
+    ambiguous.push('F');
+    for invalid in [
+        json!({"kty":"EC","crv":"P-256","x":"AA","y":"AA"}),
+        json!({"kty":"AKP","alg":"ML-DSA-44","pub":raw}),
+        json!({"kty":"AKP","alg":"ML-DSA-65","pub":raw,"priv":"unexpected"}),
+        json!({"kty":"AKP","alg":"ML-DSA-65","pub":raw,"x":"unexpected"}),
+        json!({"kty":"AKP","alg":"ML-DSA-65","pub":B64.encode([0;1952])}),
+        json!({"kty":"AKP","alg":"ML-DSA-65","pub":ambiguous}),
+        json!({"kty":"AKP","alg":"ML-DSA-65","pub":format!("{raw}=")}),
+        json!({"kty":"AKP","alg":"ML-DSA-65","pub":B64.encode([1;1951])}),
+    ] {
+        assert!(std::panic::catch_unwind(|| key(&invalid)).is_err());
+    }
+}
+
 #[test]
 fn invalid_json() {
     for s in [

@@ -1,6 +1,6 @@
 # Signed mission worker
 
-Use a dedicated service key per worker host. The CLI performs one explicit operation at a time and has no shell, browser, payment or arbitrary tool interface. Model output is an unverified text proposal. A reviewer under a different controller must check it. A machine recommendation never counts as final human acceptance.
+Use a separate ML-DSA-65 signing key and independent journal key per worker host. The keygen command creates both and prints only the public identifier and verification key. The CLI performs one explicit operation at a time and has no shell, browser, payment or arbitrary tool interface. Model output is an unverified text proposal. A reviewer under a different controller must check it. A machine recommendation never counts as final human acceptance.
 
 ## Enroll and limit access
 
@@ -48,7 +48,7 @@ Offers reveal eligible metadata. The authority reserves the full task ceiling in
 
 One-hour leases renew every ten minutes during execution. A call is limited to 45 minutes, 32 KiB of context and 1,024 requested output tokens. The authority enforces a four-hour lease lifetime. Use `web5_mission_worker renew "$MISSION_ID" "$TASK_ID"` before expiry for an approved delay. A change of authority or a paused mission may prevent further renewals.
 
-If a completed result failed to commit, inspect current offers first. If the same lease is running with a saved result, use `web5_mission_worker recover "$MISSION_ID" "$TASK_ID"` on the original host. This authenticates the AES-GCM journal record under the machine key, checks all input bindings again and resubmits the same request identifier without calling the provider. A committed result is already pending review. A missing or corrupt result, interrupted inference, expired lease or changed assignment requires investigation. Preserve the dispatch marker. The owner reconciles cost against provider evidence after interruption or expiry. Never infer a zero charge from a timeout.
+If a completed result failed to commit, inspect current offers first. If the same lease is running with a saved result, use `web5_mission_worker recover "$MISSION_ID" "$TASK_ID"` on the original host. This authenticates the AES-256-GCM journal record under a per-attempt key derived from the independent journal key, checks all input bindings again and resubmits the same request identifier without calling the provider. A committed result is already pending review. A missing or corrupt result, interrupted inference, expired lease or changed assignment requires investigation. Preserve the dispatch marker. The owner reconciles cost against provider evidence after interruption or expiry. Never infer a zero charge from a timeout.
 
 ## OpenAI-compatible chat adapter
 

@@ -4,7 +4,7 @@
 use crate::{common::*, custody, kernel, witness};
 
 const LEASE_MS: i64 = 90_000;
-const LOCAL: &str = "organization-journal-v1";
+const LOCAL: &str = "organization-journal-ml-dsa-65";
 
 fn book<'a>(db: &'a V, realm: &str) -> &'a V {
     find(&db["organizations"], "realm", realm).unwrap_or(&V::Null)
@@ -22,7 +22,7 @@ fn signer(store: &Store, prior: &V) -> Result<V> {
     if !custody::enabled() {
         check(old.is_null(), 503, "Independent custody required.")?;
         let secret = store.read_key(LOCAL)?;
-        return Ok(json!({"publicKey":public_jwk(&secret),"privateKey":secret}));
+        return Ok(json!({"publicKey":signing_public_jwk(&secret)?,"privateKey":secret}));
     }
     let mut keys = arr(&custody::history("journal")?).to_vec();
     check(!keys.is_empty(), 503, "Missing signer history.")?;
@@ -48,12 +48,16 @@ fn signer(store: &Store, prior: &V) -> Result<V> {
             "Explicit local signing migration required.",
         )?;
         let secret = store.read_key(LOCAL)?;
-        let public = public_jwk(&secret);
-        check(public == prior["publicKey"], 503, "Missing legacy signer.")?;
+        let public = signing_public_jwk(&secret)?;
+        check(
+            public == prior["publicKey"],
+            503,
+            "Missing local journal signer.",
+        )?;
         let kid = hash(&public);
         let body = json!({"type":"web5.rotate.v1","purpose":"journal","previousKid":kid,
             "kid":keys[0]["kid"],"publicKey":keys[0]["publicKey"]});
-        let signature = sign_es256(&secret, canonical(&body).as_bytes())?;
+        let signature = sign_ml_dsa(&secret, canonical(&body).as_bytes())?;
         keys[0]["transition"] = json!({"body":body,"signature":signature});
         keys.insert(0, json!({"kid":kid,"publicKey":public}));
     }
@@ -261,8 +265,11 @@ mod tests {
             })
             .unwrap();
         let realm = uuid();
-        let options = json!({"realm":realm,"name":"First organization","user":{"id":"owner","name":"Owner"},
-            "proof":{"type":"web5.approve.v1","userId":"owner","digest":hash(&json!("intent"))}});
+        let owner = token(32);
+        let digest =
+            hash(&json!(["web5.command.v1","/api/org/create",{"name":"First organization"}]));
+        let options = json!({"realm":realm,"name":"First organization","user":{"id":owner,"name":"Owner"},
+            "proof":crate::auth::tests::signed_approval(&owner,&digest)});
         let first = update_store(&store, &realm, |_, previous, key| {
             assert!(previous.is_null());
             kernel::create(key, &options)

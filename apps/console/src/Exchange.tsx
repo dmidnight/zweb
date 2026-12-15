@@ -1,6 +1,6 @@
 import {useState} from 'react'
 import {ArrowRight, BadgeCheck, Circle, CircleCheck, Download, FileKey2, RefreshCw, ShieldCheck} from 'lucide-react'
-import {challengeDigest, exportBundle, inspect, type ExchangeRecord, type ExchangeState as ExchangeData} from '../../../packages/exchange/index.ts'
+import {challengeDigest, exportBundle, inspect, readBundle, type ExchangeRecord, type ExchangeState as ExchangeData} from '../../../packages/exchange/index.ts'
 import './exchange.css'
 
 const time = (d:string)=>new Date(d).toLocaleString([], {dateStyle:'medium',timeStyle:'short'})
@@ -58,9 +58,7 @@ export default function Exchange({state,send,navigate}:Props) {
     setFileData(null)
     try{
       if(file.size>64000)throw Error('File too large')
-      const data=JSON.parse(await file.text())
-      if(data.profile!=='demo-credential/1')throw Error('Unknown profile')
-      setFileData({invalid:false,credential:data.credential,status:data.status})
+      setFileData({invalid:false,...readBundle(JSON.parse(await file.text()))})
     }catch{setFileData({invalid:true})}
   }
   return <div className="dcx stack">
@@ -117,7 +115,7 @@ export default function Exchange({state,send,navigate}:Props) {
             {result&&r.credential&&<section className="dcx-result">
               <div className="dcx-heading"><h3><BadgeCheck size={17}/> {result.verdict}</h3>
               <button className="btn small" onClick={()=>download(r)}><Download size={15}/> Export</button></div>
-              <p>ES256 signature {result.signature?'verified':'invalid'} · Credential expires {time(r.credential.payload.validUntil)}.</p>
+              <p>ML-DSA-65 signature {result.signature?'verified':'invalid'} · Credential expires {time(r.credential.payload.validUntil)}.</p>
               {!!r.withdrawal&&<p>Payroll withdrew the supporting statement. The issuer revoked the derived claim.</p>}
               {r.stage==='issued'&&result.verdict==='Valid'&&button('applicant','Import credential',{type:'exchange.import',id:r.id},r.owner)}
               {result.verdict==='Unknown status'&&<><p><RefreshCw size={14}/> Status receipt expired. Refresh before relying on this claim.</p>

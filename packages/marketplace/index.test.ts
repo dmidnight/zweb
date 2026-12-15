@@ -1,16 +1,15 @@
 import {test,expect} from 'bun:test'
-import {p256} from '@noble/curves/p256'
+import {jwk,sign as signBytes} from '../pq/index.ts'
 import {sha256} from '@noble/hashes/sha256'
-import {authorize,catalog,discover,verifyOffer,receiptCommitment,type Issuer,type Transport} from './index.ts'
+import {authorize,catalog,discover,verifyOffer,receiptCommitment,validIssuerKey,type Issuer,type Transport} from './index.ts'
 import {bytes} from '../kernel/index.ts'
 
 const b64=(data:Uint8Array)=>Buffer.from(data).toString('base64url')
-const sk=p256.utils.randomPrivateKey()
-const pk=p256.getPublicKey(sk,false)
-const x=b64(pk.slice(1,33)),y=b64(pk.slice(33))
-const sign=(data:Uint8Array|string)=>b64(p256.sign(sha256(data),sk).toCompactRawBytes())
+const sk=crypto.getRandomValues(new Uint8Array(32))
+const pk=jwk(sk)
+const sign=(data:Uint8Array|string)=>b64(signBytes(sk,typeof data==='string'?new TextEncoder().encode(data):data))
 const origin='https://issuer.example',realm='issuer-realm'
-const key:Issuer['key']={kty:'EC',crv:'P-256',alg:'ES256',use:'sig',x,y,kid:origin+'/api/dcx/jwks#'+b64(sha256(x+'.'+y))}
+const key:Issuer['key']={...pk,use:'sig',kid:origin+'/api/dcx/jwks#'+b64(sha256(bytes(pk)))}
 const beneficiary={id:crypto.randomUUID(),receiver:'ad'.repeat(32)}
 const credentialType='EmailReceipt',filter={beneficiary,origin,realm,key,credentialType,maxAmount:'500'}
 const stamp=(seconds:number)=>new Date(Date.now()+seconds*1000).toISOString()
@@ -22,6 +21,24 @@ function signed(fields={}) {
   return {...doc,signature:sign(bytes(doc))}
 }
 const query={node:'http://localhost:4180',token:'x'.repeat(32)}
+test('only the exact pinned ML-DSA-65 issuer and canonical signatures verify',()=>{
+  const doc=signed()
+  expect(Buffer.from(key.pub,'base64url')).toHaveLength(1952)
+  expect(Buffer.from(doc.signature,'base64url')).toHaveLength(3309)
+  expect(validIssuerKey(origin,key)).toBe(true)
+  expect(validIssuerKey('https://other.example',key)).toBe(false)
+  for(const changed of [{alg:'ML-DSA-44'},{kty:'EC'},{use:'enc'},{kid:key.kid+'x'},{extra:'metadata'},
+    {pub:'broken'},{pub:key.pub+'='},{priv:b64(sk)},{...jwk(crypto.getRandomValues(new Uint8Array(32)))}]){
+    const modified={...key,...changed}
+    expect(validIssuerKey(origin,modified)).toBe(false)
+    expect(()=>verifyOffer(signed({key:modified}),filter)).toThrow()
+  }
+  const changed=Buffer.from(doc.signature,'base64url')
+  changed[0]^=1
+  for(const signature of [b64(changed),doc.signature+'=',doc.signature.slice(1),b64(new Uint8Array(64)),null]){
+    expect(()=>verifyOffer({...doc,signature},filter)).toThrow('Invalid ML-DSA-65 signature')
+  }
+})
 test('catalog and discovery verify pinned offers, recheck issuer and isolate bearer',async()=>{
   const requests:string[]=[]
   const send:Transport=async(url,opts)=>{
@@ -43,12 +60,21 @@ test('catalog and discovery verify pinned offers, recheck issuer and isolate bea
 })
 test('untrusted transport and malformed or stale listings fail closed',async()=>{
   for(const value of [{...signed(),title:'modified'},signed({status:'withdrawn'}),signed({expiresAt:stamp(-2)}),
-    signed({credentialType:'SmsReceipt'}),signed({key:{...key,x:y}}),signed({amount:'0500'}),signed({realm:'other'})]){
+    signed({credentialType:'SmsReceipt'}),signed({key:{...key,kid:'wrong'}}),signed({amount:'0500'}),signed({realm:'other'})]){
     expect(()=>verifyOffer(value,filter)).toThrow()
   }
   const send:Transport=async()=>{throw Error('Unexpected network call')}
   await expect(discover({...query,node:'https://issuer.example'},filter,send)).rejects.toThrow('Invalid pinned origin')
   await expect(catalog({...filter,origin:'http://example.com'},send)).rejects.toThrow('Invalid pinned origin')
+})
+test('catalog and discovery enforce distinct row and response budgets',async()=>{
+  const large=signed({organization:'🌏'.repeat(256),title:'🌏'.repeat(100),description:'🌏'.repeat(600)})
+  const send:Transport=async url=>Response.json({offers:url.startsWith(query.node)?Array(384).fill(large):[large]})
+  expect(Buffer.byteLength(JSON.stringify(large))*384).toBeGreaterThan(4*1024*1024)
+  expect((await discover(query,filter,send)).offers).toEqual([large])
+  await expect(discover(query,filter,async()=>Response.json({offers:Array(385).fill(null)}))).rejects.toThrow('Invalid catalog')
+  await expect(catalog(filter,async()=>Response.json({offers:Array(257).fill(null)}))).rejects.toThrow('Invalid catalog')
+  await expect(catalog(filter,async()=>new Response('x'.repeat(4*1024*1024+2048)))).rejects.toThrow('Oversize response')
 })
 const subject='urn:sha256:subject',id=crypto.randomUUID()
 const opening=b64(crypto.getRandomValues(new Uint8Array(32)))
@@ -58,12 +84,18 @@ const policy={beneficiary,origin,key,realm,credentialType,offerId:offer.id,subje
   resource:'case:123',action:'case.act',maxAgeSeconds:300,commitment}
 const grant=async()=>({...policy,revoked:false,expiresAt:stamp(10)})
 const statusUrl=origin+'/api/market/status/'+id
-const status:Transport=async url=>{
-  expect(url).toBe(statusUrl)
-  return Response.json({id,revoked:false})
+function signedStatus(opts:RequestInit,fields={},seed=sk){
+  const nonce=new Headers(opts.headers).get('X-Zweb-Nonce')
+  expect(nonce).toMatch(/^[A-Za-z0-9_-]{43}$/)
+  const doc={profile:'zweb.credential-status/1',kind:'MarketStatus',issuer:origin,id,nonce,kid:key.kid,revoked:false,...fields}
+  return {...doc,signature:b64(signBytes(seed,bytes(doc)))}
 }
-function jwt(fields={}) {
-  const head={alg:'ES256',typ:'vc+jwt',kid:key.kid}
+const status:Transport=async(url,opts)=>{
+  expect(url).toBe(statusUrl)
+  return Response.json(signedStatus(opts))
+}
+function jwt(fields={},header={}) {
+  const head={alg:'ML-DSA-65',typ:'vc+jwt',kid:key.kid,...header}
   const claims={type:['VerifiableCredential',credentialType],issuer:origin,id:'urn:uuid:'+id,
     validFrom:stamp(-60),validUntil:stamp(600),credentialStatus:{type:'MarketStatus',id:statusUrl},
     credentialSubject:{beneficiary,id:subject,realm,offerId:offer.id,evidence},...fields}
@@ -85,10 +117,47 @@ test('agent action requires pinned subject, evidence, live status and current sc
 })
 test('invalid signature, untrusted status URL or stale credential never cause a status lookup',async()=>{
   let calls=0
-  for(const doc of [jwt()+'x',jwt({validUntil:stamp(-10)}),jwt({credentialStatus:{type:'MarketStatus',id:'http://localhost'}})]){
+  for(const doc of [jwt()+'x',jwt({},{alg:'none'}),jwt({},{alg:'ML-DSA-44'}),jwt({},{jwk:key}),jwt({},{kid:'unknown'}),
+    jwt({validUntil:stamp(-10)}),jwt({credentialStatus:{type:'MarketStatus',id:'http://localhost'}})]){
     await expect(authorize(doc,policy,grant,async()=>{calls++;return Response.json({})})).rejects.toThrow()
   }
   expect(calls).toBe(0)
+})
+test('each action needs a fresh exact status signature before consulting the delegation',async()=>{
+  const credential=jwt()
+  let first:ReturnType<typeof signedStatus>|undefined
+  const replay:Transport=async(_,opts)=>{
+    if(!first)first=signedStatus(opts)
+    else expect(new Headers(opts.headers).get('X-Zweb-Nonce')).not.toBe(first.nonce)
+    return Response.json(first)
+  }
+  expect((await authorize(credential,policy,grant,replay)).id).toBe(id)
+  let lookups=0
+  const fail=async(send:Transport)=>{
+    await expect(authorize(credential,policy,async()=>{lookups++;return grant()},send)).rejects.toThrow('revoked or unknown')
+  }
+  await fail(replay)
+  for(const change of [{revoked:true},{issuer:'https://other.example'},{id:crypto.randomUUID()},{kid:'wrong'},
+    {kind:'EnrollmentStatus'},{profile:'wrong'},{nonce:undefined},{key}]){
+    await fail(async(_,opts)=>Response.json(signedStatus(opts,change)))
+  }
+  await fail(async(_,opts)=>Response.json({...signedStatus(opts,{revoked:true}),revoked:false}))
+  await fail(async(_,opts)=>Response.json({...signedStatus(opts),signature:undefined}))
+  await fail(async(_,opts)=>Response.json({...signedStatus(opts),signature:b64(new Uint8Array(3309))}))
+  expect(lookups).toBe(0)
+})
+test('only an independently pinned status key can confirm credentials after rotation',async()=>{
+  const seed=crypto.getRandomValues(new Uint8Array(32))
+  const rotated=jwk(seed)
+  const statusKey:Issuer['key']={...rotated,use:'sig',kid:origin+'/api/dcx/jwks#'+b64(sha256(bytes(rotated)))}
+  const current:Transport=async(_,opts)=>Response.json(signedStatus(opts,{kid:statusKey.kid},seed))
+  const next={...policy,statusKey}
+  expect((await authorize(jwt(),next,grant,current)).id).toBe(id)
+  await expect(authorize(jwt(),policy,grant,current)).rejects.toThrow('revoked or unknown')
+  await expect(authorize(jwt(),next,grant,status)).rejects.toThrow('revoked or unknown')
+  await expect(authorize(jwt(),next,grant,async(_,opts)=>Response.json(signedStatus(opts,{kid:statusKey.kid}))))
+    .rejects.toThrow('revoked or unknown')
+  await expect(authorize(jwt(),{...next,statusKey:{...statusKey,kid:key.kid}},grant,status)).rejects.toThrow('Untrusted status key')
 })
 
 const ageIssuer='sha256:'+'ab'.repeat(32)

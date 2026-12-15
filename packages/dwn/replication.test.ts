@@ -1,3 +1,4 @@
+import {fixtureSigner} from '../../scripts/fixture-signature.ts'
 import {test,expect} from 'bun:test'
 import {recordID} from './index.ts'
 import {recoverReplicas,type Download,type Reader} from './replication.ts'
@@ -5,13 +6,12 @@ import {recoverReplicas,type Download,type Reader} from './replication.ts'
 const ciphertext=Buffer.alloc(64,3).toString('base64url')
 const id=recordID(ciphertext)
 async function fixture(origin:string) {
-  const keys=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify'])
-  const publicKeyJwk=await crypto.subtle.exportKey('jwk',keys.publicKey)
+  const signer=fixtureSigner()
+  const publicKeyJwk={kty:'AKP',alg:'ML-DSA-65',pub:signer.publicKey} as const
   const createdAt=new Date().toISOString()
   const item={id,seq:1,bytes:64,createdAt,deleted:false}
   const body:Download['receipt']['body']={...item,origin,account:'owner',profile:'zweb.storage/1',at:createdAt}
-  const message=new TextEncoder().encode(JSON.stringify(body,Object.keys(body).sort()))
-  const signature=Buffer.from(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},keys.privateKey,message)).toString('base64url')
+  const signature=signer.sign(body)
   const row={...item,ciphertext,receipt:{body,signature,publicKeyJwk}}
   const reader:Reader={origin,account:'owner',publicKeyJwk,read:async()=>row}
   return {reader,row}

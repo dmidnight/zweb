@@ -116,7 +116,7 @@ fn verify_receipt(receipt: &V, e: &V, route: &V) -> Result<()> {
         "Invalid provider receipt.",
     )?;
     require(
-        verify_es256(
+        verify_ml_dsa(
             &route["publicKey"],
             canonical(&omit(receipt, &["signature"])).as_bytes(),
             text(&receipt["signature"]),
@@ -161,8 +161,8 @@ pub fn apply(state: &mut V, cmd: &V, ctx: &V) -> Result<bool> {
         endpoint(text(&cmd["url"]))?;
         let key = &cmd["publicKey"];
         require(
-            key.as_object().is_some_and(|o| o.len() == 4) && es256_public_key(key).is_some(),
-            "Use a public P-256 JWK with kty, crv, x and y only.",
+            key == &public_jwk(key) && valid_ml_dsa(key),
+            "Use a public ML-DSA-65 JWK with kty, alg and pub only.",
         )?;
         push(
             &mut state["dispatch"]["routes"],
@@ -455,7 +455,7 @@ pub fn cli(args: &[String]) -> Result<V> {
     let api = |op: &str, fields: &V| -> Result<V> {
         let path = format!("/api/machine/{op}");
         let body = merge(fields, &json!({"realm":config["realm"]}));
-        let signed = crate::machine::sign_request(text(&key["privateKey"]), origin, &path, &body)?;
+        let signed = crate::machine::sign_request(&key["privateKey"], origin, &path, &body)?;
         let response = client
             .post(format!("{origin}{path}"))
             .header("Origin", origin)
@@ -557,7 +557,7 @@ mod tests {
                 |row, send| {
                     assert!(!send);
                     let mut r = json!({"operation":row["operation"],"digest":hash(&row["payload"]),"outcome":"confirmed","reference":"ref"});
-                    r["signature"] = json!(sign_es256(&key, canonical(&r).as_bytes())?);
+                    r["signature"] = json!(sign_ml_dsa(&key, canonical(&r).as_bytes())?);
                     if tamper {
                         r["reference"] = json!("changed")
                     }

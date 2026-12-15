@@ -2,7 +2,6 @@
 // currency or authority. The caller must validate the application payload.
 const archiveProfile = 'zweb.wallet-archive/1'
 const shareProfile = 'zweb.wallet-part/1'
-const storageProfile = 'zweb.storage-key/1'
 const maxPayload = 2 * 1024 * 1024
 const encoder = new TextEncoder()
 const indices = [1, 2, 3] as const
@@ -141,54 +140,4 @@ export async function open(archive: unknown, shares: unknown[]): Promise<unknown
     } finally { bytes.fill(0) }
   } catch { throw Error('Unable to open this wallet archive.') }
   finally { raw.fill(0) }
-}
-
-export function newStorageSecret(): string {
-  const secret = random(32)
-  try { return encode(secret) }
-  finally { secret.fill(0) }
-}
-
-// The storage file wraps only the daily storage key. Its profile fixes the
-// algorithm and iteration count, so no untrusted KDF settings are accepted.
-async function wrappingKey(phrase:string,salt:Uint8Array<ArrayBuffer>,usage:'encrypt'|'decrypt') {
-  if (typeof phrase !== 'string' || !phrase.isWellFormed() || Array.from(phrase.trim()).length < 14) {
-    throw Error('Use a passphrase of at least 14 characters.')
-  }
-  const bytes = encoder.encode(phrase)
-  try {
-    const input = await crypto.subtle.importKey('raw',bytes,'PBKDF2',false,['deriveKey'])
-    return await crypto.subtle.deriveKey(
-      {name:'PBKDF2',hash:'SHA-256',iterations:600000,salt},input,
-      {name:'AES-GCM',length:256},false,[usage])
-  } finally { bytes.fill(0) }
-}
-
-export async function lockStorage(wallet:string,secret:string,phrase:string): Promise<unknown> {
-  check(typeof wallet === 'string' && wallet.trim().length && wallet.isWellFormed())
-  const salt = random(16)
-  const iv = random(12)
-  const raw = decode(secret,32)
-  try {
-    const key = await wrappingKey(phrase,salt,'encrypt')
-    const encrypted = await crypto.subtle.encrypt({
-      name:'AES-GCM',iv,additionalData:aad(storageProfile,wallet)
-    },key,raw)
-    return {profile:storageProfile,salt:encode(salt),iv:encode(iv),ciphertext:encode(new Uint8Array(encrypted))}
-  } finally { raw.fill(0) }
-}
-
-export async function unlockStorage(wallet:string,file:unknown,phrase:string): Promise<string> {
-  check(typeof wallet === 'string' && wallet.trim().length && wallet.isWellFormed())
-  fields(file,['profile','salt','iv','ciphertext'])
-  check(file.profile === storageProfile)
-  const salt = decode(file.salt,16)
-  const iv = decode(file.iv,12)
-  const encrypted = decode(file.ciphertext,48)
-  const key = await wrappingKey(phrase,salt,'decrypt')
-  const bytes = new Uint8Array(await crypto.subtle.decrypt({
-    name:'AES-GCM',iv,additionalData:aad(storageProfile,wallet)
-  },key,encrypted).catch(() => { throw Error('Check the wallet, storage key file and passphrase.') }))
-  try { return encode(bytes) }
-  finally { bytes.fill(0) }
 }

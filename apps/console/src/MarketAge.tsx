@@ -44,7 +44,7 @@ function Gate({applicationId,userId,refresh}:Props){
    if(accepted.status!=='eligible')throw Error()
    setVerified(true)
    await refresh().catch(()=>setError('Proof accepted. Refresh your applications to continue.'))
-  }catch{setError('Proof unavailable or rejected. Check eligibility, expiry, passphrase and application status. This tab blocks changing thresholds for a site and issuer during the UTC day.')}
+  }catch{setError('Proof unavailable or rejected. Check eligibility, expiry and application status. Open the credential with the wallet that saved it. This tab blocks changing thresholds for a site and issuer during the UTC day.')}
   finally{setBusy(false)}
  }
  return <div className="zk-view stack">
@@ -61,7 +61,7 @@ function Gate({applicationId,userId,refresh}:Props){
     </div>
     <label>Trusted age issuer fingerprint<input name="pin" required spellCheck={false} autoCapitalize="none" placeholder="sha256:…"/></label>
     <label>Age credential<input type="file" name="locked" accept=".json,application/json" required/></label>
-    <label>Credential passphrase<input name="phrase" type="password" minLength={14} maxLength={4096} required/></label>
+    <p>Your wallet opens the credential locally. Only the proof goes to the marketplace.</p>
     <div className="row">
      <button className="btn primary" type="submit">{busy?'Checking proof…':'Submit age proof'}</button>
      <button className="btn" type="button" onClick={()=>{setRequest(undefined);setError('')}}>Cancel</button>

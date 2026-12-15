@@ -154,7 +154,7 @@ mod tests {
             .as_secs();
         let policy = write(
             "policy",
-            &json!({"assurance":"HybridConsentOnly","network":"test","audience":"wallet","epoch":1,
+            &json!({"assurance":"PqConsentOnly","network":"test","audience":"wallet","epoch":1,
             "approvers":role(0),"operators":role(1),"observers":role(2),"expires":now+600,"maxFee":"15000",
             "rule":{"type":"lease","provider":"https://node.invalid","plan":{"amount":"3000","bytes":50000,
             "days":1,"pool":"ironwood","confirmations":10},"cycles":2,"totalLimit":"36000"}}),

@@ -38,7 +38,7 @@ function Document({bundle}:{bundle:Bundle}){
         <div><h3>Latest event digest</h3><code>{head}</code></div>
         <div><h3>Next key commitment</h3><code>{next}</code></div>
         {bundle.events.map((entry,i)=><details key={i}>
-          <summary>Version {i+1} · {i+1===version?'Active':'Retired'} · Ed25519</summary>
+          <summary>Version {i+1} · {i+1===version?'Active':'Retired'} · ML-DSA-65</summary>
           <pre>{JSON.stringify({publicKey:keys[i],event:JSON.parse(entry.raw),signature:entry.sig},null,2)}</pre>
         </details>)}
       </div>
@@ -108,7 +108,7 @@ function Announcement({did,head}:{did:string,head:string}){
 function Active({item,start}:{item:Item,start:(m:Mode)=>void}){
   const {bundle,published}=item
   const {version,did,head}=useMemo(()=>verify(bundle),[bundle])
-  const url=location.origin+'/kel/'+did.slice(9)+'.json'
+  const url=location.origin+'/kel/'+did.slice('did:zweb:solo:'.length)+'.json'
   const [checking,busy]=useState(false)
   const [status,show]=useState('')
   const [error,report]=useState('')
@@ -129,7 +129,7 @@ function Active({item,start}:{item:Item,start:(m:Mode)=>void}){
   return <>
     <section className="card stack">
       <div className="page-head">
-        <div className="row"><span className="did-icon"><Fingerprint/></span><div><h2>did:keri</h2><p>Ed25519 · Key version {version}</p></div></div>
+        <div className="row"><span className="did-icon"><Fingerprint/></span><div><h2>did:zweb:solo</h2><p>ML-DSA-65 · Key version {version}</p></div></div>
         <span className="badge">{published?'Public mirror':'Private wallet'}</span>
       </div>
       <div className="page-head did-id"><code>{did}</code><button className="btn small" onClick={async()=>{
@@ -143,12 +143,12 @@ function Active({item,start}:{item:Item,start:(m:Mode)=>void}){
         {status&&<p role="status">{status}</p>}{error&&<p role="alert">{error}</p>}
       </div>
       <div className="row">
-        <button className="btn primary" onClick={()=>download(bundle,did.slice(9)+'-history.json')}><Download size={16}/>Export history</button>
-        <button className="btn" onClick={()=>start('rotate')} disabled={version>=1024}><KeyRound size={16}/>Rotate key</button>
+        <button className="btn primary" onClick={()=>download(bundle,did.slice('did:zweb:solo:'.length)+'-history.json')}><Download size={16}/>Export history</button>
+        <button className="btn" onClick={()=>start('rotate')} disabled={version>=128}><KeyRound size={16}/>Rotate key</button>
         <button className="btn" onClick={()=>start('mirror')}>{published?'Stop publishing':'Publish mirror'}</button>
       </div>
       {published&&<Announcement did={did} head={head}/>}
-      <p>Share the public history for offline verification. Rotation requires two separate shares from the latest recovery kit. To include these shares in your <a href="#/security">wallet backup</a>, enroll or replace that kit after every rotation.</p>
+      <p>Share the public history for offline verification. Rotation requires two separate shares from the latest recovery kit. Your <a href="#/security">wallet recovery kit</a> restores the file key, but it cannot replace DID shares. Save a fresh DID backup and three shares after each rotation.</p>
     </section>
     <Document bundle={bundle}/>
   </>
@@ -197,9 +197,9 @@ export default function Portable({user}:{user:{id:string}}){
         {!active&&<>
           <span className="did-icon"><Fingerprint size={27}/></span>
           <div><h2>Keep your identity when you change wallets</h2>
-            <p>A portable <strong>did:keri</strong> starts on this device. Anyone with your signed public history can verify it offline. You can change keys without changing your DID.</p></div>
+            <p>A portable <strong>did:zweb:solo</strong> starts on this device. Anyone with your signed public history can verify it offline. You can change keys without changing your DID.</p></div>
           <div className="row"><ShieldCheck size={18}/><b>Recovery takes two of three shares</b></div>
-          <p>Keep the shares in separate places. Your wallet saves public events. Your passkey approves changes to this account and cannot replace missing shares.</p>
+          <p>Store the shares separately. This wallet protects your signing key. Its service sees your public history and receives no signing seed or shares.</p>
         </>}
         <div className="row">
           <button className="btn primary" onClick={()=>start('create')}>Create portable DID <ArrowRight size={16}/></button>
@@ -208,7 +208,7 @@ export default function Portable({user}:{user:{id:string}}){
         </div>
       </section>
       <Inspect/>
-      <div className="kel-links"><a href="#/security">Passkeys</a><a href="#/federation">Exchange keys</a><a href="#/web-identity">Legacy did:web</a></div>
+      <div className="kel-links"><a href="#/security">Passkeys</a><a href="#/federation">Exchange keys</a><a href="#/web-identity">Hosted did:web</a></div>
     </>}
   </div>
 }

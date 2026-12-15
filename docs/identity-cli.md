@@ -1,23 +1,24 @@
 # Portable identity without a wallet server
 
-After `bun install --frozen-lockfile`, run the following from the repository root. The commands work offline and need no account, DNS, RPC node or running service. They use the same key history, encrypted signing key and recovery files as the portable wallet.
+After `bun install --frozen-lockfile`, run the following from the repository root. Except for mirror lookup, the commands work offline without an account or running service. The CLI and browser share the `zweb.solo/1` signed history and recovery format. Each controller has one active ML-DSA-65 key and a commitment to the next key.
 
 ## Create and resolve
 
-Choose a private encrypted volume outside the repository and any cloud sync folder. Put a unique high-entropy passphrase of at least 14 characters in a file readable only by your user (mode 0600). Set `PASS_FILE` to its path and `PRIVATE` to a directory on that volume. Leave out `--pass-file` to pipe one line from a trusted password manager. Do not put the passphrase in command arguments.
+Set `PRIVATE` to a private directory on an encrypted volume outside the repository and any sync folder. Set `WRAPPING_KEY` to a new file in a separate protected location. The first command generates a random 256-bit AES key and writes it only to that file. It refuses to overwrite an existing file. Pass only its path to the CLI.
 
 ```sh
-bun run identity create "$PRIVATE/v1" --pass-file "$PASS_FILE"
+bun run identity wrapping-key "$WRAPPING_KEY"
+bun run identity create "$PRIVATE/v1" --wrapping-key "$WRAPPING_KEY"
 bun run identity resolve "$PRIVATE/v1/history.json"
 ```
 
 The output directory must be new. The command writes five owner-only files into this staging area. A failed write may leave a partial directory. Only use the output after a successful exit.
 
 - **history.json** is the shareable signed log. Keep a backup and record its latest verified `head` independently. Sharing the log reveals which keys belong to the same DID.
-- **key.json** is the encrypted operational key. Keep it separate from its passphrase.
+- **key.json** holds the operational signing seed encrypted with AES-256-GCM. Anyone with both this file and the wrapping key can sign. The browser uses its own wallet key. Moving the encrypted file alone between devices will not unlock it.
 - **share-1.json**, **share-2.json** and **share-3.json** protect the next key. Immediately move each share to a separate secure location. Any two can take over the identity. Never archive or synchronize the staging directory as a whole.
 
-Resolving a file replays the events to derive the DID document. The short DID alone does not locate this file. A peer can send the history directly or host copies anywhere. Compare the DID to an independently authenticated identifier. Supplying a trusted head checks that the history contains it. A matching prefix cannot exclude competing later branches or prove freshness.
+Resolving a file replays the events to derive the `did:zweb:solo:` DID document. A peer can send the history directly or host copies anywhere. Compare the DID to an independently authenticated identifier. Supplying a trusted head checks that the history contains it. A matching prefix cannot exclude competing later branches or prove freshness.
 
 ## Prove possession
 
@@ -26,7 +27,7 @@ The verifier generates a random nonce and sends it to the holder along with the 
 ```sh
 NONCE=$(bun run identity nonce)
 AUDIENCE=urn:example:verifier
-bun run identity prove "$PRIVATE/v1/history.json" "$PRIVATE/v1/key.json" "$AUDIENCE" "$NONCE" --pass-file "$PASS_FILE" > "$PRIVATE/proof.json"
+bun run identity prove "$PRIVATE/v1/history.json" "$PRIVATE/v1/key.json" "$AUDIENCE" "$NONCE" --wrapping-key "$WRAPPING_KEY" > "$PRIVATE/proof.json"
 bun run identity verify "$PRIVATE/v1/history.json" "$PRIVATE/proof.json" "$AUDIENCE" "$NONCE" "$TRUSTED_HEAD"
 ```
 
@@ -34,11 +35,14 @@ Set `TRUSTED_HEAD` to the independently recorded event digest. The verifier supp
 
 ## Rotate or recover
 
-Obtain the latest history and two matching recovery files from separate locations. Use owner-only permissions for secret inputs. Check the history against your trusted head before proceeding. Never perform a second rotation from the same source version. Doing so creates a fork.
+Obtain the latest history and two matching recovery files from separate locations. The wrapping key, encrypted key and recovery shares must be regular files owned by the invoking user with no other links or group or public permissions. Check the history against your trusted head before proceeding. Never perform a second rotation from the same source version. Doing so creates a fork.
+
+Recovery requires no previous wrapping key. Set `NEW_WRAPPING_KEY` to a new protected path for the replacement key.
 
 ```sh
 bun run identity resolve "$PRIVATE/v1/history.json" "$TRUSTED_HEAD"
-bun run identity recover "$PRIVATE/v1/history.json" "$SHARE_A" "$SHARE_B" "$PRIVATE/v2" --pass-file "$NEW_PASS_FILE"
+bun run identity wrapping-key "$NEW_WRAPPING_KEY"
+bun run identity recover "$PRIVATE/v1/history.json" "$SHARE_A" "$SHARE_B" "$PRIVATE/v2" --wrapping-key "$NEW_WRAPPING_KEY"
 bun run identity resolve "$PRIVATE/v2/history.json" "$TRUSTED_HEAD"
 ```
 

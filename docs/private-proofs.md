@@ -18,14 +18,16 @@ The second command creates a fresh offer with a 15-minute lifetime. Send offer.j
 
 ## Enroll
 
-1. In **Enroll**, select offer.json, supply the trusted fingerprint and choose a unique, strong file passphrase. Save both results before leaving the page. Send only issuer-response.json to the issuer. Preserve private-state.json and the passphrase separately.
+1. In **Enroll**, select offer.json and supply the trusted fingerprint. Save both results before leaving the page. Send only issuer-response.json to the issuer. Keep the encrypted private-state.json until the issuer responds.
 2. The issuer verifies the applicant's identity and birth date independently. In the protected issuer environment, assemble an input file with the parsed issuer-response.json object as `response`, the verified calendar date as `birthDate` and the final valid day as `validUntil`. Both dates use YYYY-MM-DD. Never let the applicant choose the asserted dates. The credential is valid through at most 30 days after the UTC date of issuance.
 3. Run the issuance command. Processing consumes the offer even if signing fails. Use a new offer on failure. Return issued.json privately to the authenticated holder. It contains the actual birth date.
-4. In **Accept credential**, select issued.json and private-state.json, then enter the same file passphrase. Save private-credential.json. This encrypted file contains the holder secret. Anyone with the file and passphrase can use it. An optional encrypted backup can be stored in the [DWN](dwn.md). Remove temporary sensitive files from issuer and holder devices according to the applicable retention policy.
+4. In the same wallet, open **Accept credential** and select issued.json and private-state.json. Save private-credential.json. This encrypted file contains the holder secret. You can store a copy in the [DWN](dwn.md). Remove temporary sensitive files from issuer and holder devices according to the applicable retention policy.
 
 ```sh
 bun scripts/proofs.ts issue /private/issuer /private/issued.json < /private/verified-input.json
 ```
+
+The browser seals both private files with the wallet storage key using AES-256-GCM and a fresh random 96-bit nonce per file. It authenticates the profile `zweb.age.file/1`, wallet origin, wallet ID and file purpose (`state` or `credential`). Use the same wallet at the same origin to open the files. Keep a [wallet recovery kit](wallet-recovery.md) before clearing browser data or changing devices. Anyone with access to the wallet’s storage key and the files can open them. Issuer and verifier exchange files have separate privacy requirements. In particular, protect issued.json in transit and at rest.
 
 ## Request and verify
 
@@ -60,7 +62,7 @@ The service binds the challenge to the applicant, application, issuer, threshold
 
 Marketplace eligibility lasts for five minutes from successful verification, ending sooner at UTC midnight. The marketplace checks the pinned issuer again before creating a purchase order and issuing a credential. Refresh Applications and prove again if the window closes. If a paid order settles after the window or during a suspension, its payment and provider credit are recorded once. The application returns to proof collection. After verification, claim the credential without a second payment, even if the listing expired. If the issuer cannot return, the provider must reconcile the paid application with the holder. There is no automatic refund.
 
-For issuer-wide suspension use an independently pinned P-256 status signer. The issuer creates a dedicated key once on a private host and publishes a short-lived signed snapshot for the entire age key. Use a fresh path for the key. Never distribute it to the marketplace.
+For issuer-wide suspension use an independently pinned ML-DSA-65 status signer. The issuer creates a dedicated key once on a private host and publishes a short-lived signed snapshot for the entire age key. Use a fresh path for the key. Never distribute it to the marketplace.
 
 ```sh
 bun scripts/age-status.ts init /private/status-key

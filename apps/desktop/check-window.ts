@@ -10,7 +10,7 @@ const challenge=crypto.randomUUID()
 const outcome=Promise.withResolvers<boolean>()
 const site=Bun.serve({hostname:'127.0.0.1',port:0,fetch(request){
   switch(new URL(request.url).pathname){
-    case '/api/health': return Response.json({profile:'web5-wallet/1'})
+    case '/api/health': return Response.json({profile:'zweb.wallet/1'})
     case '/api/ready': return Response.json({ready:true})
     case '/': return new Response(`<!doctype html><title>Zweb</title>
       <p>Checking desktop WebAuthn availability…</p>

@@ -1,5 +1,5 @@
-// Disposable, isolated DWNs. Browser code sees neither signing keys nor
-// recipient seeds. A separate zweb-seal process checks and opens the replica.
+// Disposable, isolated DWNs. Browser code never sees the package signers'
+// keys or recipient seed. A separate zweb-seal process opens the replica.
 import assert from 'node:assert/strict'
 import {cp,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
@@ -8,6 +8,7 @@ import {chromium,type Page} from 'playwright'
 import {recordID,type Grant} from '../packages/dwn/index.ts'
 import {migrateReplicas,type Reader,type Download} from '../packages/dwn/replication.ts'
 import {hash} from '../packages/kernel/index.ts'
+import {browserProof} from './test-device.ts'
 import {launchLocal,type LocalService} from './local.ts'
 
 const root=await mkdtemp(join(tmpdir(),'z-pq-dwn-'))
@@ -56,11 +57,11 @@ async function wallet(label:string){
  await page.getByRole('button',{name:'Create wallet',exact:true}).click()
  await page.getByText('No organizations yet').waitFor()
  const {user:{id:account}}=await post<{user:{id:string}}>(page,'/api/session')
- const {publicKeyJwk}=await post<{publicKeyJwk:JsonWebKey}>(page,'/api/dwn/list')
+ const {publicKeyJwk}=await post<Pick<Reader,'publicKeyJwk'>>(page,'/api/dwn/list')
  const reader:Reader={account,origin:server.url,publicKeyJwk,read:id=>post<Download>(page,'/api/dwn/read',{id})}
  const storage=async()=>{
   await page.goto(server.url+'/#/storage')
-  await page.getByText('Hybrid storage · experimental',{exact:true}).click()
+  await page.getByText('Exchange sealed packages',{exact:true}).click()
  }
  return {server,page,reader,storage}
 }
@@ -70,7 +71,8 @@ async function grant(page:Page,id:string,bytes:number){
  const ticket=await post<{requestId:string,options:PublicKeyCredentialRequestOptionsJSON}>(page,'/api/auth/approve/options',{digest})
  const response=await page.evaluate(async opts=>(await navigator.credentials.get({
    publicKey:PublicKeyCredential.parseRequestOptionsFromJSON(opts)}) as PublicKeyCredential).toJSON(),ticket.options)
- const {approvalId}=await post<{approvalId:string}>(page,'/api/auth/approve/verify',{requestId:ticket.requestId,response})
+ const device=await browserProof(page,'approve',ticket.requestId,ticket.options.challenge,response)
+ const {approvalId}=await post<{approvalId:string}>(page,'/api/auth/approve/verify',{requestId:ticket.requestId,response,...device})
  return post<Grant>(page,path,{id,bytes,approvalId})
 }
 try{
@@ -98,14 +100,22 @@ try{
  await owner.getByLabel('Upload checkpoint').setInputFiles(path('wrong-pin'))
  await upload.click()
  await owner.getByText(/Checkpoint mismatch/).waitFor()
- // A matching checkpoint for a substituted profile still cannot enter the DWN.
- const unknown=Buffer.from(expected.toString().replace('aes256gcm/1','aes256gcm/2'))
- await writeFile(path('unknown'),unknown)
- await writeFile(path('unknown-pin'),JSON.stringify(new Bun.CryptoHasher('sha384').update(unknown).digest('hex')))
- await owner.getByLabel('Sealed envelope',{exact:true}).setInputFiles(path('unknown'))
- await owner.getByLabel('Upload checkpoint').setInputFiles(path('unknown-pin'))
- await upload.click()
- await owner.getByText(/Expected a sealed X-Wing/).waitFor()
+ // A matching checkpoint cannot make an unknown profile or extra key material valid.
+ const envelope=JSON.parse(expected.toString())
+ assert.equal(envelope.encapsulation.length,1088*2)
+ assert.equal(envelope.signature.length,3309*2)
+ for(const change of [
+  {profile:envelope.profile.replace('aes256gcm/1','aes256gcm/2')},
+  {encapsulation:'00'.repeat(32)+envelope.encapsulation},
+  {signature:'00'.repeat(64)+envelope.signature}
+ ]){
+  const unknown=Buffer.from(JSON.stringify({...envelope,...change}))
+  const checkpoint=Buffer.from(JSON.stringify(new Bun.CryptoHasher('sha384').update(unknown).digest('hex')))
+  await owner.getByLabel('Sealed envelope',{exact:true}).setInputFiles({name:'unknown',buffer:unknown,mimeType:'application/json'})
+  await owner.getByLabel('Upload checkpoint').setInputFiles({name:'checkpoint',buffer:checkpoint,mimeType:'application/json'})
+  await upload.click()
+  await owner.getByText(/Expected a sealed ML-KEM-768/).waitFor()
+ }
  assert.equal((await post<{usedBytes:number}>(owner,'/api/dwn/list')).usedBytes,0)
  await owner.getByLabel('Sealed envelope',{exact:true}).setInputFiles(path('record'))
  await owner.getByLabel('Upload checkpoint').setInputFiles(path('pin'))
@@ -134,7 +144,7 @@ try{
  cli('zweb-seal','restore','recipient.seed','sender.pub','owner.pub','ctx','sealed','pin','output')
  assert.deepEqual(await readFile(path('output')),plaintext)
  assert.deepEqual(errors,[])
- console.log('Hybrid envelope verified across two DWNs, provider loss, pinned browser download and offline recipient restore.')
+ console.log('ML-KEM-768 envelope verified across two DWNs, provider loss, pinned browser download and offline recipient restore.')
 }finally{
  await browser.close()
  await Promise.all(services.map(s=>s.close()))

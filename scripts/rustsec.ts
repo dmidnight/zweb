@@ -53,16 +53,22 @@ try {
     // Cargo resolves optional dependencies even when no build target selects
     // them. Never suppress these. Escalate maintenance warnings on selected code.
     let selected:string[]|undefined
-    function record(kind:string,f:Finding){
-      if(kind==='unmaintained'&&!selected){
+    function selectedPackages(){
+      if(!selected){
         const graph=Bun.spawnSync(['cargo','+1.96.0','tree','--locked','--target','all','--all-features',
           '--edges','normal,build,dev','--prefix','none','--format','{p}','--manifest-path',lock.replace(/lock$/,'toml')],
           {cwd:root,stdin:'ignore',stderr:'inherit',timeout:300000})
         if(!graph.success||!graph.stdout.length)throw Error('Incomplete dependency selection for '+lock)
         selected=graph.stdout.toString().split('\n')
       }
+      return selected
+    }
+    // Reject newly activated Chrono code even if a future advisory ID changes.
+    if(bytes.includes('name = "chrono"') && selectedPackages().some(line=>line.startsWith('chrono v')))
+      throw Error('Unexpected Chrono dependency selected for '+lock)
+    function record(kind:string,f:Finding){
       const path=f.package.name+' v'+f.package.version
-      const inactive=kind==='unmaintained' && !selected!.some(row=>row===path||row.startsWith(path+' '))
+      const inactive=kind==='unmaintained' && !selectedPackages().some(row=>row===path||row.startsWith(path+' '))
       const block=kind==='vulnerability'||kind==='unsound'||(kind==='unmaintained'&&!inactive)
       const id=f.advisory.id
       if(block)blocking.add(id)

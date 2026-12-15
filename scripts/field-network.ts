@@ -18,8 +18,8 @@ export function plan(v:unknown){
   fields(v,['overlay','did','head','seeds'])
   const {overlay,did,head,seeds}=v
   check(typeof overlay==='string' && /^[a-zA-Z0-9_-]{1,32}$/.test(overlay),'Invalid overlay')
-  check(typeof did==='string' && /^did:keri:I[\w-]{43}$/.test(did) &&
-    typeof head==='string' && /^I[\w-]{43}$/.test(head),'Expected a DID and controller head pin')
+  check(typeof did==='string' && /^did:zweb:solo:I[A-P][\w-]{42}$/.test(did) &&
+    typeof head==='string' && /^I[A-P][\w-]{42}$/.test(head),'Expected a DID and controller head pin')
   check(Array.isArray(seeds) && seeds.length>=2 && seeds.length<=8,'Expected two to eight approved seeds')
   const targets=seeds.map((address:unknown)=>{
     check(typeof address==='string','Invalid address')

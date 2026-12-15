@@ -1,5 +1,8 @@
 import {useEffect,useRef,useState} from 'react'
 import {BadgeCheck, Download, Fingerprint, ShieldCheck, Wallet, RefreshCw} from 'lucide-react'
+import {bytes} from '../../../packages/kernel/index.ts'
+import {validIssuerKey} from '../../../packages/marketplace/index.ts'
+import {verifyJwk} from '../../../packages/pq/index.ts'
 import {validAddress} from './uaddress'
 import './credentials.css'
 
@@ -37,31 +40,44 @@ function supported(q:Terms){
     Number.isSafeInteger(q.extra.confirmations) && q.extra.confirmations>0 && !!q.extra.dcxNonce
 }
 
-function decode(s:string){
-  return Uint8Array.from(atob(s.replaceAll('-','+').replaceAll('_','/')),c=>c.charCodeAt(0))
+const encode=(data:Uint8Array)=>btoa(String.fromCharCode(...data)).replaceAll('+','-').replaceAll('/','_').replaceAll('=','')
+function parse(part:string){
+  if(!/^[A-Za-z0-9_-]+$/.test(part))throw Error('Invalid credential encoding.')
+  const raw=Uint8Array.from(atob(part.replaceAll('-','+').replaceAll('_','/')),c=>c.charCodeAt(0))
+  if(encode(raw)!==part)throw Error('Invalid credential encoding.')
+  const value=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw))
+  if(encode(bytes(value))!==part)throw Error('Invalid credential encoding.')
+  return value
 }
-const parse=(s:string)=>JSON.parse(new TextDecoder().decode(decode(s)))
-async function read(path:string){
-  const response=await fetch(endpoint+path,{cache:'no-store',redirect:'error'})
+async function read(path:string,nonce?:string){
+  const response=await fetch(endpoint+path,{cache:'no-store',redirect:'error',credentials:'omit',signal:AbortSignal.timeout(20000),
+    headers:nonce?{'X-Zweb-Nonce':nonce}:undefined})
   if(!response.ok)throw Error('Unable to check the issuer or status.')
   return response.json()
 }
 async function verify(credential:Credential){
+  if(credential.jwt.length>65536)throw Error('Invalid credential size.')
   const [header,body,signature,...extra]=credential.jwt.split('.')
-  const {alg,kid,typ,crit}=parse(header)
-  const vc=parse(body)
-  if(extra.length||alg!=='ES256'||typ!=='vc+jwt'||crit!==undefined||typeof kid!=='string'||!kid.startsWith(location.origin+endpoint+'jwks#')||
-      vc.credentialStatus?.id!==location.origin+endpoint+'status/'+credential.id||
+  const h=parse(header),vc=parse(body)
+  if(extra.length||Object.keys(h).length!==3||h.alg!=='ML-DSA-65'||h.typ!=='vc+jwt'||typeof h.kid!=='string'||
+      vc.credentialStatus?.id!==location.origin+endpoint+'status/'+credential.id||vc.credentialStatus.type!=='EnrollmentStatus'||
       vc.id!=='urn:uuid:'+credential.id||vc.issuer!==location.origin||
-      !Array.isArray(vc.type)||!vc.type.includes(credential.type))throw Error('Credential does not match the issuer or record.')
-  const {keys}:{keys:(JsonWebKey&{kid:string})[]}=await read('jwks')
-  const jwk=keys.find(k=>k.kid===kid)
-  if(jwk?.alg!=='ES256'||jwk?.use!=='sig'||jwk?.kty!=='EC'||jwk?.crv!=='P-256')throw Error('Unknown issuer key.')
-  const key=await crypto.subtle.importKey('jwk',jwk,{name:'ECDSA',namedCurve:'P-256'},false,['verify'])
-  if(!await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},key,decode(signature),new TextEncoder().encode(header+'.'+body)))
-    throw Error('Invalid issuer signature.')
-  const status=await read('status/'+encodeURIComponent(credential.id))
-  if(status.id!==credential.id||!status.active||!(Date.parse(vc.validFrom)<=Date.now()&&Date.now()<Date.parse(vc.validUntil)))
+      !Array.isArray(vc.type)||vc.type.length!==2||vc.type[0]!=='VerifiableCredential'||vc.type[1]!==credential.type)
+    throw Error('Credential does not match the issuer or record.')
+  const {keys}:{keys:unknown[]}=await read('jwks')
+  const jwk=keys.find(key=>validIssuerKey(location.origin,key)&&key.kid===h.kid)
+  if(!jwk||!verifyJwk(jwk,new TextEncoder().encode(header+'.'+body),signature))throw Error('Invalid issuer signature.')
+  // Rotation changes the status signer but leaves the issuing key in the
+  // trusted history. Never select the live key from the response itself.
+  const current=keys.at(-1)
+  const nonce=encode(crypto.getRandomValues(new Uint8Array(32)))
+  const {signature:proof,...status}=await read('status/'+encodeURIComponent(credential.id),nonce)
+  if(!validIssuerKey(location.origin,current)||Object.keys(status).length!==9||
+      status.profile!=='zweb.credential-status/1'||status.kind!=='EnrollmentStatus'||status.nonce!==nonce||
+      status.kid!==current.kid||status.issuer!==location.origin||status.id!==credential.id||
+      !verifyJwk(current,bytes(status),proof))throw Error('Invalid issuer status proof.')
+  if(status.active!==true||status.revokedAt!==null||status.expiresAt!==vc.validUntil||
+      !(Date.parse(vc.validFrom)<=Date.now()&&Date.now()<Date.parse(vc.validUntil)))
     throw Error('This credential is inactive or expired.')
 }
 function save(c:Credential){

@@ -8,6 +8,10 @@ A conforming authority accepts a versioned definition and a history of typed inp
 
 A human must be able to author, execute, challenge and export a local process without an AI account, blockchain, external identity network or third-party storage. Core verification checks supplied facts and exposes missing coverage and the trust placed in the local authority. It cannot independently exclude a malicious operator rewriting all local copies. The reference stack in [decisions](decisions.md) is one implementation choice. A compatible verifier needs none of its database, transport or framework choices.
 
+## Cryptographic requirements
+
+[D36](post-quantum.md) applies to every deployment claiming public conformance, including core alone. Require ML-DSA-65 for Zweb authorization and ML-KEM-768 for recipient key establishment. Reject unsupported suites, key substitution and missing proofs. Witness quorums add independently held keys. The web wallet also checks WebAuthn user verification. No optional profile can lower this requirement.
+
 ## Assurance policy
 
 Every realm declares a signed minimum policy, per-action overrides that can only strengthen it and a registry of allowed destinations. Effective restrictions are the intersection of the current realm floor, constitutional limits, applicable definition and live grants. An unknown required capability or unprovable condition cannot enable an action. No runtime fallback to lower assurance.
@@ -31,7 +35,6 @@ The [four cumulative levels](proof-packages.md) are independent of the distincti
 | treasury | Resource accounts, custody, independent reporting and reconciliation | A21 and ledger invariants |
 | federation | Authenticated partner exchange, portable credentials, controlled disclosures and status | A08 over HTTPS |
 | enbox | Federation plus an encrypted mailbox | A08 over both carriers |
-| hybrid | Dual proof and approved hybrid confidentiality policy | Reject missing suites, incompatible peers and downgrade |
 | anchoring | Independent verification plus optional public timestamp commitments | Receipt displacement and privacy tests |
 | replicated | Independent object failure domains and repair | Clean recovery with one provider unavailable |
 | high-availability | Independent verification, replicated storage, failover and recovery procedures | A09 including region loss and receipt reconciliation |

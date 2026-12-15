@@ -140,7 +140,7 @@ impl Policy {
 
     fn intent(&self, purpose: &str, ticket: &Ticket, body: Value) -> Intent {
         Intent {
-            profile: "zweb.intent/1".into(),
+            profile: crate::INTENT_PROFILE.into(),
             network: self.network.clone(),
             audience: self.audience.clone(),
             epoch: self.epoch,
@@ -161,15 +161,9 @@ impl Policy {
             threshold: 1,
         }
         .validate()?;
-        let separated = |a: &str, b: &str| {
-            a.as_bytes()[..64] != b.as_bytes()[..64] && a.as_bytes()[64..] != b.as_bytes()[64..]
-        };
-        if !separated(&self.worker, &self.receiver)
-            || self
-                .issuer
-                .keys
-                .iter()
-                .any(|key| !separated(key, &self.worker) || !separated(key, &self.receiver))
+        if self.worker == self.receiver
+            || self.issuer.keys.contains(&self.worker)
+            || self.issuer.keys.contains(&self.receiver)
         {
             return Err("agent role key reuse");
         }
@@ -744,25 +738,21 @@ mod tests {
     }
 
     #[test]
-    fn reject_role_reuse_scope_change_and_signature_downgrade() -> Result<()> {
+    fn reject_role_reuse_scope_change_and_invalid_signatures() -> Result<()> {
         let w = Work::new()?;
         let intent = w.policy.grant_intent(&w.grant)?;
         let approval = sign(&w.issuer, &intent)?;
-        for half in [&approval.signature[..128], &approval.signature[128..]] {
+        for invalid in [String::new(), format!("00{}", approval.signature)] {
             let mut weak = approval.clone();
-            weak.signature = half.to_owned();
+            weak.signature = invalid;
             assert!(w.policy.issue(w.grant.clone(), vec![weak], 101).is_err());
         }
         let mut mixed = approval.clone();
         let other = sign(&w.worker, &intent)?;
-        mixed
-            .signature
-            .replace_range(128.., &other.signature[128..]);
+        mixed.signature = other.signature;
         assert!(w.policy.issue(w.grant.clone(), vec![mixed], 101).is_err());
         let mut uncertain = w.policy.clone();
-        uncertain
-            .worker
-            .replace_range(..64, &uncertain.receiver[..64]);
+        uncertain.worker = uncertain.receiver.clone();
         assert!(uncertain.grant_intent(&w.grant).is_err());
         let mut substituted = w.policy.clone();
         substituted.stage = Stage::Review;

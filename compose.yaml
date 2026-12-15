@@ -4,14 +4,14 @@ services:
     read_only: true
     user: root
     volumes:
-      - bootstrap:/run/bootstrap
-      - appauth:/run/appauth
-      - walletkeys:/data
-      - vaultkeys:/vaultkeys
-      - custodykeys:/custody
-      - custodyipc:/ipc
-      - witnessdata:/witness
-      - witnessipc:/witness-ipc
+      - bootstrap-pq:/run/bootstrap
+      - appauth-pq:/run/appauth
+      - walletkeys-pq:/data
+      - vaultkeys-pq:/vaultkeys
+      - custodykeys-pq:/custody
+      - custodyipc-pq:/ipc
+      - witnessdata-pq:/witness
+      - witnessipc-pq:/witness-ipc
     entrypoint: ["/bin/sh","-ec"]
     command:
       - |
@@ -43,8 +43,8 @@ services:
       POSTGRES_PASSWORD_FILE: /run/bootstrap/password
       POSTGRES_DB: web5
     volumes:
-      - walletdb:/var/lib/postgresql/data
-      - bootstrap:/run/bootstrap:ro
+      - walletdb-pq:/var/lib/postgresql/data
+      - bootstrap-pq:/run/bootstrap:ro
     healthcheck:
       test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "web5", "-d", "web5"]
       interval: 2s
@@ -58,8 +58,8 @@ services:
     user: "1000:1000"
     read_only: true
     volumes:
-      - bootstrap:/run/bootstrap:ro
-      - appauth:/run/appauth:ro
+      - bootstrap-pq:/run/bootstrap:ro
+      - appauth-pq:/run/appauth:ro
       - ./db/migrations:/migrations:ro
     entrypoint: ["/bin/sh", "-ec"]
     command:
@@ -91,8 +91,8 @@ services:
       init:
         condition: service_completed_successfully
     volumes:
-      - custodykeys:/custody
-      - custodyipc:/ipc
+      - custodykeys-pq:/custody
+      - custodyipc-pq:/ipc
     environment:
       WEB5_CUSTODY_DIR: /custody
       WEB5_CUSTODY_SOCKET: /ipc/signer.sock
@@ -112,8 +112,8 @@ services:
       init:
         condition: service_completed_successfully
     volumes:
-      - witnessdata:/witness
-      - witnessipc:/witness-ipc
+      - witnessdata-pq:/witness
+      - witnessipc-pq:/witness-ipc
     environment:
       WEB5_WITNESS_DIR: /witness
       WEB5_WITNESS_SOCKET: /witness-ipc/witness.sock
@@ -139,9 +139,13 @@ services:
       provision:
         condition: service_completed_successfully
     environment:
-      ZWEB_REQUIRE_HYBRID_APPROVAL: "${ZWEB_REQUIRE_HYBRID_APPROVAL-0}"
+      ZWEB_REQUIRE_WITNESSES: "${ZWEB_REQUIRE_WITNESSES-0}"
       ZWEB_DISCOVERY_TOKEN: "${ZWEB_DISCOVERY_TOKEN:-}"
-      ZWEB_FREE_BYTES: "${ZWEB_FREE_BYTES:-10485760}"
+      # Only the private, loopback-published stack defaults to self-hosted.
+      # Set hosted for a tenant service. Only the configured wallet ID is exempt.
+      ZWEB_STORAGE_MODE: "${ZWEB_STORAGE_MODE:-self-hosted}"
+      ZWEB_STORAGE_OWNER: "${ZWEB_STORAGE_OWNER:-}"
+      ZWEB_FREE_BYTES: "${ZWEB_FREE_BYTES:-}"
       ZWEB_LEASE_BYTES: "${ZWEB_LEASE_BYTES:-104857600}"
       ZWEB_LEASE_DAYS: "${ZWEB_LEASE_DAYS:-30}"
       ZWEB_LEASE_POOL: "${ZWEB_LEASE_POOL:-ironwood}"
@@ -159,11 +163,11 @@ services:
       OLLAMA_MODEL: "${OLLAMA_MODEL:-}"
       OLLAMA_URL: "${OLLAMA_URL:-http://host.docker.internal:11434}"
     volumes:
-      - walletkeys:/data
-      - appauth:/run/appauth:ro
-      - custodyipc:/ipc:ro
-      - witnessipc:/witness-ipc:ro
-      - vaultkeys:/vaultkeys
+      - walletkeys-pq:/data
+      - appauth-pq:/run/appauth:ro
+      - custodyipc-pq:/ipc:ro
+      - witnessipc-pq:/witness-ipc:ro
+      - vaultkeys-pq:/vaultkeys
     ports:
       - "127.0.0.1:${PORT:-4180}:4180"
     healthcheck:
@@ -171,14 +175,15 @@ services:
       interval: 3s
       timeout: 4s
       retries: 10
+# This key generation starts with empty stores. Leave earlier test volumes offline.
 volumes:
-  walletdb:
-  walletkeys:
-  bootstrap:
-  appauth:
+  walletdb-pq:
+  walletkeys-pq:
+  bootstrap-pq:
+  appauth-pq:
 
-  vaultkeys:
-  custodykeys:
-  custodyipc:
-  witnessdata:
-  witnessipc:
+  vaultkeys-pq:
+  custodykeys-pq:
+  custodyipc-pq:
+  witnessdata-pq:
+  witnessipc-pq:

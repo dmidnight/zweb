@@ -1,8 +1,9 @@
 #!/usr/bin/env bun
 // No server imports. The verifier takes its expected origin and optional
 // credential bindings from a separate trust channel.
-import { createHash, createPublicKey, verify } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import { readFileSync, statSync } from 'node:fs'
+import { verify, validKey } from '../../packages/pq/index.ts'
 
 import { verifyAuthenticationResponse } from '@simplewebauthn/server'
 import { verifyWitness, fingerprint as witnessPin } from './witness.ts'
@@ -12,6 +13,7 @@ type Dict=Record<string,unknown>
 type Actors=Record<string,string[]>
 type Members=Map<string,string[]>
 type Proof={type:string,userId:string,digest:string,origin:string,rpID:string,nonce:string,challenge:string,
+  requestId:string,devicePublicKey:string,deviceSignature:string,
   credentialId:string,publicKey:string,assertion:Parameters<typeof verifyAuthenticationResponse>[0]['response'],
   expiresAt:string,signature:string}
 type Packet={id:string,name:string,origin:string,expiresAt:string,participants:{id:string,seat:string}[]}
@@ -59,17 +61,30 @@ export async function verifyApproval(proof:Proof, {origin,actor,actors,path,inpu
   if (path!==undefined || input!==undefined) {
     ensure(typeof path==='string' && path.startsWith('/api/') && object(input) && !Object.hasOwn(input,'approvalId'),
       'Expected the original API path and request without approvalId')
+    if(['/api/org/invite','/api/org/remove','/api/org/revoke','/api/org/command'].includes(path))
+      ensure(digest(input.head),'Expected a signed previous journal head')
     ensure(hash(ordered(['web5.command.v1',path,input]))===proof.digest,'Request digest mismatch')
   }
 
   const publicKey=bytes(proof.publicKey)
-  const fingerprint=hash(publicKey)
+  const deviceKey=bytes(proof.devicePublicKey),deviceSignature=bytes(proof.deviceSignature)
+  ensure(bytes(proof.requestId).length===32 && deviceKey.length===1952 && deviceSignature.length===3309,
+    'Invalid ML-DSA-65 approval parameters')
+  const bindingFingerprint=hash(ordered(['zweb.device-binding/1',proof.publicKey,proof.devicePublicKey]))
   if (actors!==undefined) {
     ensure(object(actors) && Object.hasOwn(actors,actor) && Array.isArray(actors[actor]) &&
-      actors[actor].includes(fingerprint), 'Passkey missing from trusted actor bindings')
+      actors[actor].includes(bindingFingerprint), 'Credential pair missing from trusted actor bindings')
   }
   const assertion=proof.assertion
   ensure(assertion?.id===proof.credentialId && assertion.rawId===assertion.id,'Credential mismatch')
+  ensure(Object.keys(assertion).every(field=>['id','rawId','type','response','clientExtensionResults','authenticatorAttachment'].includes(field)) &&
+    (assertion.clientExtensionResults==null || ordered(assertion.clientExtensionResults)==='{}') &&
+    (assertion.authenticatorAttachment==null || ['platform','cross-platform'].includes(assertion.authenticatorAttachment)) &&
+    Object.keys(assertion.response).every(field=>['authenticatorData','clientDataJSON','signature','userHandle'].includes(field)),
+    'Unexpected assertion data')
+  const message=Buffer.from(ordered(['zweb.device/1',origin,'approve',proof.requestId,challenge,assertion,proof.devicePublicKey]))
+  ensure(message.length<=1048576,'Oversized device message')
+  ensure(verify(deviceKey,message,deviceSignature),'ML-DSA-65 approval signature verification failed')
   const response=assertion.response
   ensure(!response.userHandle || response.userHandle===actor,'Invalid user handle')
   const client=parseExport(new TextDecoder('utf-8',{fatal:true}).decode(bytes(response.clientDataJSON)))
@@ -80,7 +95,8 @@ export async function verifyApproval(proof:Proof, {origin,actor,actors,path,inpu
     credential:{id:assertion.id,publicKey,counter:0}
   })
   ensure(result.verified,'Passkey signature verification failed')
-  return {actor,fingerprint,digest:proof.digest,challenge,actorBinding:actors?'pinned':'embedded key only',
+  return {actor,fingerprint:hash(publicKey),deviceFingerprint:hash(deviceKey),bindingFingerprint,
+    digest:proof.digest,challenge,actorBinding:actors?'pinned':'embedded keys only',
     request:path===undefined?'digest only':'matches supplied request'}
 }
 
@@ -98,15 +114,12 @@ function verifyMachine(body:EventBody,origin:string,grants:Map<string,Grant>,mem
     ensure(g.scope.actions.includes(cmd.type) && g.scope[collection]?.includes(target) &&
       /^(work\.(claim|renew|submit|review|dispute|note)|dispatch\.(claim|release|receipt)|resource\.observe|case\.act)$/.test(cmd.type),'Action outside machine grant')
   }
-  ensure(proof.origin===origin && proof.userId===actor && /^(02|03)[0-9a-f]{64}$/.test(proof.publicKey),'Unexpected machine actor')
+  ensure(proof.origin===origin && proof.userId===actor && proof.type==='zweb.machine/1','Unexpected machine actor')
   const ttl=Date.parse(proof.expiresAt)-Date.parse(body.time)
-  ensure(ttl>0 && ttl<=120000,'Expired machine signature')
-  const bytes=ordered(['web5.machine.v1',origin,path,{realm,id,head,cmd},proof.expiresAt])
-  ensure(proof.digest===hash(bytes),'Machine request digest mismatch')
-  ensure(/^[a-f0-9]{128}$/.test(proof.signature) &&
-    BigInt('0x'+proof.signature.slice(64))<=0x7fffffff800000007fffffffffffffffde737d56d38bcf4279dce5617e3192a8n,'Invalid machine signature format')
-  const key=createPublicKey({key:Buffer.from('3039301306072a8648ce3d020106082a8648ce3d030107032200'+proof.publicKey,'hex'),format:'der',type:'spki'})
-  ensure(verify('sha256',Buffer.from(bytes),{key,dsaEncoding:'ieee-p1363'},Buffer.from(proof.signature,'hex')),'Invalid machine signature')
+  ensure(ttl>0 && ttl<=120000 && new Date(proof.expiresAt).toISOString()===proof.expiresAt,'Expired machine signature')
+  const message=Buffer.from(ordered(['zweb.machine/1',origin,path,{realm,id,head,cmd},proof.expiresAt]))
+  ensure(proof.digest===hash(message),'Machine request digest mismatch')
+  ensure(verify(bytes(proof.publicKey),message,bytes(proof.signature)),'Invalid ML-DSA-65 machine signature')
   return {seq:body.seq,path,actor,digest:proof.digest,grantEvent:grant.seq,actorBinding:'delegated machine key'}
 }
 
@@ -116,7 +129,7 @@ async function verifyFormation(body:EventBody,members:Members,record:RecordAsser
   ensure(!body.command.selfManaged && body.id==='genesis' && body.command.type==='org.create','Invalid joint genesis')
   ensure(packet.origin===origin && packet.id===id && packet.name===name && digest===hash(ordered(packet)), 'Founding packet mismatch')
   ensure(Array.isArray(packet.participants) && packet.participants.length>=3,'Missing joint founders')
-  const founders=new Map<string,Packet["participants"][number]>(),keys=new Set<string>()
+  const founders=new Map<string,Packet["participants"][number]>(),keys=new Set<string>(),devices=new Set<string>()
   ensure(Date.parse(packet.expiresAt)>Date.parse(body.time),'Expired founding packet')
   for(const p of packet.participants){
     ensure(!founders.has(p.id),'Duplicate founder')
@@ -127,8 +140,10 @@ async function verifyFormation(body:EventBody,members:Members,record:RecordAsser
   for(const consent of consents){
     const p=founders.get(consent.actor)
     ensure(p && !members.has(p.id),'Missing or duplicate consent')
-    ensure(Date.parse(consent.at)<=Date.parse(body.time) && !keys.has(consent.proof?.publicKey),'Invalid or repeated founding signer')
+    ensure(Date.parse(consent.at)<=Date.parse(body.time) && !keys.has(consent.proof?.publicKey) &&
+      !devices.has(consent.proof?.devicePublicKey),'Invalid or repeated founding signer')
     keys.add(consent.proof.publicKey)
+    devices.add(consent.proof.devicePublicKey)
     await record(body.seq,p.id,consent.proof,{path:'/api/founding/consent',input:{id,digest}})
     members.set(p.id,p.seat==='board'?['owner']:['member'])
   }
@@ -185,7 +200,7 @@ export async function verifyPasskeys(document:unknown,origin:string,trust:unknow
     'Approval covers the request digest. Timestamps, generated identifiers, names of participants and resulting state are service attestations.',
     'Membership checks do not establish full role policy, real-world identity, authenticator custody or external delivery.'
   ]
-  if(actors===undefined)limitations.push('No actor pins supplied. Embedded passkeys alone cannot prove enrollment.')
+  if(actors===undefined)limitations.push('No actor pins supplied. Embedded passkey and ML-DSA-65 keys alone cannot prove enrollment.')
   if(data.proof && !data.events){
     ensure(pins.witness===undefined && !head && !fingerprint && data.path && data.input,'Detached request requires path and input, and permits only actor pins')
     const approval=await verifyApproval(data.proof,{actor:data.proof.userId,actors,origin,path:data.path,input:data.input})
@@ -242,27 +257,21 @@ export async function verifyPasskeys(document:unknown,origin:string,trust:unknow
   }
   for(const {body} of data.events){
     try{
-      if(body.proof?.type==='web5.machine.v1'){
+      if(body.proof?.type==='zweb.machine/1'){
         approvals.push(verifyMachine(body,origin,grants,members))
         continue
       }
       const request:Request=body.seq===1 && body.command.formation
         ? await verifyFormation(body,members,record,origin)
         : requestFor(body,members,invites)
-      // Older API clients can authorize a membership action without a head.
-      // Only report that weaker binding if the signed digest actually matches.
       const management=['member.invite','member.remove','member.revoke'].includes(body.command.type)
-      if(management){
-        const {head:_,...withoutHead}=request.input
-        if(hash(ordered(['web5.command.v1',request.path,withoutHead]))===body.proof?.digest)
-          request.input=withoutHead
-      }
       const proof=await record(body.seq,body.actor,body.proof,request)
       const cmd=body.command
       if(joint)board(body)
       if(cmd.type==='delegate.grant'){
         const principal='machine:'+hash(ordered(cmd.publicKey)).slice(7)
-        ensure(members.get(body.actor)?.includes('owner') && !grants.has(principal) &&
+        ensure(validKey({kty:'AKP',alg:'ML-DSA-65',pub:cmd.publicKey}) &&
+          members.get(body.actor)?.includes('owner') && !grants.has(principal) &&
           (!cmd.parent || grants.has(cmd.parent)),'Invalid machine grant')
         grants.set(principal,{...cmd,issuer:body.actor,seq:body.seq})
       }else if(cmd.type==='delegate.revoke'){
@@ -274,7 +283,7 @@ export async function verifyPasskeys(document:unknown,origin:string,trust:unknow
         for(const g of grants.values())
           if(!members.get(g.issuer)?.includes('owner') || !members.has(g.controller))g.revoked=true
       }
-      if(management)proof.predecessorBinding=request.input.head?'signed':'service only'
+      if(management)proof.predecessorBinding='signed'
     }catch(e){throw Error('Event '+body.seq+' · '+String(e instanceof Error ? e.message : e))}
   }
   return {origin,journal,approvals,limitations}

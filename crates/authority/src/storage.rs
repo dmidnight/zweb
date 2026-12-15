@@ -1,4 +1,4 @@
-//! Candidate encrypted records. Each recipient gets an independent X-Wing
+//! Encrypted records. Each recipient gets an independent ML-KEM-768
 //! encapsulation and content key, including offline recovery and additional
 //! devices. No shared DEK, unencrypted export or alternate unwrap path.
 //!
@@ -8,22 +8,22 @@
 //! The public envelope exposes length, suite and traffic patterns. It omits
 //! party keys and object labels. Static recipient keys lack forward secrecy.
 
-use crate::{public, Authority, Result};
-use aes_gcm::{aead::AeadInPlace, Aes256Gcm, KeyInit, Nonce};
+use crate::{Authority, Result, public};
+use aes_gcm::{Aes256Gcm, KeyInit, Nonce, aead::AeadInPlace};
 use hkdf::Hkdf;
-use rand::{rngs::OsRng, RngCore};
+use ml_kem::{
+    Decapsulate, Encapsulate, KeyExport, Seed, TryKeyInit,
+    ml_kem_768::{Ciphertext, DecapsulationKey, EncapsulationKey},
+};
+use rand::{RngCore, rngs::OsRng};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha384};
-use x_wing::{
-    Ciphertext, DecapsulationKeyRejectNonContrib as StrictKey, Decapsulator, Encapsulate,
-    EncapsulationKey, KeyExport, TryDecapsulate,
-};
 use zeroize::Zeroizing;
-use zweb_hybrid_signature::{verify, PUBLIC_BYTES, SIGNATURE_BYTES};
+use zweb_signature::{PUBLIC_BYTES, SIGNATURE_BYTES, verify};
 
-pub const PROFILE: &str = "zweb.candidate.xwing06.hkdf-sha384.aes256gcm/1";
+pub const PROFILE: &str = "zweb.ml-kem-768.ml-dsa-65.hkdf-sha384.aes256gcm/1";
 pub const MAX_PLAINTEXT: usize = 8 * 1024 * 1024;
-const INVALID: &str = "Invalid hybrid storage record";
+const INVALID: &str = "Invalid encrypted record";
 pub const MAX_ENVELOPE: usize = 2 * MAX_PLAINTEXT + 12_288;
 const MAX_COUNTER: u64 = (1 << 53) - 1;
 
@@ -43,16 +43,23 @@ fn label(s: &str) -> bool {
 }
 
 impl Context {
+    /// Only durable storage objects may be moved through the generic file CLI
+    /// or re-encrypted. Protocol messages have separate authorization rules.
+    pub fn is_storage(&self) -> bool {
+        matches!(
+            self.purpose.as_str(),
+            "storage.record" | "storage.backup" | "storage.replica"
+        )
+    }
+
     pub fn validate(&self) -> Result<()> {
         if label(&self.network)
             && label(&self.object)
             && label(&self.policy)
             && (1..=MAX_COUNTER).contains(&self.version)
             && (1..=MAX_COUNTER).contains(&self.epoch)
-            && matches!(
-                self.purpose.as_str(),
-                "storage.record" | "storage.backup" | "storage.replica" | "agents.handoff"
-            )
+            && (self.is_storage()
+                || matches!(self.purpose.as_str(), "agents.handoff" | "treasury.dkg"))
         {
             Ok(())
         } else {
@@ -80,7 +87,11 @@ pub struct Envelope {
     signature: String,
 }
 
-pub struct Secret(StrictKey);
+const PUBLIC_KEY_BYTES: usize = 1184;
+const ENCAPSULATION_BYTES: usize = 1088;
+pub const SEED_BYTES: usize = 64;
+
+pub struct Secret(DecapsulationKey);
 
 fn random<const N: usize>() -> Result<Zeroizing<[u8; N]>> {
     let mut bytes = Zeroizing::new([0; N]);
@@ -118,13 +129,13 @@ impl Secret {
         Self::from_seed(random()?)
     }
 
-    /// Import a high entropy X-Wing seed from separate custody. Never reuse a
+    /// Import a high entropy ML-KEM-768 seed from separate custody. Never reuse a
     /// signing seed, a passkey credential ID or user-chosen material here.
-    pub fn from_seed(seed: Zeroizing<[u8; 32]>) -> Result<Self> {
-        if *seed == [0; 32] {
+    pub fn from_seed(seed: Zeroizing<[u8; SEED_BYTES]>) -> Result<Self> {
+        if seed[..32] == [0; 32] || seed[32..] == [0; 32] || seed[..32] == seed[32..] {
             return Err(INVALID);
         }
-        Ok(Self(StrictKey::from(*seed)))
+        Ok(Self(DecapsulationKey::from_seed(Seed::from(*seed))))
     }
 
     pub fn recipient(&self, owner: &Authority, network: &str, epoch: u64) -> Result<Recipient> {
@@ -159,29 +170,12 @@ impl Secret {
     }
 }
 
-// The draft library accepts noncontributory public-key inputs during
-// encapsulation. Reject them before use, plus noncanonical encodings, even
-// when an owner signed them. The fixed clamped scalar is public, used solely
-// to test low order. The actual X-Wing agreement uses fresh random inputs.
-fn check_x25519(raw: &[u8]) -> Result<()> {
-    let point: [u8; 32] = raw.try_into().map_err(|_| INVALID)?;
-    let mut modulus = [0xff; 32];
-    modulus[0] = 0xed;
-    modulus[31] = 0x7f;
-    if point.iter().rev().ge(modulus.iter().rev())
-        || x25519_dalek::x25519([0; 32], point) == [0; 32]
-    {
-        return Err(INVALID);
-    }
-    Ok(())
-}
-
 impl Recipient {
     fn authenticate(&self, owner: &str, ctx: &Context) -> Result<EncapsulationKey> {
         if self.network != ctx.network || self.epoch != ctx.epoch {
             return Err(INVALID);
         }
-        let kem = decode(&self.kem, x_wing::ENCAPSULATION_KEY_SIZE)?;
+        let kem = decode(&self.kem, PUBLIC_KEY_BYTES)?;
         let scope = binding(&(PROFILE, &ctx.network, ctx.epoch))?;
         verify(
             &authority_bytes(owner)?,
@@ -191,8 +185,11 @@ impl Recipient {
             &decode(&self.signature, SIGNATURE_BYTES)?,
         )
         .map_err(|_| INVALID)?;
-        check_x25519(&kem[1184..])?;
-        EncapsulationKey::try_from(kem.as_slice()).map_err(|_| INVALID)
+        // Check the FIPS 203 modulus condition even on a validly signed public key.
+        if kem.iter().all(|b| *b == 0) {
+            return Err(INVALID);
+        }
+        EncapsulationKey::new_from_slice(&kem).map_err(|_| INVALID)
     }
 }
 
@@ -280,10 +277,8 @@ pub fn open(
     }
     let sender = authority_bytes(expected_sender)?;
     authority_bytes(expected_owner)?;
-    let ct =
-        Ciphertext::try_from(decode(&envelope.encapsulation, x_wing::CIPHERTEXT_SIZE)?.as_slice())
-            .map_err(|_| INVALID)?;
-    check_x25519(&ct[1088..])?;
+    let ct = Ciphertext::try_from(decode(&envelope.encapsulation, ENCAPSULATION_BYTES)?.as_slice())
+        .map_err(|_| INVALID)?;
     let nonce: [u8; 12] = decode(&envelope.nonce, 12)?
         .try_into()
         .map_err(|_| INVALID)?;
@@ -304,7 +299,9 @@ pub fn open(
         &decode(&envelope.signature, SIGNATURE_BYTES)?,
     )
     .map_err(|_| INVALID)?;
-    let shared = Zeroizing::new(secret.0.try_decapsulate(&ct).map_err(|_| INVALID)?);
+    // ML-KEM implicit rejection yields another secret on invalid input. Only
+    // successful authenticated decryption accepts a message.
+    let shared = Zeroizing::new(secret.0.decapsulate(&ct));
     cipher(&shared[..], &aad)?
         .decrypt_in_place(&Nonce::from(nonce), &aad, &mut *data)
         .map_err(|_| INVALID)?;
@@ -368,19 +365,17 @@ pub fn reencrypt(
         || next.context.object != current.object
         || next.context.version != current.version + 1
         || (next.owner == expected_owner && next.context.epoch < current.epoch)
-        || current.purpose == "agents.handoff"
-        || next.context.purpose == "agents.handoff"
+        || !current.is_storage()
+        || !next.context.is_storage()
     {
         return Err(INVALID);
     }
     let current_kem = secret.0.encapsulation_key().to_bytes();
-    let target_kem = decode(&next.recipient.kem, x_wing::ENCAPSULATION_KEY_SIZE)?;
+    let target_kem = decode(&next.recipient.kem, PUBLIC_KEY_BYTES)?;
     let unchanged = next.owner == expected_owner && next.context.epoch == current.epoch;
     // A same-device provider transfer keeps the authenticated KEM pin. A
-    // change of device epoch or owner replaces both KEM components.
-    if (current_kem[..1184] == target_kem[..1184]) != unchanged
-        || (current_kem[1184..] == target_kem[1184..]) != unchanged
-    {
+    // change of device epoch or owner replaces the KEM key.
+    if (current_kem.as_slice() == target_kem.as_slice()) != unchanged {
         return Err(INVALID);
     }
     let plain = open(secret, expected_sender, expected_owner, current, envelope)?;
@@ -414,6 +409,17 @@ mod tests {
         let mut raw = hex::decode(&*hex).unwrap();
         raw[byte] ^= 1;
         *hex = hex::encode(raw);
+    }
+
+    #[test]
+    fn reject_incomplete_or_repeated_seed_material() {
+        let mut seed = [42; SEED_BYTES];
+        assert!(Secret::from_seed(Zeroizing::new(seed)).is_err());
+        seed[..32].fill(0);
+        assert!(Secret::from_seed(Zeroizing::new(seed)).is_err());
+        seed[..32].fill(42);
+        seed[32..].fill(0);
+        assert!(Secret::from_seed(Zeroizing::new(seed)).is_err());
     }
 
     #[test]
@@ -452,18 +458,20 @@ mod tests {
             context: ctx,
         };
         let stale = old_secret.recipient(&custodian, &old_ctx.network, 2)?;
-        assert!(reencrypt(
-            &old_secret,
-            &trusted,
-            &owner,
-            &old_ctx,
-            &original,
-            Destination {
-                recipient: &stale,
-                ..to(&backup_ctx)
-            }
-        )
-        .is_err());
+        assert!(
+            reencrypt(
+                &old_secret,
+                &trusted,
+                &owner,
+                &old_ctx,
+                &original,
+                Destination {
+                    recipient: &stale,
+                    ..to(&backup_ctx)
+                }
+            )
+            .is_err()
+        );
         let replica = Context {
             purpose: "storage.replica".into(),
             version: 2,
@@ -487,15 +495,17 @@ mod tests {
             &**open(&old_secret, &trusted, &owner, &replica, &moved)?,
             msg
         );
-        assert!(reencrypt(
-            &old_secret,
-            &trusted,
-            &owner,
-            &old_ctx,
-            &original,
-            to(&old_ctx)
-        )
-        .is_err());
+        assert!(
+            reencrypt(
+                &old_secret,
+                &trusted,
+                &owner,
+                &old_ctx,
+                &original,
+                to(&old_ctx)
+            )
+            .is_err()
+        );
         let backup = reencrypt(
             &old_secret,
             &trusted,
@@ -509,15 +519,17 @@ mod tests {
         drop(old_secret);
         drop(old_key);
         let rebuilt = Secret::from_seed(seed)?;
-        assert!(restore(
-            &rebuilt,
-            &trusted,
-            &owner,
-            &old_ctx,
-            &pin,
-            &fork.export()?.0
-        )
-        .is_err());
+        assert!(
+            restore(
+                &rebuilt,
+                &trusted,
+                &owner,
+                &old_ctx,
+                &pin,
+                &fork.export()?.0
+            )
+            .is_err()
+        );
         assert_eq!(
             &**restore(&rebuilt, &trusted, &owner, &old_ctx, &pin, &data)?,
             msg
@@ -532,7 +544,49 @@ mod tests {
     }
 
     #[test]
-    fn owner_must_authorize_both_recipient_components() -> Result<()> {
+    fn protocol_messages_cannot_be_converted_to_or_from_storage() -> Result<()> {
+        let secret = Secret::generate()?;
+        let author = generate()?;
+        let sender = public(&author);
+        let custodian = generate()?;
+        let owner = public(&custodian);
+        let recipient = secret.recipient(&custodian, "test", 1)?;
+        let record = context();
+        let original = seal(&author, &recipient, &owner, &record, b"record")?;
+        for purpose in ["agents.handoff", "treasury.dkg"] {
+            let protocol = Context {
+                purpose: purpose.into(),
+                ..record.clone()
+            };
+            let message = seal(&author, &recipient, &owner, &protocol, b"message")?;
+            assert_eq!(
+                &**open(&secret, &sender, &owner, &protocol, &message)?,
+                b"message"
+            );
+            assert!(open(&secret, &sender, &owner, &record, &message).is_err());
+            for (current, envelope, destination) in [
+                (&record, &original, &protocol),
+                (&protocol, &message, &record),
+                (&protocol, &message, &protocol),
+            ] {
+                let next = Context {
+                    version: 2,
+                    ..destination.clone()
+                };
+                let target = Destination {
+                    sender: &author,
+                    recipient: &recipient,
+                    owner: &owner,
+                    context: &next,
+                };
+                assert!(reencrypt(&secret, &sender, &owner, current, envelope, target).is_err());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn owner_must_authorize_a_valid_ml_kem_recipient() -> Result<()> {
         let owner = generate()?;
         let trusted = public(&owner);
         let sender = generate()?;
@@ -540,19 +594,22 @@ mod tests {
         let ctx = context();
         let rejects = |r: &Recipient| seal(&sender, r, &trusted, &ctx, b"data").is_err();
         assert!(seal(&sender, &cert, &public(&sender), &ctx, b"data").is_err());
-        for index in [0, 1184] {
+        for index in [0, PUBLIC_KEY_BYTES - 1] {
             let mut r = cert.clone();
             flip(&mut r.kem, index);
             assert!(rejects(&r));
         }
-        for index in [0, 64] {
+        for index in [0, SIGNATURE_BYTES - 1] {
             let mut r = cert.clone();
             flip(&mut r.signature, index);
             assert!(rejects(&r));
         }
-        for point in [[0; 32], [0xff; 32]] {
-            let mut raw = hex::decode(&cert.kem).unwrap();
-            raw[1184..].copy_from_slice(&point);
+        for raw in [
+            vec![0; PUBLIC_KEY_BYTES],
+            vec![0xff; PUBLIC_KEY_BYTES], // Encoded coefficients exceed q.
+            vec![1; PUBLIC_KEY_BYTES - 1],
+            vec![1; PUBLIC_KEY_BYTES + 1],
+        ] {
             let scope = binding(&(PROFILE, "test", 1))?;
             let signature = owner.sign("storage.recipient", &scope, &raw).unwrap();
             let invalid = Recipient {
@@ -579,9 +636,11 @@ mod tests {
         let owner = public(&owner);
         let rejects = |e: &Envelope, c: &Context| open(&key, &sender, &owner, c, e).is_err();
         key.check_recipient(&recipient, &owner, &ctx)?;
-        assert!(Secret::generate()?
-            .check_recipient(&recipient, &owner, &ctx)
-            .is_err());
+        assert!(
+            Secret::generate()?
+                .check_recipient(&recipient, &owner, &ctx)
+                .is_err()
+        );
         assert!(open(&key, &owner, &owner, &ctx, &env).is_err());
         assert!(open(&key, &sender, &sender, &ctx, &env).is_err());
         for (field, val) in [
@@ -591,18 +650,19 @@ mod tests {
             ("version", json!(2)),
             ("policy", json!("other")),
             ("purpose", json!("agents.handoff")),
+            ("purpose", json!("treasury.dkg")),
         ] {
             let mut c = to_value(&ctx).unwrap();
             c[field] = val;
             let c = from_value(c).unwrap();
             assert!(rejects(&env, &c));
         }
-        for n in [0, 64] {
+        for n in [0, SIGNATURE_BYTES - 1] {
             let mut forged = env.clone();
             flip(&mut forged.signature, n);
             assert!(rejects(&forged, &ctx));
         }
-        for n in [0, 1088] {
+        for n in [0, ENCAPSULATION_BYTES - 1] {
             let mut forged = env.clone();
             flip(&mut forged.encapsulation, n);
             assert!(rejects(&forged, &ctx));
@@ -611,10 +671,10 @@ mod tests {
         partial.signature.truncate(128);
         assert!(rejects(&partial, &ctx));
         let mut downgrade = env.clone();
-        downgrade.profile = "legacy".into();
+        downgrade.profile = "unknown".into();
         assert!(rejects(&downgrade, &ctx));
         let mut extra = to_value(&env).unwrap();
-        extra["legacyWrap"] = json!("anything");
+        extra["alternateWrap"] = json!("anything");
         assert!(from_value::<Envelope>(extra).is_err());
         let mut malformed = env;
         malformed.nonce.clear();

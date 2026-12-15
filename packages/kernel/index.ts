@@ -1,4 +1,4 @@
-import {p256} from '@noble/curves/p256'
+import {jwk,sign,validKey,verifyJwk,type PublicKey} from '../pq/index.ts'
 import {sha256} from '@noble/hashes/sha256'
 import {bytesToHex} from '@noble/hashes/utils'
 import {actors} from './actors.ts'
@@ -48,13 +48,33 @@ function ordered(x:unknown):unknown{
 export const bytes=(x:unknown)=>new TextEncoder().encode(JSON.stringify(ordered(x)))
 export const hash=(x:unknown)=>'sha256:'+bytesToHex(sha256(bytes(x)))
 const encode=(x:Uint8Array)=>btoa(String.fromCharCode(...x)).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'')
-const decode=(x:string)=>Uint8Array.from(atob(x.replaceAll('-','+').replaceAll('_','/')),c=>c.charCodeAt(0))
-export function keypair(jwk?:JsonWebKey){
-  if(jwk&&!jwk.d)throw Error('Missing private key')
-  const secret=jwk?decode(jwk.d!):p256.utils.randomPrivateKey()
-  const pub=p256.getPublicKey(secret,false)
-  const publicKey={kty:'EC',crv:'P-256',x:encode(pub.slice(1,33)),y:encode(pub.slice(33))}
-  return {publicKey,sign:(data:unknown)=>encode(p256.sign(sha256(bytes(data)),secret).toCompactRawBytes())}
+// Only explicit offline key initialization exports the signing seed.
+export function generatePrivateJwk(){
+  const secret=crypto.getRandomValues(new Uint8Array(32))
+  try{return {...jwk(secret),priv:encode(secret)}}finally{secret.fill(0)}
+}
+function signingSeed(input:unknown){
+  if(input===undefined)return crypto.getRandomValues(new Uint8Array(32))
+  if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).length!==4||
+    !Object.hasOwn(input,'priv'))throw Error('Expected a private ML-DSA-65 JWK')
+  const {priv,...publicKey}=input as Record<string,unknown>
+  if(!validKey(publicKey)||typeof priv!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(priv))
+    throw Error('Expected a private ML-DSA-65 JWK')
+  const secret=Uint8Array.from(atob(priv.replaceAll('-','+').replaceAll('_','/')),c=>c.charCodeAt(0))
+  if(encode(secret)!==priv||!secret.some(Boolean)){
+    secret.fill(0)
+    throw Error('Invalid ML-DSA-65 signing seed')
+  }
+  return secret
+}
+export function keypair(input?:unknown){
+  const secret=signingSeed(input)
+  const publicKey=jwk(secret)
+  if(input!==undefined&&(input as PublicKey).pub!==publicKey.pub){
+    secret.fill(0)
+    throw Error('ML-DSA-65 public key differs from signing seed')
+  }
+  return {publicKey,sign:(data:unknown)=>encode(sign(secret,bytes(data)))}
 }
 function seal({profile,realm,head,events}:Ledger){return {profile,realm,head,count:events.length}}
 function commit(book:Ledger,state:State,key:Signer,id:string,actor:string,command:Command):Book{
@@ -70,11 +90,11 @@ export function verify(input:unknown,pin:string,expectedHead?:string):Verificati
   try {
     if(book.profile!=='web5-local/1'||!book.events.length||!pin||pin!==hash(book.publicKey)) throw Error('Unexpected signer or profile')
     const pub=(k:JsonWebKey)=>{
-      if(k.kty!=='EC'||k.crv!=='P-256'||!k.x||!k.y||Object.hasOwn(k,'d')) throw Error('Invalid public key')
-      return Uint8Array.of(4,...decode(k.x),...decode(k.y))
+      if(!validKey(k)||Object.keys(k).length!==3)throw Error('Invalid public key')
+      return k
     }
     let key=pub(book.publicKey)
-    const valid=(sig:string,data:unknown)=>p256.verify(decode(sig),sha256(bytes(data)),key)
+    const valid=(sig:string,data:unknown)=>verifyJwk(key,bytes(data),sig)
     const keys=new Map([[pin,key]])
     if(book.keyHistory!==undefined){
       const history=book.keyHistory

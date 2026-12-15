@@ -3,15 +3,15 @@
   "epoch": 1,
   "scope": "full-reference",
   "requirements": {
-    "identity": "Hybrid inception, successor, recovery, rotation, device loss and fork handling",
-    "wallet": "Hybrid transaction authorization and independent recovery with no passkey-only override",
-    "governance": "Dual seals, independent witness transition, authority continuity and historical evaluator replay",
-    "discovery": "Bounded authenticated history, cold discovery, dual routing and downgrade resistance",
-    "storage": "Hybrid key establishment, authenticated re-encryption, backup and restore across providers",
-    "credentials": "Hybrid issuer and status authority, private proof soundness and privacy review, reissuance",
-    "agents": "Hybrid scoped grants, artifact verification, private handoffs and revocation",
-    "payments": "Hybrid consent and treasury policy with separately disclosed rail-specific risks",
-    "distribution": "Hybrid update and rollback protection from an independently authenticated initial trust root"
+    "identity": "ML-DSA-65 inception, successor, recovery, rotation, device loss and fork handling",
+    "wallet": "ML-DSA-65 transaction authorization and independent recovery with no passkey-only override",
+    "governance": "ML-DSA-65 seals, independent witness transition, authority continuity and historical evaluator replay",
+    "discovery": "Bounded authenticated history, cold discovery, routing resilience and downgrade resistance",
+    "storage": "ML-KEM-768 key establishment, authenticated re-encryption, backup and restore across providers",
+    "credentials": "ML-DSA-65 issuer and status authority, private proof soundness and privacy review, reissuance",
+    "agents": "ML-DSA-65 scoped grants, artifact verification, private handoffs and revocation",
+    "payments": "ML-DSA-65 consent and treasury policy with separately disclosed rail-specific risks",
+    "distribution": "ML-DSA-65 update and rollback protection from an independently authenticated initial trust root"
   },
   "qualifiedProfiles": {}
 }

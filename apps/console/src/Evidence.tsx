@@ -117,7 +117,7 @@ export default function Evidence({book,state,navigate}:Props){
         <Field title="Signing key fingerprint" value={pin}/>
         <Field title="Head digest" value={book.head}/>
       </div>
-      <div className="muted">Each event includes an actor assertion and a service signature. Use the passkey verifier to check actor signatures separately. Exports include the full workspace in plain text. Share only with authorized reviewers.</div>
+      <div className="muted">Each event includes an actor assertion and a service signature. Use the approval verifier to check passkey and device signatures separately. Exports include the full workspace in plain text. Share only with authorized reviewers.</div>
       {verdict && <div className={'ev-report row '+(verdict.valid?'':'ev-fail')} role="status">
         {verdict.valid?<><ShieldCheck size={18}/>{verdict.count} signed events replayed. Each state matches the local evaluator and the seal matches the workspace key.</>:<><ShieldAlert size={18}/>{verdict.error}</>}
       </div>}
@@ -145,7 +145,7 @@ export default function Evidence({book,state,navigate}:Props){
         <Field title="Event digest" value={current.digest}/>
         <Field title="Previous event digest" value={current.body.previous??''}/>
         <Field title="State digest" value={current.body.stateDigest}/>
-        <Field title="P-256 signature" value={current.signature}/>
+        <Field title="ML-DSA-65 signature" value={current.signature}/>
         <Field title="Request ID" value={current.body.id}/>
       </article>}
     </div>

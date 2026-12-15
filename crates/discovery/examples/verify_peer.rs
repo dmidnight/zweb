@@ -1,10 +1,10 @@
 //! Opt-in, cold-client DID resolution drill. No wallet or shared peer cache.
 #![forbid(unsafe_code)]
-use libp2p::{multiaddr::Protocol, Multiaddr, PeerId};
-use serde_json::{json, Value};
+use libp2p::{Multiaddr, PeerId, multiaddr::Protocol};
+use serde_json::{Value, json};
 use std::{collections::HashSet, fs, path::PathBuf, time::Duration};
 use tokio::time::{sleep, timeout};
-use zweb_discovery::{start_with, Config};
+use zweb_discovery::{Config, start_with};
 
 struct Scratch(PathBuf);
 impl Scratch {
@@ -75,14 +75,8 @@ async fn resolve(overlay: &str, did: &str, head: &str, seed: &str) -> Result<u64
 }
 
 async fn check(overlay: &str, did: &str, head: &str, seeds: &[String]) -> Result<Value, String> {
-    let digest = |s: &str| {
-        s.len() == 44
-            && s.starts_with('I')
-            && s.bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
-    };
-    if !did.strip_prefix("did:keri:").is_some_and(digest) || !digest(head) {
-        return Err("expected a public did:keri identifier and exact KERI digest".into());
+    if !web5_identity::valid_did(did) || !web5_identity::valid_digest(head) {
+        return Err("expected a public did:zweb:solo identifier and exact event digest".into());
     }
     if !(2..=8).contains(&seeds.len()) {
         return Err("supply two to eight distinct seed peers".into());
@@ -123,7 +117,7 @@ mod tests {
     #[tokio::test]
     async fn independent_cold_clients_require_exact_head() {
         let bundle: Value =
-            serde_json::from_str(include_str!("../../identity/fixtures/keripy.json")).unwrap();
+            serde_json::from_str(include_str!("../../identity/fixtures/solo.json")).unwrap();
         let did = bundle["did"].as_str().unwrap();
         let state = web5_identity::verify(&bundle).unwrap();
         let head = state["head"].as_str().unwrap();
@@ -169,9 +163,12 @@ mod tests {
             2
         );
         // A valid predecessor pin alone must not certify a pinned head check.
-        assert!(check("main", did, &did[9..], &seeds)
-            .await
-            .unwrap_err()
-            .contains("unexpected"));
+        let inception = did.strip_prefix(web5_identity::PREFIX).unwrap();
+        assert!(
+            check("main", did, inception, &seeds)
+                .await
+                .unwrap_err()
+                .contains("unexpected")
+        );
     }
 }

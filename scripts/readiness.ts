@@ -1,6 +1,6 @@
 // No network reads, no automatic enrollment of reviewers, no private evidence
 // in the output. A green test is never sufficient for independent acceptance.
-import {createPublicKey, verify} from 'node:crypto'
+import {publicPin,verifySignature} from './release-signature.ts'
 import {existsSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs'
 import {join,resolve} from 'node:path'
 import {launchGaps} from './launch.ts'
@@ -34,16 +34,10 @@ export function assess(current:Source, report?:Qualification) {
 
 export type Binding = {commit:string, report:string, manifest:string, image:string}
 export type Review = Binding & {profile:string, gate:string, evidence:string, issued:number, expires:number, decision:string}
-function publicPin(pem:string) {
-  if (!pem.startsWith('-----BEGIN PUBLIC KEY-----')) throw Error('Expected a public key')
-  const key = createPublicKey(pem)
-  if (key.asymmetricKeyType !== 'ed25519') throw Error('Only Ed25519 reviewer keys are accepted')
-  return {key, id:sha(key.export({format:'der',type:'spki'}))}
-}
 export function verifyReview(gate:string, binding:Binding, releaseKey:string, reviewer:string,
     statement:Buffer, signature:Buffer, evidence:Buffer, now:number) {
   const signer = publicPin(reviewer)
-  if (signer.id === publicPin(releaseKey).id || !verify(null,statement,signer.key,signature)) return false
+  if (signer.id === publicPin(releaseKey).id || !verifySignature(signer,statement,signature)) return false
   const r:Review = JSON.parse(statement.toString())
   if (gate === 'settlement') {
     const payment = JSON.parse(evidence.toString())
@@ -87,8 +81,10 @@ function main() {
           {cwd:root,stdin:'ignore',env:{...process.env, WEB5_RELEASE_DIR:release}}).success
         const used = new Map<string,string>()
         if (signed) for (const gate of gates) {
+          let reviewer:string
           try{
-            const id=publicPin(read(join(pins,gate+'.pem')).toString()).id
+            reviewer=read(join(pins,gate+'.pem')).toString()
+            const id=publicPin(reviewer).id
             const other=used.get(id)
             if(other){reviewed.delete(other);continue}
             used.set(id,gate)
@@ -96,7 +92,7 @@ function main() {
           const base = join(release,'reviews',gate)
           if (!existsSync(base+'.json')) continue
           try {
-            if (verifyReview(gate,bind,read(releasePin).toString(),read(join(pins,gate+'.pem')).toString(),
+            if (verifyReview(gate,bind,read(releasePin).toString(),reviewer,
               read(base+'.json'),read(base+'.sig'),read(base+'.evidence'),Math.floor(Date.now()/1000))) reviewed.add(gate)
           } catch { /* Malformed or unpinned evidence cannot grant approval. */ }
         }

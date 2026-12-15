@@ -1,7 +1,9 @@
 // Standalone Bun countersignature verification. Validate the service
 // journal independently before trusting any of its contents.
-import {createHash,createPublicKey,verify} from 'node:crypto'
-import {readFileSync} from 'node:fs'
+import {createHash} from 'node:crypto'
+import {readFileSync,statSync} from 'node:fs'
+import {validKey,verifyJwk} from '../../packages/pq/index.ts'
+import {parseExport} from './index.ts'
 
 
 function sorted(v:unknown):unknown{
@@ -22,11 +24,13 @@ export function treeRoot(book:{realm:string,events:{digest:string}[]}){
   const leaves=book.events.map(({digest},index)=>sha(Buffer.concat([Buffer.of(0),canonical({realm:book.realm,index,digest})])))
   return 'sha256:'+tree(leaves,0,leaves.length).toString('hex')
 }
-export function verifyWitness(book:{realm:string,events:{digest:string,body:{signingKid?:string}}[],head:string,publicKey:unknown,witness?:{body:Record<string, unknown>,signature:string,publicKey:import('node:crypto').JsonWebKey}},pin:string,expectedHead?:string){
+export function verifyWitness(book:{realm:string,events:{digest:string,body:{signingKid?:string}}[],head:string,publicKey:unknown,witness?:{body:Record<string, unknown>,signature:string,publicKey:JsonWebKey}},pin:string,expectedHead?:string){
+  if(!book.witness||Object.keys(book.witness).length!==3)
+    throw Error('Unexpected witness envelope')
   const {body,signature,publicKey}=book.witness??{}
-  if(!pin||publicKey?.kty!=='OKP'||publicKey?.crv!=='Ed25519'||publicKey.d||fingerprint(publicKey)!==pin)
+  if(!pin||!validKey(publicKey)||Object.keys(publicKey).length!==3||fingerprint(publicKey)!==pin)
     throw Error('Untrusted witness key')
-  if(body?.type!=='web5.witness.v1'||!verify(null,canonical(body),createPublicKey({format:'jwk',key:publicKey}),Buffer.from(signature!,'base64url')))
+  if(body?.type!=='web5.witness.v1'||typeof signature!=='string'||!verifyJwk(publicKey,canonical(body),signature))
     throw Error('Invalid witness signature')
   if(!book.events.length||book.realm!==body.realm||book.events.length!==body.count||book.head!==body.head||
       book.events.at(-1)!.digest!==body.head||body.root!==treeRoot(book)||body.authority!==fingerprint(book.publicKey)||
@@ -39,7 +43,9 @@ if(import.meta.main){
   try{
     const [file,pin,expectedHead]=process.argv.slice(2)
     if(!file||!pin)throw Error('Usage: bun apps/verifier/witness.ts export.json sha256:pin [sha256:head]')
-    const book=JSON.parse(readFileSync(file,'utf8'))
+    const stat=statSync(file)
+    if(!stat.isFile()||stat.size>64*1024*1024)throw Error('Expected a regular file up to 64 MiB')
+    const book=parseExport(new TextDecoder('utf-8',{fatal:true}).decode(readFileSync(file))) as Parameters<typeof verifyWitness>[0]
     verifyWitness(book,pin,expectedHead)
     console.log(JSON.stringify({witness:'verified',head:book.head,freshness:expectedHead?'matched':'unknown',
       scope:'Countersignature over event digests only. Run the journal and passkey checks separately.'}))

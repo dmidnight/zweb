@@ -9,6 +9,8 @@
 !apps/console/src/**
 !packages/*/package.json
 !packages/**/*.ts
+!packages/kem/zweb_kem.js
+!packages/kem/zweb_kem_bg.wasm
 !tools/**/*.ts
 !examples/*.json
 !backend/Cargo.toml
@@ -43,5 +45,5 @@
 
 !crates/authority/Cargo.toml
 !crates/authority/src/**/*.rs
-!crates/hybrid-signature/Cargo.toml
-!crates/hybrid-signature/src/**/*.rs
+!crates/signature/Cargo.toml
+!crates/signature/src/**/*.rs

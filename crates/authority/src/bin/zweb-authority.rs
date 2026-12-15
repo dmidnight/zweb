@@ -71,11 +71,11 @@ fn key(path: &str) -> Result<Authority> {
         || opened.dev() != meta.dev()
         || opened.nlink() != 1
         || opened.mode() & 0o7777 != 0o600
-        || opened.len() != 64
+        || opened.len() != zweb_authority::SEED_BYTES as u64
     {
         return Err("expected a private 0600 key file");
     }
-    let mut bytes = zeroize::Zeroizing::new([0u8; 64]);
+    let mut bytes = zeroize::Zeroizing::new([0u8; zweb_authority::SEED_BYTES]);
     file.read_exact(bytes.as_mut())
         .map_err(|_| "key read failed")?;
     zweb_authority::import(bytes.as_ref())
@@ -178,7 +178,7 @@ fn proposal(
         None => (identity::INCEPTION.into(), String::new(), 1),
     };
     let intent = Intent {
-        profile: "zweb.intent/1".into(),
+        profile: zweb_authority::INTENT_PROFILE.into(),
         network: network.into(),
         audience,
         purpose: format!("identity.{purpose}"),

@@ -72,8 +72,7 @@ fn current(db: &V, v: &V) -> bool {
 pub fn active(db: &V, v: &V) -> bool {
     v["status"] == "active" && current(db, v) && has_closure(db, v)
 }
-// Prior versions activated successors on votes alone. Do not grandfather
-// those records as evidence of migration.
+// Require signed closure evidence before a successor vault can become active.
 fn has_closure(db: &V, v: &V) -> bool {
     if v["predecessor"].is_null() {
         return true;
@@ -92,7 +91,7 @@ fn has_closure(db: &V, v: &V) -> bool {
         && st["oldDigest"] == old["digest"]
         && st["newDigest"] == v["digest"]
         && st["remaining"] == "0"
-        && verify_es256(
+        && verify_ml_dsa(
             &v["closureObserver"],
             canonical(st).as_bytes(),
             text(&proof["signature"]),
@@ -274,7 +273,7 @@ fn validate_closure(db: &V, user: &str, f: &V) -> Result<()> {
             && f["statement"] == statement
             && provisioned(next)
             && disbursement::observer().is_some_and(|key| key == next["closureObserver"])
-            && verify_es256(
+            && verify_ml_dsa(
                 &next["closureObserver"],
                 canonical(&statement).as_bytes(),
                 text(&f["signature"]),

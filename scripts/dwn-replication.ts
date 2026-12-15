@@ -5,10 +5,12 @@ import {cp,mkdtemp,rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {chromium,type Page} from 'playwright'
-import {decryptFile,deliveryProvider,encryptFile,fanout,fingerprint,recordID,type Grant,type RecordItem} from '../packages/dwn/index.ts'
+import {deliveryProvider,fanout,fingerprint,recordID,type Grant,type RecordItem} from '../packages/dwn/index.ts'
+import {sealFile,openFile,openManifest} from '../packages/dwn/drive.ts'
 import {recoverReplicas,migrateReplicas,type Reader,type Download} from '../packages/dwn/replication.ts'
 import {hash} from '../packages/kernel/index.ts'
 import {launchLocal,type LocalService} from './local.ts'
+import {browserProof} from './test-device.ts'
 
 type Body=Record<string,unknown>
 async function request<T>(page:Page,path:string,data:Body={},signal?:AbortSignal):Promise<T>{
@@ -28,16 +30,18 @@ async function command<T>(page:Page,path:string,data:Body):Promise<T>{
     page,'/api/auth/approve/options',{digest})
   const response=await page.evaluate(async opts=>(await navigator.credentials.get({
     publicKey:PublicKeyCredential.parseRequestOptionsFromJSON(opts)}) as PublicKeyCredential).toJSON(),ticket.options)
-  const {approvalId}=await request<{approvalId:string}>(page,'/api/auth/approve/verify',{requestId:ticket.requestId,response})
+  const proof=await browserProof(page,'approve',ticket.requestId,ticket.options.challenge,response)
+  const {approvalId}=await request<{approvalId:string}>(page,'/api/auth/approve/verify',{requestId:ticket.requestId,response,...proof})
   return request<T>(page,path,{...data,approvalId})
 }
 
 const root=await mkdtemp(join(tmpdir(),'zrep-'))
+const binary=join(import.meta.dir,'../backend/target',Bun.argv.includes('--optimized')?'release':'debug','web5')
 const services:LocalService[]=[]
 const browser=await chromium.launch()
 const staticDir=join(root,'static')
 async function start(name:string,port=0){
-  const service=await launchLocal({port,reuse:false,build:false,dataDir:join(root,name),
+  const service=await launchLocal({port,binary,reuse:false,build:false,dataDir:join(root,name),
     env:{PATH:process.env.PATH,HOME:root,TMPDIR:root,WEB5_STATIC_DIR:staticDir}})
   services.push(service)
   assert.ok(service.owned)
@@ -57,7 +61,9 @@ async function register(name:string){
   await page.getByRole('button',{name:'Create wallet',exact:true}).click()
   await page.getByText('No organizations yet').waitFor()
   const {user:{id:account}}=await request<{user:{id:string}}>(page,'/api/session')
-  const {publicKeyJwk}=await request<{publicKeyJwk:JsonWebKey}>(page,'/api/dwn/list')
+  const {publicKeyJwk}=await request<Pick<Reader,'publicKeyJwk'>>(page,'/api/dwn/list')
+  assert.equal(publicKeyJwk.kty,'AKP')
+  assert.equal(publicKeyJwk.alg,'ML-DSA-65')
   const reader:Reader={origin,account,publicKeyJwk,read:(id,signal)=>request<Download>(page,'/api/dwn/read',{id},signal)}
   const destination=async(id:string,bytes:number)=>({...reader,grant:await command<Grant>(page,'/api/dwn/grant',{id,bytes})})
   return {server,page,reader,destination}
@@ -67,9 +73,13 @@ try {
   const a=await register('primary'),b=await register('mirror'),c=await register('replacement')
   const all=[a,b,c]
   assert.equal(new Set(all.map(t=>fingerprint(t.reader.publicKeyJwk))).size,3)
-  const bytes=crypto.getRandomValues(new Uint8Array(8192))
-  const passphrase=crypto.randomUUID()
-  const ciphertext=await encryptFile('private.bin',bytes,passphrase)
+  // The replica nodes receive only opaque records. An inline file keeps the
+  // quorum and billing tests independent of the manifest's chunking policy.
+  const bytes=crypto.getRandomValues(new Uint8Array(3072))
+  const key=await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt'])
+  const sealed=await sealFile(key,a.reader.account,new File([bytes],'private.bin'))
+  assert.equal(sealed.length,1)
+  const [ciphertext]=sealed
   const id=recordID(ciphertext),size=Buffer.from(ciphertext,'base64url').length
   const sources=[a.reader,b.reader]
   const initial=await Promise.all([a,b].map(async t=>deliveryProvider(t.reader,(await t.destination(id,size)).grant)))
@@ -105,9 +115,11 @@ try {
   assert.equal(restarted.url,c.reader.origin)
   const restored=await recoverReplicas(id,[c.reader],1)
   assert.deepEqual(restored.receipts,[signed])
-  const file=await decryptFile(id,restored.ciphertext,passphrase)
-  assert.equal(file.name,'private.bin')
-  assert.deepEqual(file.bytes,bytes)
+  await assert.rejects(openManifest(key,c.reader.account,id,restored.ciphertext))
+  const manifest=await openManifest(key,a.reader.account,id,restored.ciphertext)
+  assert.equal(manifest.name,'private.bin')
+  const file=await openFile(key,a.reader.account,manifest,async()=>{throw Error('Unexpected chunk')})
+  assert.deepEqual(new Uint8Array(await file.arrayBuffer()),bytes)
   const tombstone=await command<RecordItem>(c.page,'/api/dwn/delete',{id})
   assert.equal(tombstone.deleted,true)
   await assert.rejects(recoverReplicas(id,[c.reader],1),/Insufficient/)

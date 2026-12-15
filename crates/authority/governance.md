@@ -1,6 +1,6 @@
-# Hybrid governance archive
+# Signed governance archive
 
-`zweb.governance/1` is an experimental finite-state process profile. It covers formation, process steps, adoption of a successor constitution, changes of controller and witness, and replay from genesis. It has its own signed history. It cannot infer authority from a pilot journal or convert old signatures to hybrid signatures.
+`zweb.governance/1` is an experimental finite-state process profile. It covers formation, process steps, adoption of a successor constitution, changes of controller and witness, and replay from genesis. Its signed history starts at the agreed genesis.
 
 ## Verify an archive
 
@@ -17,7 +17,7 @@ Use `cargo +1.96.0 test --locked --manifest-path crates/authority/Cargo.toml --l
 
 ## Issue and retain a decision
 
-1. The issuing application archives the [typed Genesis](src/governance.rs) and verifies its digest using `Ledger::start`. The constitution commits to the ordered rules, evaluator identifier, authority epoch, controller quorum and separate witness quorum. Each member uses an Ed25519 and ML-DSA-65 pair. Both parts are required. Each quorum has up to eight members. Witnesses must have a strict majority threshold. No public-key component can occur in both roles or be reinstated after removal.
+1. The issuing application archives the [typed Genesis](src/governance.rs) and verifies its digest using `Ledger::start`. The constitution commits to the ordered rules, evaluator identifier, authority epoch, controller quorum and separate witness quorum. Each member uses an ML-DSA-65 signing key. Each quorum has up to eight members. Witnesses must have a strict majority threshold. Each signing key belongs to one role. Retired keys cannot be reinstated.
 2. Call `Ledger::propose` with an empty-object intent body, organization as audience, network, current authority epoch, fresh operation and challenge, validity window and command. Provide trusted UTC seconds for live checks. The proposal binds the preceding checkpoint, historical evaluator, complete command and computed result. The first decision must be `governance.form`. Subsequent decisions use `governance.advance` or `governance.adopt`.
 3. The **preceding** controller quorum signs the proposal using the authority crate's `sign`. For adoption, the successor quorum additionally signs `Ledger::acceptance` with purpose `governance.accept`. That approval cannot authorize the old side. Collect the exact signature arrays in a `Decision`. Preserve their order on retry.
 4. Each independently operated witness checks this decision against its own ledger and calls `Ledger::witness`. The signer commits the decision digest at the previous head in a private journal before releasing its countersignature. The journal permits only an exact retry at that head. The current quorum signs `governance.witness`. Adoption also requires incoming witnesses to sign `governance.assume`, even when membership stays the same.

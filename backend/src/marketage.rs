@@ -8,6 +8,8 @@ use std::{
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
+// A 1,952-byte public key and 3,309-byte signature plus base64url and status fields.
+const MAX_STATUS: usize = 8 * 1024;
 const TABLE: &str = "marketAgeChallenges";
 static WORKERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 struct Config {
@@ -25,11 +27,13 @@ fn configured_file(name: &str) -> Option<(PathBuf, u32)> {
 // A signed snapshot can be replayed until its short expiry. CL v1 cannot
 // satisfy a policy requiring individual nonrevocation.
 fn active_status(file: &V, issuer: &str, trusted: &str, t: i64) -> bool {
-    let key = public_jwk(&file["key"]);
+    let key = &file["key"];
     let body = &file["status"];
     let issued = num(&body["issuedAt"]);
     let expires = num(&body["expiresAt"]);
-    hash(&key) == trusted
+    file.as_object().is_some_and(|o| o.len() == 3)
+        && key == &public_jwk(key)
+        && hash(key) == trusted
         && issued > 0
         && issued <= t
         && t < expires
@@ -37,7 +41,7 @@ fn active_status(file: &V, issuer: &str, trusted: &str, t: i64) -> bool {
         && body
             == &json!({"profile":"zweb.age.issuer-status/1","issuerPin":issuer,
             "active":true,"issuedAt":issued,"expiresAt":expires})
-        && verify_es256(&key, canonical(body).as_bytes(), text(&file["signature"]))
+        && verify_ml_dsa(key, canonical(body).as_bytes(), text(&file["signature"]))
 }
 fn status_permits(issuer: &str) -> bool {
     let policy = env::var_os("ZWEB_AGE_REVOCATION");
@@ -56,10 +60,10 @@ fn status_permits(issuer: &str) -> bool {
         return false;
     };
     let mut data = Vec::new();
-    let Ok(mut file) = fs::File::open(path).map(|f| f.take(4097)) else {
+    let Ok(mut file) = fs::File::open(path).map(|f| f.take(MAX_STATUS as u64 + 1)) else {
         return false;
     };
-    if file.read_to_end(&mut data).is_err() || data.len() > 4096 {
+    if file.read_to_end(&mut data).is_err() || data.len() > MAX_STATUS {
         return false;
     }
     serde_json::from_slice::<V>(&data)
@@ -245,10 +249,23 @@ mod tests {
         let signed = |active: bool, expires: i64| {
             let body = json!({"profile":"zweb.age.issuer-status/1","issuerPin":"source",
                 "active":active,"issuedAt":100,"expiresAt":expires});
-            json!({"key":key,"status":body,"signature":sign_es256(&sk,canonical(&body).as_bytes()).unwrap()})
+            json!({"key":key,"status":body,"signature":sign_ml_dsa(&sk,canonical(&body).as_bytes()).unwrap()})
         };
         let mut ok = signed(true, 400);
         assert!(active_status(&ok, "source", &trusted, 100));
+        assert!(ok.to_string().len() <= MAX_STATUS);
+        assert!(!active_status(
+            &merge(&ok, &json!({"key":sk})),
+            "source",
+            &trusted,
+            100
+        ));
+        assert!(!active_status(
+            &merge(&ok, &json!({"signature":token(64)})),
+            "source",
+            &trusted,
+            100
+        ));
         assert!(!active_status(&ok, "source", &trusted, 99));
         assert!(!active_status(&ok, "source", &trusted, 400));
         assert!(!active_status(&ok, "other", &trusted, 101));

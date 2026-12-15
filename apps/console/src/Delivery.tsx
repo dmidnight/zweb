@@ -2,7 +2,9 @@ import {errorMessage} from './errors'
 import {useState,type FormEvent} from 'react'
 import {ShieldCheck} from 'lucide-react'
 
-type Route={kind:string,url:string,publicKey:{kty:'EC',crv:'P-256',x:string,y:string}}
+import {validKey,type PublicKey} from '../../../packages/pq/index.ts'
+
+type Route={kind:string,url:string,publicKey:PublicKey}
 type Registration=Route&{type:'dispatch.route'}
 type Intent={
  operation:string,caseId:string,kind:string,status:string,effectId:string,
@@ -23,11 +25,11 @@ export default function Delivery({state,send}:Props){
     e.preventDefault()
     const fields=Object.fromEntries(new FormData(e.currentTarget))
     try{
-      const key:JsonWebKey=JSON.parse(String(fields.key))
-      if(!key?.x||!key.y||key.d||key.kty!=='EC'||key.crv!=='P-256')throw Error()
-      setRoute({type:'dispatch.route',kind:String(fields.kind),url:String(fields.url),publicKey:{kty:'EC',crv:'P-256',x:key.x,y:key.y}})
+      const key:unknown=JSON.parse(String(fields.key))
+      if(!validKey(key)||Object.keys(key).length!==3)throw Error()
+      setRoute({type:'dispatch.route',kind:String(fields.kind),url:String(fields.url),publicKey:key})
       setError('')
-    }catch{setError('Provide a public P-256 JWK without private material.')}
+    }catch{setError('Use a public ML-DSA-65 JWK with kty, alg and pub only.')}
   }
   async function register(){
     if(!route||busy)return
@@ -47,7 +49,7 @@ export default function Delivery({state,send}:Props){
         {!route?<form className="stack" style={{paddingTop:14}} onSubmit={review}>
           <label className="stack">Effect ID<input name="kind" required pattern="[a-z][a-z0-9\-]{0,63}" maxLength={64}/></label>
           <label className="stack">HTTPS destination<input type="url" name="url" required/></label>
-          <label>Receipt verification key · public JWK<textarea name="key" required autoComplete="off"/></label>
+          <label>Receipt verification key · public ML-DSA-65 JWK<textarea name="key" required autoComplete="off"/></label>
           <div><button className="btn">Review destination</button></div>
         </form>:<div className="stack" style={{paddingTop:14}}>
           <b>{route.kind} · {route.url}</b><code>{JSON.stringify(route.publicKey)}</code>

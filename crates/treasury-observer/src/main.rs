@@ -1,10 +1,10 @@
 //! Independent, read-only Ironwood settlement observer. Secret and replay
 //! journal remain on the observer host. Never sign caller-provided bytes.
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD as BASE, Engine};
-use p256::ecdsa::{signature::Signer, Signature, SigningKey};
-use p256::elliptic_curve::Generate;
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as BASE};
+use ml_dsa::{Keypair, MlDsa65, Seed, Signature, Signer, SigningKey};
+use rand::{RngCore, rngs::OsRng};
 use reqwest::{blocking::Client, redirect::Policy};
-use serde_json::{json, Value as V};
+use serde_json::{Value as V, json};
 use sha2::{Digest, Sha256};
 use std::{
     env, fs,
@@ -50,9 +50,26 @@ fn write(path: &Path, data: &[u8]) -> R<()> {
         .and_then(|_| f.sync_all())
         .map_err(|_| "Incomplete write")
 }
-fn public(key: &SigningKey) -> V {
-    let point = key.verifying_key().to_sec1_point(false);
-    json!({"kty":"EC","crv":"P-256","x":BASE.encode(point.x().unwrap()),"y":BASE.encode(point.y().unwrap())})
+const SEED_FILE: &str = "observer-ml-dsa-65.seed";
+
+fn public(key: &SigningKey<MlDsa65>) -> V {
+    json!({"kty":"AKP","alg":"ML-DSA-65","pub":BASE.encode(key.verifying_key().encode())})
+}
+fn observer_key(dir: &Path) -> R<SigningKey<MlDsa65>> {
+    let bytes = read(&dir.join(SEED_FILE), 32)?;
+    let seed =
+        Zeroizing::new(Seed::try_from(bytes.as_slice()).map_err(|_| "Invalid observer key")?);
+    ensure(*seed != Seed::default())?;
+    let key = SigningKey::from_seed(&seed);
+    let recorded = read(&dir.join("public.json"), 4096)?;
+    ensure(recorded.as_slice() == public(&key).to_string().as_bytes())?;
+    Ok(key)
+}
+fn sign(key: &SigningKey<MlDsa65>, statement: &V) -> R<String> {
+    let sig: Signature<MlDsa65> = key
+        .try_sign(statement.to_string().as_bytes())
+        .map_err(|_| "Observer signing failed")?;
+    Ok(BASE.encode(sig.encode()))
 }
 fn digest(p: &V) -> String {
     format!(
@@ -103,11 +120,7 @@ fn pinned(p: &V, expected: &str, fvk: &[u8; 96], pczt: &[u8]) -> R<V> {
 const NU7: u64 = 3_543_405;
 const NU8: u64 = 3_685_000;
 fn branch(h: u64) -> &'static str {
-    if h < NU8 {
-        "77190ad9"
-    } else {
-        "42e13092"
-    }
+    if h < NU8 { "77190ad9" } else { "42e13092" }
 }
 fn tip(mut call: impl FnMut(&str, V) -> R<V>) -> R<u64> {
     let info = call("getblockchaininfo", json!([]))?;
@@ -224,8 +237,7 @@ fn rpc(cookie: &Path) -> R<impl FnMut(&str, V) -> R<V>> {
     })
 }
 fn attest(dir: &Path, p: &V, evidence: &V) -> R<V> {
-    let key = SigningKey::from_slice(&read(&dir.join("secret"), 32)?)
-        .map_err(|_| "Invalid observer key")?;
+    let key = observer_key(dir)?;
     let tx = evidence["transaction"].as_str().ok_or("Missing txid")?;
     let d = evidence["digest"].as_str().ok_or("Missing digest")?;
     ensure(valid(tx) && valid(d.strip_prefix("sha256:").unwrap_or("")))?;
@@ -238,9 +250,8 @@ fn attest(dir: &Path, p: &V, evidence: &V) -> R<V> {
     fs::File::open(dir)
         .and_then(|f| f.sync_all())
         .map_err(|_| "Journal not durable")?;
-    let sig: Signature = key.sign(evidence.to_string().as_bytes());
     let mut out = evidence.clone();
-    out["signature"] = json!(BASE.encode(sig.normalize_s().to_bytes()));
+    out["signature"] = json!(sign(&key, evidence)?);
     out["realm"] = p["realm"].clone();
     out["vaultId"] = p["vault"].clone();
     out["id"] = p["id"].clone();
@@ -304,10 +315,8 @@ fn close(dir: &Path, statement: &V, pin: &str, mut call: impl FnMut(&str, V) -> 
         confirm(&mut call, tx, height)?;
     }
     ensure(tip(&mut call)? == height)?;
-    let key = SigningKey::from_slice(&read(&dir.join("secret"), 32)?)
-        .map_err(|_| "Invalid observer key")?;
-    let sig: Signature = key.sign(statement.to_string().as_bytes());
-    Ok(json!({"statement":statement,"signature":BASE.encode(sig.normalize_s().to_bytes())}))
+    let key = observer_key(dir)?;
+    Ok(json!({"statement":statement,"signature":sign(&key, statement)?}))
 }
 fn run(args: &[String]) -> R<V> {
     match args {
@@ -317,10 +326,18 @@ fn run(args: &[String]) -> R<V> {
                 .mode(0o700)
                 .create(root)
                 .map_err(|_| "Provide a new observer directory")?;
-            let key = SigningKey::generate();
-            write(&root.join("secret"), &key.to_bytes())?;
+            let mut seed = Zeroizing::new(Seed::default());
+            OsRng
+                .try_fill_bytes(seed.as_mut_slice())
+                .map_err(|_| "No system randomness")?;
+            ensure(*seed != Seed::default())?;
+            let key = SigningKey::<MlDsa65>::from_seed(&seed);
+            write(&root.join(SEED_FILE), seed.as_slice())?;
             let jwk = public(&key);
             write(&root.join("public.json"), jwk.to_string().as_bytes())?;
+            fs::File::open(root)
+                .and_then(|f| f.sync_all())
+                .map_err(|_| "Observer key not durable")?;
             Ok(jwk)
         }
         [op, dir, pkg, pin, pczt, fvk, cookie] if op == "observe" => {
@@ -344,12 +361,15 @@ fn run(args: &[String]) -> R<V> {
             )?;
             attest(dir, &p, &evidence)
         }
-        [op, dir, file, pin, cookie, flag] if op=="close" && flag=="--confirm-zero-balance" => {
-            let dir=private_dir(dir)?;
-            let statement:V=serde_json::from_slice(&read(Path::new(file), 1_048_576)?).map_err(|_|"Invalid closure statement")?;
-            close(dir,&statement,pin,rpc(Path::new(cookie))?)
+        [op, dir, file, pin, cookie, flag] if op == "close" && flag == "--confirm-zero-balance" => {
+            let dir = private_dir(dir)?;
+            let statement: V = serde_json::from_slice(&read(Path::new(file), 1_048_576)?)
+                .map_err(|_| "Invalid closure statement")?;
+            close(dir, &statement, pin, rpc(Path::new(cookie))?)
         }
-        _ => Err("Expected init NEW_DIR, observe DIR PACKAGE PIN PCZT RAW_FVK RPC_COOKIE or close DIR STATEMENT PIN RPC_COOKIE --confirm-zero-balance"),
+        _ => Err(
+            "Expected init NEW_DIR, observe DIR PACKAGE PIN PCZT RAW_FVK RPC_COOKIE or close DIR STATEMENT PIN RPC_COOKIE --confirm-zero-balance",
+        ),
     }
 }
 fn main() -> R<()> {
@@ -360,8 +380,47 @@ fn main() -> R<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ml_dsa::{EncodedVerifyingKey, Verifier, VerifyingKey};
     use orchard::keys::{FullViewingKey, SpendingKey};
-    use p256::ecdsa::signature::Verifier;
+
+    fn check_signature(dir: &Path, statement: &V, signed: &V) {
+        let jwk: V =
+            serde_json::from_slice(&read(&dir.join("public.json"), 4096).unwrap()).unwrap();
+        assert_eq!(jwk["kty"], "AKP");
+        assert_eq!(jwk["alg"], "ML-DSA-65");
+        assert_eq!(jwk.as_object().unwrap().len(), 3);
+        let raw = BASE.decode(jwk["pub"].as_str().unwrap()).unwrap();
+        assert_eq!(raw.len(), 1952);
+        let key = VerifyingKey::<MlDsa65>::decode(
+            &EncodedVerifyingKey::<MlDsa65>::try_from(raw.as_slice()).unwrap(),
+        );
+        let bytes = BASE.decode(signed["signature"].as_str().unwrap()).unwrap();
+        assert_eq!(bytes.len(), 3309);
+        let proof = Signature::<MlDsa65>::try_from(bytes.as_slice()).unwrap();
+        key.verify(statement.to_string().as_bytes(), &proof)
+            .unwrap();
+        let mut changed = statement.clone();
+        changed["profile"] = json!("other");
+        assert!(key.verify(changed.to_string().as_bytes(), &proof).is_err());
+    }
+
+    #[test]
+    fn requires_dedicated_seed_matching_local_public_key() {
+        let dir = env::temp_dir().join(hex::encode(rand::random::<[u8; 16]>()));
+        let args = ["init".into(), dir.to_str().unwrap().into()];
+        let public_key = run(&args).unwrap();
+        assert!(run(&args).is_err());
+        assert_eq!(public_key, public(&observer_key(&dir).unwrap()));
+        let path = dir.join(SEED_FILE);
+        fs::rename(&path, dir.join("secret")).unwrap();
+        assert!(observer_key(&dir).is_err());
+        for data in [vec![0; 32], vec![1; 31], vec![1; 33], vec![1; 32]] {
+            write(&path, &data).unwrap();
+            assert!(observer_key(&dir).is_err());
+            fs::remove_file(&path).unwrap();
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
     fn info(h: u64) -> V {
         json!({"chain":"main","blocks":h,"headers":h,"estimatedheight":h,
             "bestblockhash":"ee".repeat(32),
@@ -482,13 +541,7 @@ mod tests {
         attest(&dir, &package, &receipt).unwrap();
         let signed = close(&dir, &statement, &pin, rpc).unwrap();
         assert_eq!(signed["statement"], statement);
-        let key = SigningKey::from_slice(&read(&dir.join("secret"), 32).unwrap()).unwrap();
-        let sig =
-            Signature::from_slice(&BASE.decode(signed["signature"].as_str().unwrap()).unwrap())
-                .unwrap();
-        key.verifying_key()
-            .verify(statement.to_string().as_bytes(), &sig)
-            .unwrap();
+        check_signature(&dir, &statement, &signed);
         assert!(close(&dir, &statement, "wrong", rpc).is_err());
         for (field, value) in [
             ("sweeps", json!([tx, tx])),
@@ -504,16 +557,18 @@ mod tests {
             assert!(close(&dir, &bad, &digest(&bad), rpc).is_err(), "{field}");
         }
         let mut tips = 0;
-        assert!(close(&dir, &statement, &pin, |method, params| {
-            if method == "getblockchaininfo" {
-                tips += 1;
-            }
-            if tips == 3 {
-                return Ok(info(3600021));
-            }
-            rpc(method, params)
-        })
-        .is_err());
+        assert!(
+            close(&dir, &statement, &pin, |method, params| {
+                if method == "getblockchaininfo" {
+                    tips += 1;
+                }
+                if tips == 3 {
+                    return Ok(info(3600021));
+                }
+                rpc(method, params)
+            })
+            .is_err()
+        );
         let mut empty = statement.clone();
         empty["sweeps"] = json!([]);
         close(&dir, &empty, &digest(&empty), rpc).unwrap();
@@ -587,16 +642,10 @@ mod tests {
         }
         let dir = env::temp_dir().join(hex::encode(rand::random::<[u8; 16]>()));
         run(&["init".into(), dir.to_str().unwrap().into()]).unwrap();
-        let key = SigningKey::from_slice(&read(&dir.join("secret"), 32).unwrap()).unwrap();
         let p = json!({"realm":"r","vault":"v","id":"i"});
         let e = json!({"profile":"zweb.vault.settlement/1","transaction":tx,"fee":"32","digest":digest(&p)});
         let result = attest(&dir, &p, &e).unwrap();
-        let sig =
-            Signature::from_slice(&BASE.decode(result["signature"].as_str().unwrap()).unwrap())
-                .unwrap();
-        key.verifying_key()
-            .verify(e.to_string().as_bytes(), &sig)
-            .unwrap();
+        check_signature(&dir, &e, &result);
         assert_eq!(attest(&dir, &p, &e).unwrap(), result);
         let mut bad = e.clone();
         bad["digest"] = json!(digest(&V::Null));

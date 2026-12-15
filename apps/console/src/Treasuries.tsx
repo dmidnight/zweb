@@ -122,7 +122,7 @@ function CloseVault({v,prior,owner,busy,execute}:{v:Vault,prior:Vault,owner:bool
     let signature:string
     try{
       const receipt=JSON.parse(input)
-      if(!receipt?.statement||typeof receipt.signature!=='string'||!/^[A-Za-z0-9_-]{86}$/.test(receipt.signature))throw Error()
+      if(!receipt?.statement||typeof receipt.signature!=='string'||!/^[A-Za-z0-9_-]{4412}$/.test(receipt.signature))throw Error()
       if(hash(receipt.statement)!==digest)return fail('The signed statement differs from the one shown here. Refresh and obtain a matching observer receipt.')
       signature=receipt.signature
     }catch{return fail('Paste the observer JSON containing the statement and signature.')}

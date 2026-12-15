@@ -42,9 +42,9 @@ try{
   const bindings=await Promise.all(group.map(p=>p.evaluate(async()=>{
     const res=await fetch('/api/session',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
     if(!res.ok)throw Error('No active wallet session.')
-    const {user}:{user:{id:string,devices:{fingerprint:string}[]}}=await res.json()
+    const {user}:{user:{id:string,devices:{bindingFingerprint:string}[]}}=await res.json()
     if(!user?.id||user.devices.length!==1)throw Error('Unexpected signer registration')
-    return [user.id,user.devices.map(d=>d.fingerprint)] as const
+    return [user.id,user.devices.map(d=>d.bindingFingerprint)] as const
   })))
   const actors=Object.fromEntries(bindings)
   assert.equal(Object.keys(actors).length,3)

@@ -1,14 +1,15 @@
-// Exercise two independent shielded payments without accessing a node, spending keys or funds.
+// Exercise self-hosting and hosted payments without accessing a Zcash node, spending keys or funds.
 import assert from 'node:assert/strict'
 import {cp,mkdtemp,rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {chromium,type APIResponse,type Browser} from 'playwright'
 import {renew} from './renew-lease.ts'
+import {fixtureConsent} from './pq-payments.ts'
 import {launchLocal,type LocalService} from './local.ts'
 
 type Order={id:string,required:{x402Version:number,resource:{url:string},accepts:{payTo:string,amount:string,network:string,scheme:string}[]}}
-type Status={plan:{days:number,amount:string,bytes:number},renewal:{remaining:number}|null,order:Order|null,quotaBytes:number,freeBytes:number,active:boolean,expiresAt:string|null}
+type Status={storageMode:'hosted',plan:{days:number,amount:string,bytes:number},renewal:{remaining:number}|null,order:Order|null,quotaBytes:number,freeBytes:number,active:boolean,expiresAt:string|null}
 const root=join(import.meta.dir,'..')
 const prebuilt=Bun.argv.includes('--prebuilt')
 if(!prebuilt){
@@ -26,12 +27,14 @@ try{
   const rpc=new TextDecoder().decode((await fixture.stdout.getReader().read()).value).trim()
   assert.match(rpc,/^http:\/\/127\.0\.0\.1:\d+$/)
   const dist=join(dir,'console')
-  const options={dataDir:join(dir,'wallet'),reuse:false,
-    env:{PATH:process.env.PATH,HOME:dir,TMPDIR:dir,WEB5_STATIC_DIR:dist,
+  const local={dataDir:join(dir,'wallet'),reuse:false,
+    env:{PATH:process.env.PATH,HOME:dir,TMPDIR:dir,WEB5_STATIC_DIR:dist}}
+  const options={...local,
+    env:{...local.env,ZWEB_STORAGE_MODE:'hosted',
       WEB5_ZEBRA_RPC_URL:rpc,WEB5_ZEBRA_COOKIE_FILE:join(dir,'rpc.cookie'),
       WEB5_ORCHARD_SOCKET:join(dir,'orchard.sock'),WEB5_ZEC_ZATS:'10000',ZWEB_LEASE_ZATS:'10000',
       ZWEB_LEASE_DAYS:'30',ZWEB_LEASE_POOL:'ironwood'}}
-  service=await launchLocal({...options,port:0,build:!prebuilt})
+  service=await launchLocal({...local,port:0,build:!prebuilt})
   assert.ok(service.owned)
   await cp(join(root,'apps/console/dist'),dist,{recursive:true})
   const {url}=service
@@ -51,7 +54,25 @@ try{
   async function status():Promise<Status>{
     const res=await api('status')
     assert.equal(res.status(),200)
-    return res.json()
+    const state=await res.json()
+    assert.equal(state.storageMode,'hosted')
+    return state
+  }
+  async function checkSelfHosted(){
+    await page.getByText('Self-hosted',{exact:true}).waitFor()
+    const [refreshed]=await Promise.all([page.waitForResponse('**/api/lease/status'),click('Refresh usage')])
+    assert.equal(refreshed.status(),200)
+    const owner=await refreshed.json()
+    assert.equal(owner.storageMode,'self-hosted')
+    assert.equal(owner.usedBytes,0)
+    assert.equal(owner.active,false)
+    for(const field of ['quotaBytes','freeBytes','expiresAt','plan','order','renewal'])assert.equal(owner[field],null)
+    await page.getByText('Available disk space',{exact:true}).waitFor()
+    await page.getByText('0 bytes',{exact:true}).waitFor()
+    assert.equal(await page.locator('.lease form').count(),0)
+    assert.deepEqual(await page.locator('.lease button').allTextContents(),['Refresh usage'])
+    assert.equal((await api('order')).status(),409)
+    assert.equal((await api('grant')).status(),409)
   }
   function agent(path:string,token:string,signature?:string){
     return fetch(url+'/api/lease/'+path,{method:'POST',redirect:'error',headers:{
@@ -85,6 +106,18 @@ try{
   await click('Create wallet')
   await page.getByText('No organizations yet').waitFor()
   await page.goto(url+'/#/lease')
+  await checkSelfHosted()
+  assert.doesNotMatch(await page.locator('.lease').innerText(),/lease|ZEC|renew|invoice|free allowance|10 MiB/i)
+  const {user:{id}}=await (await page.request.post(url+'/api/session',{headers:{Origin:url},data:{}})).json()
+  assert.ok(id)
+  // Only the operator configuration changes. The same wallet becomes a
+  // customer on a hosted node and is offered the configured x402 plan.
+  await page.goto('about:blank')
+  await service.close()
+  service=await launchLocal({...options,port:Number(new URL(url).port),build:false})
+  assert.ok(service.owned)
+  assert.equal(service.url,url)
+  await page.goto(url+'/#/lease')
   const empty=await status()
   assert.equal(empty.active,false)
   assert.equal(empty.quotaBytes,empty.freeBytes)
@@ -101,11 +134,11 @@ try{
   const address=await challenge(first)
   const firstTx='ba'.repeat(32)
   const firstPayment=proof(first,firstTx)
-  // Run the actual renewal client against the Rust service. Only the
-  // external wallet and chain are fixtures. Lose a committed response once.
+  // The renewal client calls the Rust service. Consent, the external wallet
+  // and the chain are fixtures. Drop the first committed response.
   let walletCalls=0
   const policy={...authorization,maxFee:'15000'}
-  const renewOptions={directory:join(dir,'renewal'),wallet:(intent:import('../apps/api/pay-agent.ts').PaymentIntent)=>{
+  const renewOptions={pq:fixtureConsent(dir),directory:join(dir,'renewal'),wallet:(intent:import('../apps/api/pay-agent.ts').PaymentIntent)=>{
     assert.equal(++walletCalls,1)
     assert.equal(intent.payTo,address)
     assert.equal(intent.amount,'10000')
@@ -201,7 +234,19 @@ try{
   assert.equal(Date.parse(final.expiresAt)-Date.parse(initial.expiresAt),30*86400000)
   assert.equal(final.quotaBytes,initial.quotaBytes)
   assert.equal(forwarded.length,1)
+  // A hosted service can exempt the operator's wallet. Preserve any prior
+  // receipt but hide expired or active terms and block further purchases.
+  await page.goto('about:blank')
+  await service.close()
+  service=await launchLocal({...options,env:{...options.env,ZWEB_STORAGE_OWNER:id},port:Number(new URL(url).port),build:false})
+  assert.ok(service.owned)
+  assert.equal(service.url,url)
+  await page.goto(url+'/#/lease')
+  await checkSelfHosted()
+  await page.getByText('Previous payment receipt',{exact:true}).click()
+  assert.deepEqual(JSON.parse(await page.locator('.lease details pre').innerText()),original.receipt)
   assert.deepEqual(errors,[])
+  console.log('Verified local and designated operator storage without quotas, purchase controls or active billing.')
   console.log('Recovered the original receipt after losing the committed response and restarting services. One proof submission, one extension.')
   console.log('Verified two x402 lease periods, agent grant and revocation, distinct receivers and exactly-once extensions with isolated Rust fixtures.')
 }finally{

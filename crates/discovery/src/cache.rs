@@ -1,6 +1,6 @@
 //! A relay serves only authenticated event histories. Compare signed event bodies
 //! rather than signature bytes: a second signature is not a different branch.
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
@@ -9,6 +9,8 @@ use std::{
 };
 
 type Histories = BTreeMap<String, Value>;
+pub(crate) const MAX_PACKET: usize = 1024 * 1024;
+const MAX_FILE: usize = 2 * MAX_PACKET;
 
 pub(crate) struct Cache {
     dir: PathBuf,
@@ -42,7 +44,7 @@ fn io(e: std::io::Error) -> String {
 
 impl Cache {
     pub(crate) fn open(dir: PathBuf, max: usize) -> Result<Self, String> {
-        let dir = dir.join("kel-replicas");
+        let dir = dir.join("solo-replicas");
         fs::create_dir_all(&dir).map_err(io)?;
         let mut this = Self {
             dir,
@@ -57,7 +59,7 @@ impl Cache {
                 continue;
             }
             if !file.file_type().map_err(io)?.is_file()
-                || file.metadata().map_err(io)?.len() > 2 * 1024 * 1024
+                || file.metadata().map_err(io)?.len() > MAX_FILE as u64
             {
                 return Err("Invalid replica file".into());
             }
@@ -96,7 +98,7 @@ impl Cache {
         Ok(this)
     }
 
-    // Only called with a verified KERI prefix. Hex filenames avoid collisions
+    // Only called with a verified solo DID. Hex filenames avoid collisions
     // between case-sensitive identifiers on case-insensitive filesystems.
     fn path(&self, did: &str) -> PathBuf {
         use sha2::{Digest, Sha256};
@@ -257,10 +259,30 @@ mod tests {
 
     fn fixture() -> (String, Value, Value) {
         let second: Value =
-            serde_json::from_str(include_str!("../../identity/fixtures/keripy.json")).unwrap();
+            serde_json::from_str(include_str!("../../identity/fixtures/solo.json")).unwrap();
         let mut first = second.clone();
         first["events"].as_array_mut().unwrap().pop();
         (first["did"].as_str().unwrap().into(), first, second)
+    }
+
+    #[test]
+    fn full_solo_history_fits_transport_and_fork_storage() {
+        // Use the maximum-width rotation at every position to bound the
+        // encoded size. These repeated events are for sizing only.
+        let (did, mut history, second) = fixture();
+        let inception = did.strip_prefix(web5_identity::PREFIX).unwrap();
+        let raw = web5_identity::rotation(
+            inception,
+            web5_identity::MAX_EVENTS - 1,
+            inception,
+            &web5_identity::public(&[2; 32]).unwrap(),
+            &web5_identity::public(&[3; 32]).unwrap(),
+        );
+        let row = json!({"raw":raw,"sig":second["events"][1]["sig"]});
+        history["events"] = Value::Array(vec![row; web5_identity::MAX_EVENTS]);
+        // Include the largest possible CBOR text-string header.
+        assert!(history.to_string().len() + 9 <= MAX_PACKET);
+        assert!(serde_json::to_vec(&[&history, &history]).unwrap().len() <= MAX_FILE);
     }
 
     #[test]
@@ -330,9 +352,8 @@ mod tests {
         let dir = temp();
         let (did, first, second) = fixture();
         let mut cache = Cache::open(dir.clone(), 1).unwrap();
-        let mut point = [0x66; 32];
-        point[0] = 0x58;
-        let fork = web5_identity::rotate(&first, &[2; 32], &point).unwrap();
+        let next = web5_identity::public(&[4; 32]).unwrap();
+        let fork = web5_identity::rotate(&first, &[2; 32], &next).unwrap();
         cache.sync(vec![second.clone()]).unwrap();
         assert_eq!(
             cache.select(&did, vec![fork], None, false).unwrap_err(),

@@ -9,7 +9,7 @@ async function main() {
   const packaged=Bun.isStandaloneExecutable
   const app=dirname(process.execPath)
   const root=packaged?resolve(app,'../Resources'):resolve(import.meta.dir,'../..')
-  const home=privateDirectory(resolve(process.env.WEB5_DESKTOP_HOME || join(homedir(),'Library','Application Support','Web5 Desktop')))
+  const home=privateDirectory(resolve(process.env.WEB5_DESKTOP_HOME || join(homedir(),'Library','Application Support','Zweb Desktop')))
   const server=await launchLocal({
     root,
     dataDir:join(home,'service'),

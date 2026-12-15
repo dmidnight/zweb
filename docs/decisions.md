@@ -1,6 +1,6 @@
 # Architectural decisions
 
-14 December 2026. Proposed implementation baseline for this repository. Decisions apply to the complete product. Changes require a successor record with motivation, compatibility impact and the tests that distinguish the alternatives.
+15 December 2026. Proposed implementation baseline for this repository. Decisions apply to the complete product. Changes require a successor record with motivation, compatibility impact and the tests that distinguish the alternatives.
 
 ## Design lineage
 
@@ -42,17 +42,21 @@ Web5 contributes portable authority and data. [DCX](https://github.com/TBD545669
 | D23 | Carry [verification evidence](proof-packages.md) with a revision | Bind obligations to predecessor policy and the exact executable. Admit optional independent proof backends without adding them to the business request path. |
 | D24 | Settle paid DCX issuance with [native shielded ZEC](../apps/api/X402.md) | Use the x402 v2 headers with a unique Ironwood payment address using the Orchard receiver encoding and transaction reference. Each payer controls spending. A separate incoming viewing key permits receipt verification and exposes incoming data for the receiving account. The issuer must protect this key and run a synced Zakura. Retire a receiver after one order, including expired quotes. |
 | D25 | Standardize on Rust services and strict TypeScript clients and tools | Compile the kernel, worker, signer, witness and payment verifier with one native toolchain. Use Bun for dependency management, bundling, tests and desktop packaging. Keep the offline audit implementation independent. |
-| D26 | Offer a [hosted wallet DID](hosted-identity.md) (superseded as default by D27) by explicit opt-in | Use did:web for inspection and routine signing key rotation under a stable domain. Keep private account, holder and transport identifiers separate. Preserve signed key history for independent checks. |
-| D27 | Default to [portable self-certifying identity](wallet-identity.md) | Generate KERI inception and rotation events on the client. Resolve signed history offline and keep the wallet service replaceable. Keep did:web for compatibility. A self-certified key alone never grants an office, credential or payment authority. |
+| D26 | Offer an optional [hosted wallet DID](hosted-identity.md) | The host holds the ML-DSA-65 key and serves a did:web document. Relying parties must trust domain control and authenticate key history. |
+| D27 | Use [portable self-certifying identities](wallet-identity.md) | A solo controller uses `did:zweb:solo:I…` with a precommitted successor. A witnessed group uses `did:zwebpq` with independently controlled quorums. A verified identity alone never grants an office or authorizes a payment. |
 | D28 | Run [discovery and tenant storage](node.md) together | Use libp2p Kademlia to locate providers of signed public history. Keep publication opt-in, verify history on clients and keep private records off the DHT. |
-| D29 | Bill for [renewable storage capacity](resource-leases.md) | One shielded x402 invoice per term amortizes confirmation costs across writes. Each invoice has a unique receiver. The holder can delegate limited renewals while an external wallet controls spending. |
-| D30 | Use Zweb as the working product name | Keep historical identifiers for persisted data and protocol compatibility. Require name clearance before public distribution. |
+| D29 | Bill hosted tenants for [renewable storage capacity](resource-leases.md) | Private self-hosting has no lease. One shielded x402 invoice per term amortizes confirmation costs across writes. Each invoice has a unique receiver. The holder can delegate limited renewals while an external wallet controls spending. |
+| D30 | Use Zweb as the working product name | Separate the public name from exact wire identifiers fixed by each profile. Require name clearance before public distribution. |
 | D31 | [Discover credential offers](marketplace.md) over a dedicated provider protocol | Sign terms at the issuer and recheck them at the pinned service. Separate listing fees, credential purchases and DWN leases. Count one rating per issued application and label its source. |
-| D32 | Verify private predicates locally with [versioned suites](private-proofs.md) | Use AnonCreds CL in Rust and WebAssembly for short-lived age credentials. Bind proofs to the exact policy and session challenge. Permit no raw attribute fallback. |
+| D32 | Verify private predicates locally with [versioned suites](private-proofs.md) | Evaluate AnonCreds CL in Rust and WebAssembly for short-lived age credentials. Its soundness does not meet D36. Bind proofs to the exact policy and session challenge. Permit no raw attribute fallback. |
 | D33 | Separate [evidence from delegated authority](market-agent.md) | An agent must present evidence from an accepted issuer and independently satisfy a current grant before acting. Channel challenges establish recent access only. |
 | D34 | Operate [Zakura](zakura.md) as an optional mainnet service | Separate chain sync from paid services. Keep state and rotating RPC authentication on dedicated volumes. Reject stale tips or unknown branches and require separate authorization for spending. |
 | D35 | Govern [protocol evolution](evolution.md) under predecessor rules | Freeze exact bytes and semantics per profile. Require migration, overlap, archival replay and authenticated downgrade protection before adoption. |
-| D36 | Require [post-quantum readiness at public launch](post-quantum.md) | Preserve classical pilot records. Require hybrid authority and confidentiality, independent review and safe recovery before public launch. |
+| D36 | Require [post-quantum authority at inception](post-quantum.md) | Use ML-DSA-65 for wallet and authority signing and ML-KEM-768 for recipient key establishment. Reject unsupported proofs. Fresh wallets require enrolled signing keys. Earlier test accounts remain offline. Independent review and recovery evidence remain mandatory. |
+
+### D36 revision · 15 December 2026
+
+A new network has no installed base requiring multiple signature suites. A single accepted algorithm per purpose removes downgrade paths and makes rejection tests explicit. Witnesses can add independent signers under the same rules. Compose isolates this key generation in fresh `-pq` volumes. Keep older volumes offline. Treat WebAuthn, transport, CL age proofs and Zcash settlement as separate trust boundaries. The [operation checks](pq-operations.md) exercise fresh enrollment, invalid proofs, replay, recovery and independent signature verification. The same signing algorithm covers service journals, federation, treasury authorizations and release evidence. Keep independent keys and verification rules per role. D35 governs future changes to approved profiles.
 
 ## Provider custody
 
@@ -64,7 +68,7 @@ D35. The [public site](../apps/site/README.md) is a standalone static applicatio
 
 The earlier Go selection targeted small standalone service binaries, standard HTTP handling, request cancellation and a PostgreSQL workflow with generated queries. The decision record contains no comparative benchmark. Adding shielded receipt verification introduced a second native toolchain for the Zcash libraries. D25 replaces the earlier selection so the service and receipt verifier can use the same compiler, dependency review and release process. The receiver retains a separate process and key boundary. Budget for slower clean builds, explicit ownership at task boundaries and bounded execution of blocking work.
 
-The migration must preserve enrolled passkeys, encrypted storage, public keys, signed bytes and previous checkpoint pins. Test a pre-migration export, recovery from an encrypted snapshot and differential replay. Re-evaluate implementation-specific proofs when their target changes. A matching vector alone cannot extend a proof to a new binary.
+Test recovery from an encrypted snapshot and differential replay within the same signed profile. D36 changes the wallet protocol and requires new enrollment. Re-evaluate implementation-specific proofs when their target changes. A matching vector alone cannot extend a proof to a new binary.
 
 ## Reference technology stack
 
@@ -76,7 +80,7 @@ The migration must preserve enrolled passkeys, encrypted storage, public keys, s
 | Public interfaces | OpenAPI 3.1, JSON Schema 2020-12, HTTPS, SSE, JCS, JWS | Versioned profiles. Additive optional API changes only. New signed meaning requires a new profile and migration tests |
 | Persistence | PostgreSQL with the Rust postgres driver and versioned SQL migrations, SQLite via rusqlite for local operation, S3-compatible versioned objects, pgvector optional | Transactional queue and journal. No Redis, vector database or external broker on the correctness path |
 | Policy | Rust evaluator, independent TypeScript vectors | Compile from the typed rule source. Unknown or failed evaluation cannot authorize. Pure evaluation over captured inputs. Forbid network, random, wall clock and uncontrolled built-ins. Pin interpreter and policy digest |
-| Identity and secrets | OIDC, WebAuthn, workload mTLS, managed KMS or PKCS#11 signer | Realm-local identity binding and revocation. No passkey doubles as a permanent identity. An approved smart-card broker can supply a separate origin proof |
+| Identity and secrets | ML-DSA-65, ML-KEM-768, WebAuthn user verification, isolated key custody | Realm-local identity binding and revocation. Passkeys alone cannot sign wallet actions. Separate controller, recovery, witness and encryption material |
 | Tools and agent peers | [MCP](https://modelcontextprotocol.io/) tool adapters, [A2A](https://a2a-protocol.org/latest/topics/key-concepts/) peer task adapters, local inference HTTP and approved provider APIs | Translate tool calls into authorized actions. Bind external task IDs to local offers. Treat returned artifacts as untrusted until verified |
 | Verification | Standalone Rust audit CLI plus independent TypeScript reference vectors using Bun and Ajv | Optional Z3 checks run separately from Bun tests. Share schemas and cryptographic standards. No production state reducer, trust database or RPC dependency in the independent verifier |
 | Delivery and assurance | OCI images, Compose, Kubernetes, Playwright, Rust tests and fuzzing | Signed image digests, dependency inventory, reproducible build evidence, model-based replay and browser accessibility tests |

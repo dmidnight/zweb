@@ -1,33 +1,14 @@
+import {fixtureSigner} from '../../scripts/fixture-signature.ts'
 import {test,expect} from 'bun:test'
-import {decryptFile,deliveryProvider,encryptFile,fileLimit,fanout,recordID,verifyReceipt,type Provider,type RecordItem} from './index.ts'
+import {deliveryProvider,fanout,recordID,verifyReceipt,type Provider,type RecordItem} from './index.ts'
 
-const phrase='a fake password for tests'
-test('file envelope authenticates name, contents, key, header and record id',async()=>{
- const bytes=Uint8Array.of(0,1,2,255)
- const name='Test ☀.pdf'
- const cipher=await encryptFile(name,bytes,phrase)
- const id=recordID(cipher)
- expect(await decryptFile(id,cipher,phrase)).toEqual({name,bytes})
- expect(await encryptFile(name,bytes,phrase)).not.toBe(cipher)
- await expect(decryptFile(id,cipher,phrase+'!')).rejects.toThrow()
- const changed=cipher.slice(0,-3)+(cipher.at(-3)==='A'?'B':'A')+cipher.slice(-2)
- await expect(decryptFile(id,changed,phrase)).rejects.toThrow()
- await expect(decryptFile(recordID(changed),changed,phrase)).rejects.toThrow()
- await expect(encryptFile('../secret',bytes,phrase)).rejects.toThrow()
- await expect(encryptFile(name,new Uint8Array(fileLimit+1),phrase)).rejects.toThrow()
- await expect(encryptFile(name,bytes,'short')).rejects.toThrow()
- const full=await encryptFile(name,new Uint8Array(fileLimit),phrase)
- expect((await decryptFile(recordID(full),full,phrase)).bytes.length).toBe(fileLimit)
-})
 async function provider(origin:string):Promise<Provider>{
- const pair=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify'])
- const publicKeyJwk=await crypto.subtle.exportKey('jwk',pair.publicKey)
+ const signer=fixtureSigner()
+ const publicKeyJwk={kty:'AKP',alg:'ML-DSA-65',pub:signer.publicKey} as const
  return {origin,account:'tenant',publicKeyJwk,async write(ciphertext){
   const row={id:recordID(ciphertext),seq:1,createdAt:new Date().toISOString(),bytes:Buffer.from(ciphertext,'base64url').length,deleted:false}
   const body:RecordItem['receipt']['body']={profile:'zweb.storage/1',origin,account:'tenant',at:row.createdAt,...row}
-  const input=new TextEncoder().encode(JSON.stringify(body,Object.keys(body).sort()))
-  const raw=await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},pair.privateKey,input)
-  return {...row,receipt:{publicKeyJwk,body,signature:Buffer.from(raw).toString('base64url')}}
+  return {...row,receipt:{publicKeyJwk,body,signature:signer.sign(body)}}
  }}
 }
 test('fan-out credits distinct pinned signature receipts and reports partial success',async()=>{
@@ -48,4 +29,28 @@ test('fan-out credits distinct pinned signature receipts and reports partial suc
  const grant={...a,id:receipt.id,bytes:64,token:Buffer.alloc(32).toString('base64url'),expiresAt:new Date(0).toISOString()}
  expect(()=>deliveryProvider(b,grant)).toThrow()
  await expect(deliveryProvider(a,grant).write(ciphertext,new AbortController().signal)).rejects.toThrow()
+})
+test('receipt verification rejects altered or non-ML-DSA data even when the scope repeats it',async()=>{
+ const p=await provider('https://storage.example')
+ const item=await p.write(Buffer.alloc(64,7).toString('base64url'),new AbortController().signal)
+ const {signature,publicKeyJwk,body}=item.receipt
+ expect(Buffer.from(signature,'base64url')).toHaveLength(3309)
+ expect(Buffer.from(publicKeyJwk.pub,'base64url')).toHaveLength(1952)
+ for(const raw of [
+   {kty:'EC',crv:'P-256',x:Buffer.alloc(32,2).toString('base64url'),y:Buffer.alloc(32,3).toString('base64url')},
+   {...publicKeyJwk,alg:'ES256'},
+   {...publicKeyJwk,priv:'secret'},
+   {...publicKeyJwk,pub:publicKeyJwk.pub.slice(1)},
+   {...publicKeyJwk,pub:Buffer.alloc(1952).toString('base64url')}
+ ]){
+   const key=raw as Provider['publicKeyJwk']
+   const bad={...item,receipt:{...item.receipt,publicKeyJwk:key}}
+   await expect(verifyReceipt(bad,{...p,publicKeyJwk:key})).rejects.toThrow()
+ }
+ for(const edited of [
+   {...item.receipt,signature:Buffer.alloc(64).toString('base64url')},
+   {...item.receipt,signature:(signature[0]==='A'?'B':'A')+signature.slice(1)},
+   {...item.receipt,body:{...body,at:'2026-05-18T12:00:00Z'}},
+   {...item.receipt,body:{...body,extra:true}}
+ ])await expect(verifyReceipt({...item,receipt:edited},p)).rejects.toThrow()
 })

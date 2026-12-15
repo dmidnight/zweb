@@ -169,7 +169,7 @@ function apply(original:LiveState,{id,actor:actorId,command:cmd,time:now,partici
   return clean(state)
 }
 function proofBound(proof:Approval|undefined,id:string):asserts proof is Approval{
-  requireThat(proof?.type===(id.startsWith('machine:')?'web5.machine.v1':'web5.approve.v1') && proof.userId===id && typeof proof.digest==='string' && proof.digest.length,'Missing actor approval.')
+  requireThat(proof?.type===(id.startsWith('machine:')?'zweb.machine/1':'web5.approve.v1') && proof.userId===id && typeof proof.digest==='string' && proof.digest.length,'Missing actor approval.')
 }
 function append(book:Ledger,key:Signer,state:LiveState,{user,id,cmd,proof}:Omit<Request,'head'>):Book<LiveState>{
   proofBound(proof,user.id)

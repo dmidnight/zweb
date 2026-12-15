@@ -27,7 +27,7 @@ fn address(origin: &str, alias: &str) -> Result<(String, bool)> {
 }
 
 fn signing_input(kid: &V, kind: &str, statement: &V) -> String {
-    let h = json!({"alg":"ES256","typ":"web5-identity+jws","kid":kid});
+    let h = json!({"alg":"ML-DSA-65","typ":"web5-identity+jws","kid":kid});
     let c = json!({"protocol":"web5.identity/1","kind":kind,"digest":hash(statement)});
     format!(
         "{}.{}",
@@ -47,6 +47,7 @@ impl Signer {
         let purpose = format!("identity:{slot}");
         if custody::enabled() {
             let k = custody::current(&purpose)?;
+            integrity(valid_ml_dsa(&k["publicKey"]))?;
             Ok(Self {
                 purpose,
                 public: public_jwk(&k["publicKey"]),
@@ -57,7 +58,7 @@ impl Signer {
             let key = store.read_key(&purpose)?;
             Ok(Self {
                 purpose,
-                public: public_jwk(&key),
+                public: signing_public_jwk(&key)?,
                 local: Some(key),
                 kid: String::new(),
             })
@@ -66,7 +67,7 @@ impl Signer {
     fn sign(&self, kid: &V, kind: &str, statement: &V) -> Result<String> {
         let input = signing_input(kid, kind, statement);
         let sig = match &self.local {
-            Some(key) => sign_es256(key, input.as_bytes())?,
+            Some(key) => sign_ml_dsa(key, input.as_bytes())?,
             None => custody::sign_bytes(&self.purpose, input.as_bytes(), &self.kid)?,
         };
         Ok(format!("{input}.{sig}"))
@@ -75,7 +76,7 @@ impl Signer {
 fn verify(signer: &V, kind: &str, statement: &V, proof: &V) -> Result<()> {
     let input = signing_input(&signer["kid"], kind, statement);
     integrity(text(proof).rsplit_once('.').is_some_and(|(body, sig)| {
-        body == input && verify_es256(&signer["publicKeyJwk"], body.as_bytes(), sig)
+        body == input && verify_ml_dsa(&signer["publicKeyJwk"], body.as_bytes(), sig)
     }))
 }
 
@@ -112,6 +113,7 @@ fn view(record: &V, origin: &str) -> Result<V> {
                 && row["version"] == version
                 && row["kid"] == format!("{did}#key-{version}")
                 && row["previous"] == json!(prior.map(hash))
+                && valid_ml_dsa(key)
                 && key == &public_jwk(key)
                 && parse_time(&row["at"]) > 0
                 && !history[..i].iter().any(|v| v["publicKeyJwk"] == *key),
@@ -255,7 +257,7 @@ mod tests {
     }
 
     #[test]
-    fn approval_and_dual_signatures_guard_rotation() -> Result<()> {
+    fn approval_and_successor_proofs_guard_rotation() -> Result<()> {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("wallet"), "", "")?;
         let cookie = token(32);
@@ -284,7 +286,7 @@ mod tests {
         assert_eq!(handle(&mut r).unwrap_err().status, 401);
         let expires = millis() + 120000;
         r.store.update(|db| {
-            *db = json!({"auth":{"sessions":[{"hash":session,"userId":user,"expires":expires}],
+            *db = json!({"auth":{"sessions":[{"profile":"zweb.device/1","hash":session,"userId":user,"expires":expires}],
                 "users":[{"id":user}],"approvals":[]}});
             Ok(())
         })?;
@@ -330,9 +332,11 @@ mod tests {
         for field in ["userId", "slot", "history", "approvals", "proof"] {
             assert!(doc.get(field).is_none());
         }
-        assert!(doc["verificationMethod"][0]["publicKeyJwk"]
-            .get("d")
-            .is_none());
+        let key = &doc["verificationMethod"][0]["publicKeyJwk"];
+        assert!(valid_ml_dsa(key));
+        assert_eq!(*key, public_jwk(key));
+        assert_eq!(key["alg"], "ML-DSA-65");
+        assert_eq!(unb64(text(&key["pub"]))?.len(), 1952);
         assert!(!canonical(&second).contains(text(&rec["slot"])));
         assert!(!canonical(&second).contains(&user));
         for field in ["proof", "successor", "at", "kid", "previous"] {
@@ -340,9 +344,11 @@ mod tests {
             corrupt["history"][1][field] = json!("tampered");
             assert!(view(&corrupt, origin).is_err());
         }
-        let mut corrupt = rec.clone();
-        corrupt["history"][0]["publicKeyJwk"]["d"] = json!("secret");
-        assert!(view(&corrupt, origin).is_err());
+        for (field, value) in [("priv", "secret"), ("alg", "ES256"), ("pub", "invalid")] {
+            let mut corrupt = rec.clone();
+            corrupt["history"][0]["publicKeyJwk"][field] = json!(value);
+            assert!(view(&corrupt, origin).is_err());
+        }
         Ok(())
     }
 }

@@ -1,11 +1,11 @@
-//! Routing and exchange of public KERI logs, hybrid histories and offers.
+//! Routing and exchange of public solo logs, witnessed histories and offers.
 #![forbid(unsafe_code)]
 mod cache;
 mod catalog;
-mod hybrid;
+mod witnessed;
 pub use catalog::provider_key as offer_provider_key;
 mod network;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{env, path::PathBuf, time::Duration};
 use tokio::sync::{mpsc, oneshot};
@@ -91,8 +91,8 @@ enum Command {
     Status(Reply),
     Sync(Vec<Value>, Reply),
     SyncOffers(catalog::Catalog, Reply),
-    SyncHybrid(hybrid::Registry, Reply),
-    FetchHybrid([u8; 32], hybrid::Reply),
+    SyncWitnessed(witnessed::Registry, Reply),
+    FetchWitnessed([u8; 32], witnessed::Reply),
     Offers(String, Reply),
     Resolve(String, Option<String>, Reply),
 }
@@ -134,12 +134,10 @@ impl Handle {
         }
     }
     pub async fn resolve(&self, did: String, pin: Option<String>) -> Answer {
-        if did.len() != 53
-            || !did.starts_with("did:keri:I")
-            || !did[9..]
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
-            || pin.as_ref().is_some_and(|p| p.len() != 44)
+        if !web5_identity::valid_did(&did)
+            || pin
+                .as_deref()
+                .is_some_and(|p| !web5_identity::valid_digest(p))
         {
             return Err("invalid identity request".into());
         }

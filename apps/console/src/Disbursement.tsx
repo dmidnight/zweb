@@ -37,7 +37,7 @@ function save(s:Spend){
 function value(data:FormData,key:string){return String(data.get(key)??'').trim()}
 
 export default function Disbursement(props:Props){
-  return <Panel {...props} key={JSON.stringify([props.userId,props.vault.id,props.vault.digest,props.vault.status,props.successor?.digest,props.successor?.migrationReady])}/>
+  return <Panel key={JSON.stringify([props.userId,props.vault.id,props.vault.digest,props.vault.status,props.successor?.digest,props.successor?.migrationReady])} {...props}/>
 }
 function Panel({vault:v,successor,payments,userId,owner,refresh,observerReady,chainHeight}:Props){
   const [open,show]=useState(false)
@@ -164,7 +164,7 @@ function Panel({vault:v,successor,payments,userId,owner,refresh,observerReady,ch
             <p>Use the independent observer’s signed receipt for this exact instruction. Never paste a spending key or share.</p>
             <label>Transaction ID<input name="transaction" required autoComplete="off" pattern="[0-9a-f]{64}"/></label>
             <label>Actual fee in zatoshis<input name="fee" required inputMode="numeric" pattern={zats}/></label>
-            <label>Observer signature<input name="signature" required autoComplete="off" pattern="[A-Za-z0-9_\-]{86}"/></label>
+            <label>Observer signature<input name="signature" required autoComplete="off" spellCheck={false} pattern="[A-Za-z0-9_\-]{4412}" title="ML-DSA-65 signature in unpadded base64url"/></label>
             <button className="btn primary" disabled={busy||!observerReady}>Verify settlement</button>
           </form>}
           {s.receipt&&<div>Settled · fee {amount(s.receipt.fee)}<code>{s.receipt.transaction}</code></div>}

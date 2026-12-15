@@ -331,19 +331,102 @@ fn apply(original: &V, b: &V, public_key: &V) -> Result<V> {
     Ok(state)
 }
 
-fn proof_bound(proof: &V, actor: &str) -> Result<()> {
-    let kind = if actor.starts_with("machine:") {
-        "web5.machine.v1"
-    } else {
-        "web5.approve.v1"
+// Reconstruct the exact request that the wallet authorized. Service-generated
+// values such as invite tokens, expiry times and event IDs are excluded.
+fn approval_digest(body: &V) -> String {
+    let cmd = &body["command"];
+    let realm = &body["realm"];
+    let head = &body["previous"];
+    let (path, input) = match text(&cmd["type"]) {
+        "org.create" if !cmd["formation"].is_null() => (
+            "/api/founding/activate",
+            json!({"id":realm,"digest":cmd["formation"]["digest"]}),
+        ),
+        "org.create" => {
+            let mut input = json!({"name":cmd["name"]});
+            if let Some(option) = cmd.get("selfManaged") {
+                input["selfManaged"] = option.clone();
+            }
+            ("/api/org/create", input)
+        }
+        "member.invite" => (
+            "/api/org/invite",
+            json!({"realm":realm,"head":head,"roles":cmd["roles"]}),
+        ),
+        "member.revoke" => (
+            "/api/org/revoke",
+            json!({"realm":realm,"head":head,"digest":cmd["tokenHash"]}),
+        ),
+        "member.remove" => (
+            "/api/org/remove",
+            json!({"realm":realm,"head":head,"userId":cmd["userId"]}),
+        ),
+        "member.join" => ("/api/org/join", json!({"tokenHash":cmd["tokenHash"]})),
+        _ => (
+            "/api/org/command",
+            json!({"realm":realm,"head":head,"id":body["id"],"cmd":cmd}),
+        ),
     };
+    hash(&json!(["web5.command.v1", path, input]))
+}
+
+fn proof_bound(body: &V) -> Result<()> {
+    let proof = &body["proof"];
+    let actor = text(&body["actor"]);
+    let cmd = &body["command"];
+    let kind = text(&cmd["type"]);
     require(
-        !actor.is_empty()
-            && proof["type"] == kind
-            && proof["userId"] == actor
-            && !text(&proof["digest"]).is_empty(),
+        if body["previous"].is_null() {
+            kind == "org.create" && body["id"] == "genesis"
+        } else {
+            kind != "org.create"
+        },
+        "Expected a single founding event.",
+    )?;
+    require(
+        !actor.is_empty() && proof["userId"] == actor && !text(&proof["digest"]).is_empty(),
         "Missing actor approval.",
-    )
+    )?;
+    if actor.starts_with("machine:") {
+        require(
+            proof["type"] == "zweb.machine/1"
+                && !kind.starts_with("org.")
+                && !kind.starts_with("member."),
+            "Expected a delegated machine action.",
+        )?;
+        return crate::delegation::verify_proof(
+            proof,
+            text(&proof["origin"]),
+            "/api/machine/command",
+            &json!({"realm":body["realm"],"id":body["id"],"head":body["previous"],"cmd":cmd}),
+            text(&body["time"]),
+        );
+    }
+    require(
+        proof["digest"] == approval_digest(body),
+        "Approval does not cover this request.",
+    )?;
+    crate::auth::verify_device_receipt(proof)?;
+    if cmd["type"] == "org.create" && !cmd["formation"].is_null() {
+        let formation = &cmd["formation"];
+        let origin = &formation["packet"]["origin"];
+        require(proof["origin"] == *origin, "Founding origin mismatch.")?;
+        let intent = hash(&json!(["web5.command.v1","/api/founding/consent",
+            {"id":body["realm"],"digest":formation["digest"]}]));
+        let mut devices = HashSet::new();
+        for consent in arr(&formation["consents"]) {
+            let receipt = &consent["proof"];
+            require(
+                receipt["userId"] == consent["actor"]
+                    && receipt["digest"] == intent
+                    && receipt["origin"] == *origin
+                    && devices.insert(text(&receipt["devicePublicKey"])),
+                "Missing independent founding approval.",
+            )?;
+            crate::auth::verify_device_receipt(receipt)?;
+        }
+    }
+    Ok(())
 }
 
 fn seal(book: &V) -> V {
@@ -370,7 +453,7 @@ fn append(book: &V, key: &V, state: V, mut body: V) -> Result<V> {
         if !key["history"].is_null() {
             return Ok(V::Null);
         }
-        sign_es256(&key["privateKey"], canonical(v).as_bytes()).map(V::String)
+        sign_ml_dsa(&key["privateKey"], canonical(v).as_bytes()).map(V::String)
     };
     let mut next = omit(book, &["witness"]);
     if !key["history"].is_null() {
@@ -390,10 +473,9 @@ fn append(book: &V, key: &V, state: V, mut body: V) -> Result<V> {
 
 fn envelope(o: &V, cmd: &V, id: &str, realm: &V, head: &V) -> Result<V> {
     let user = &o["user"];
-    proof_bound(&o["proof"], text(&user["id"]))?;
-    Ok(
-        json!({"runtime":RUNTIME,"realm":realm,"id":id,"time":now(),"actor":user["id"],"participantName":user["name"],"command":cmd,"proof":o["proof"],"previous":head}),
-    )
+    let body = json!({"runtime":RUNTIME,"realm":realm,"id":id,"time":now(),"actor":user["id"],"participantName":user["name"],"command":cmd,"proof":o["proof"],"previous":head});
+    proof_bound(&body)?;
+    Ok(body)
 }
 
 pub fn create(key: &V, o: &V) -> Result<V> {
@@ -427,11 +509,13 @@ pub fn execute(book: &V, key: &V, o: &V) -> Result<V> {
         "Invalid command identifier.",
     )?;
     validate(cmd, 0)?;
-    let body = envelope(o, cmd, id, &book["realm"], &book["head"])?;
+    let body = envelope(o, cmd, id, &book["realm"], &o["head"])?;
     verify(book, &hash(&key["publicKey"]), "")?;
     if let Some(e) = arr(&book["events"]).iter().find(|e| e["body"]["id"] == id) {
         check(
-            e["body"]["actor"] == body["actor"] && hash(&e["body"]["command"]) == hash(cmd),
+            e["body"]["actor"] == body["actor"]
+                && e["body"]["previous"] == o["head"]
+                && hash(&e["body"]["command"]) == hash(cmd),
             409,
             "Request ID conflict",
         )?;
@@ -448,27 +532,49 @@ pub fn execute(book: &V, key: &V, o: &V) -> Result<V> {
 
 fn validate_public(key: &V) -> Result<()> {
     require(
-        key["kty"] == "EC" && key["crv"] == "P-256" && key.get("d").is_none(),
+        key == &public_jwk(key) && valid_ml_dsa(key),
         "Invalid public key",
     )
 }
 
 fn valid(key: &V, signature: &V, data: &V) -> bool {
-    verify_es256(key, canonical(data).as_bytes(), text(signature))
+    verify_ml_dsa(key, canonical(data).as_bytes(), text(signature))
 }
 
 pub fn verify(book: &V, pin: &str, head: &str) -> Result<()> {
     let events = arr(&book["events"]);
     let root = &book["publicKey"];
     require(
-        book["profile"] == "web5-local/1" && !events.is_empty() && pin == hash(root),
+        book["profile"] == "web5-local/1"
+            && book["state"].is_object()
+            && !text(&book["realm"]).is_empty()
+            && !events.is_empty()
+            && book.as_object().is_some_and(|fields| {
+                fields.keys().all(|k| {
+                    matches!(
+                        k.as_str(),
+                        "profile"
+                            | "realm"
+                            | "state"
+                            | "head"
+                            | "seal"
+                            | "keyHistory"
+                            | "witness"
+                            | "publicKey"
+                            | "events"
+                    )
+                })
+            })
+            && pin == hash(root),
         "Unexpected signer or profile",
     )?;
     validate_public(root)?;
     let mut keys = vec![(pin, root)];
     if let Some(history) = book.get("keyHistory") {
         require(
-            history[0]["kid"] == pin && history[0]["publicKey"] == *root,
+            history[0].as_object().is_some_and(|k| k.len() == 2)
+                && history[0]["kid"] == pin
+                && history[0]["publicKey"] == *root,
             "Invalid key history",
         )?;
         for k in arr(history).iter().skip(1) {
@@ -478,7 +584,9 @@ pub fn verify(book: &V, pin: &str, head: &str) -> Result<()> {
             let t = &k["transition"];
             let body = json!({"type":"web5.rotate.v1","purpose":"journal","previousKid":previous,"kid":kid,"publicKey":public});
             require(
-                !keys.iter().any(|(id, _)| *id == kid)
+                k.as_object().is_some_and(|k| k.len() == 3)
+                    && t.as_object().is_some_and(|t| t.len() == 2)
+                    && !keys.iter().any(|(id, _)| *id == kid)
                     && hash(public) == kid
                     && t["body"] == body
                     && valid(key, &t["signature"], &body),
@@ -499,15 +607,18 @@ pub fn verify(book: &V, pin: &str, head: &str) -> Result<()> {
             .position(|(id, _)| *id == kid)
             .ok_or_else(|| err(422, "Unexpected signing key"))?;
         require(
-            b["seq"] == i + 1
-                && b["id"].is_string()
+            e.as_object().is_some_and(|fields| fields.len() == 3)
+                && b["seq"] == i + 1
+                && !text(&b["id"]).is_empty()
                 && ids.insert(text(&b["id"]))
-                && b["previous"] == *previous
+                && b.get("previous") == Some(previous)
+                && b["command"].is_object()
                 && b["realm"] == book["realm"]
                 && e["digest"] == hash(b)
                 && valid(keys[generation].1, &e["signature"], b),
             &format!("Invalid event {}", i + 1),
         )?;
+        proof_bound(b)?;
         previous = &e["digest"];
     }
     require(generation + 1 == keys.len(), "Signer rollback")?;
@@ -530,7 +641,6 @@ pub fn replay(book: &V) -> Result<V> {
     for (i, event) in events.iter().enumerate() {
         let b = &event["body"];
         let cmd = &b["command"];
-        proof_bound(&b["proof"], text(&b["actor"]))?;
         validate(cmd, 0)?;
         state = if i == 0 {
             require(
@@ -557,25 +667,35 @@ pub fn replay(book: &V) -> Result<V> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn approval(id: &str) -> V {
-        json!({"type":"web5.approve.v1","userId":id,"digest":hash(&json!(uuid()))})
+    use crate::auth::tests::signed_approval;
+    fn wallet_id(name: &str) -> String {
+        b64(&sha256(name.as_bytes()))
     }
     fn pair() -> V {
         let k = gen_jwk();
         json!({"publicKey":public_jwk(&k),"privateKey":k})
     }
     fn genesis(key: &V) -> Result<V> {
+        let owner = wallet_id("u1");
+        let digest = hash(&json!(["web5.command.v1","/api/org/create",{"name":"Test workspace"}]));
         create(
             key,
-            &json!({"name":"Test workspace","user":{"id":"u1","name":"Founder"},"proof":approval("u1")}),
+            &json!({"name":"Test workspace","user":{"id":owner,"name":"Founder"},"proof":signed_approval(&owner,&digest)}),
         )
     }
-    fn request(book: &V, id: &str, cmd: V) -> V {
-        json!({"user":{"id":id,"name":id},"cmd":cmd,"id":uuid(),"proof":approval(id),"head":book["head"]})
+    fn request(book: &V, name: &str, cmd: V) -> V {
+        let id = uuid();
+        let actor = wallet_id(name);
+        let digest = approval_digest(
+            &json!({"command":cmd,"id":id,"realm":book["realm"],"previous":book["head"]}),
+        );
+        json!({"user":{"id":actor,"name":name},"cmd":cmd,"id":id,"proof":signed_approval(&actor,&digest),"head":book["head"]})
     }
     #[test]
     fn invitations_and_approval() -> Result<()> {
         let key = pair();
+        let fake = json!({"type":"zweb.machine/1","userId":"machine:x","digest":hash(&json!("x"))});
+        assert!(create(&key,&json!({"name":"Test workspace","user":{"id":"machine:x","name":"Founder"},"proof":fake})).is_err());
         let first = genesis(&key)?;
         assert_eq!(first["state"]["cases"]["items"], json!([]));
         let grant = json!({"roles":["reviewer"],"tokenHash":hash(&json!(uuid()))});
@@ -587,6 +707,14 @@ mod tests {
                 &json!({"type":"member.invite","expiresAt":iso(millis()+3600000)}),
             ),
         );
+        let without_head = hash(&json!(["web5.command.v1","/api/org/invite",
+            {"realm":first["realm"],"roles":grant["roles"]}]));
+        let mut invalid = req.clone();
+        invalid["proof"] = signed_approval(&wallet_id("u1"), &without_head);
+        assert!(execute(&first, &key, &invalid).is_err());
+        invalid = req.clone();
+        invalid["proof"]["deviceSignature"] = json!(token(3309));
+        assert!(execute(&first, &key, &invalid).is_err());
         let invited = execute(&first, &key, &req)?;
         let join = merge(&grant, &json!({"type":"member.join"}));
         let accepted = execute(&invited, &key, &request(&invited, "u2", join.clone()))?;
@@ -595,12 +723,12 @@ mod tests {
         let removal = request(
             &accepted,
             "u1",
-            json!({"type":"member.remove","userId":"u2"}),
+            json!({"type":"member.remove","userId":wallet_id("u2")}),
         );
         assert!(execute(
             &accepted,
             &key,
-            &merge(&removal, &json!({"proof":approval("u2")}))
+            &merge(&removal, &json!({"proof":signed_approval(&wallet_id("u2"),text(&removal["proof"]["digest"]))}))
         )
         .is_err());
         let end = execute(&accepted, &key, &removal)?;
@@ -623,7 +751,7 @@ mod tests {
         let pin = hash(root);
         let kid = hash(pubkey);
         let rotation = json!({"type":"web5.rotate.v1","purpose":"journal","previousKid":pin,"kid":kid,"publicKey":pubkey});
-        let signature = sign_es256(&key["privateKey"], canonical(&rotation).as_bytes())?;
+        let signature = sign_ml_dsa(&key["privateKey"], canonical(&rotation).as_bytes())?;
         let remote = json!({"publicKey":root,"kid":kid,"history":[{"kid":pin,"publicKey":root},{"kid":kid,"publicKey":pubkey,"transition":{"body":rotation,"signature":signature}}]});
         let req = request(
             &first,
@@ -632,28 +760,97 @@ mod tests {
         );
         let mut second = execute(&first, &remote, &req)?;
         assert!(second["events"][1]["signature"].is_null());
-        let sign = |v: &V| sign_es256(&next["privateKey"], canonical(v).as_bytes()).map(V::String);
+        let sign = |v: &V| sign_ml_dsa(&next["privateKey"], canonical(v).as_bytes()).map(V::String);
         second["events"][1]["signature"] = sign(&second["events"][1]["body"])?;
         second["seal"] = sign(&seal(&second))?;
         verify(&second, &pin, "")?;
+        for path in &["/keyHistory/0", "/keyHistory/1", "/keyHistory/1/transition"] {
+            let mut altered = second.clone();
+            altered.pointer_mut(path).unwrap()["extra"] = json!(true);
+            assert!(verify(&altered, &pin, "").is_err());
+        }
         second["keyHistory"][1]["transition"]["signature"] = json!("tampered");
         assert!(verify(&second, &pin, "").is_err());
         Ok(())
     }
-}
+    #[test]
+    fn service_signatures_cannot_replace_device_approvals() -> Result<()> {
+        let key = pair();
+        let pin = hash(&key["publicKey"]);
+        let mut book = genesis(&key)?;
+        verify(&book, &pin, "")?;
+        // The signer can issue a new seal, but cannot reconstruct a device
+        // approval. Re-sign the complete journal after removing that proof.
+        let event = &mut book["events"][0];
+        event["body"]["proof"]
+            .as_object_mut()
+            .unwrap()
+            .remove("deviceSignature");
+        event["digest"] = json!(hash(&event["body"]));
+        event["signature"] = json!(sign_ml_dsa(
+            &key["privateKey"],
+            canonical(&event["body"]).as_bytes()
+        )?);
+        book["head"] = event["digest"].clone();
+        book["seal"] = json!(sign_ml_dsa(
+            &key["privateKey"],
+            canonical(&seal(&book)).as_bytes()
+        )?);
+        assert_eq!(verify(&book, &pin, "").unwrap_err().status, 403);
+        assert!(replay(&book).is_err());
+        Ok(())
+    }
+    #[test]
+    fn reject_unexpected_journal_key_fields_even_if_pinned() -> Result<()> {
+        let key = pair();
+        let mut book = genesis(&key)?;
+        assert_eq!(book["publicKey"]["alg"], "ML-DSA-65");
+        assert_eq!(unb64(text(&book["events"][0]["signature"]))?.len(), 3309);
+        assert_eq!(unb64(text(&book["seal"]))?.len(), 3309);
+        for path in ["", "/events/0"] {
+            let mut altered = book.clone();
+            altered.pointer_mut(path).unwrap()["extra"] = json!("unsigned");
+            assert!(verify(&altered, &hash(&book["publicKey"]), "").is_err());
+        }
+        book["publicKey"]["priv"] = json!(token(32));
+        assert!(verify(&book, &hash(&book["publicKey"]), "").is_err());
+        Ok(())
+    }
 
-/// A pre-migration book generated with disposable service keys by the
-/// JavaScript reference. All 14 transitions must reproduce their signed
-/// commitments, including publication, execution and membership changes.
-#[cfg(test)]
-#[test]
-fn pre_migration_history() -> Result<()> {
-    let book: V = serde_json::from_str(include_str!("../tests/kernel-history.json")).unwrap();
-    verify(
-        &book,
-        "sha256:bd89eda1107df859792da38893a9ebd7c0c3be386ed6a816dd81c51466179d7b",
-        "sha256:10267e9e5789569756881cb4edf5ff374bd8c940bb08173cf371fab7343f0789",
-    )?;
-    assert_eq!(replay(&book)?["count"], 14);
-    Ok(())
+    #[test]
+    fn machine_approval_binds_the_exact_command_and_prior_head() -> Result<()> {
+        let key = gen_jwk();
+        let actor = crate::delegation::machine_id(text(&key["pub"]));
+        let issued = millis();
+        let expiry = iso(issued + 60_000);
+        let request = json!({"id":"item","realm":"realm","head":hash(&json!("prior")),"cmd":{"type":"work.claim"}});
+        let message = json!([
+            "zweb.machine/1",
+            "https://example.invalid",
+            "/api/machine/command",
+            request,
+            expiry
+        ]);
+        let proof = json!({
+            "type":"zweb.machine/1","origin":message[1],"expiresAt":expiry,
+            "publicKey":key["pub"],"userId":actor,"digest":hash(&message),
+            "signature":sign_ml_dsa(&key, canonical(&message).as_bytes())?
+        });
+        let body = json!({
+            "actor":actor,"time":iso(issued),"previous":request["head"],"id":request["id"],
+            "command":request["cmd"],"realm":request["realm"],"proof":proof
+        });
+        proof_bound(&body)?;
+        for (path, replacement) in [
+            ("/command/type", json!("work.release")),
+            ("/previous", json!(hash(&json!("other")))),
+            ("/time", json!(expiry)),
+            ("/proof/signature", json!(token(3309))),
+        ] {
+            let mut altered = body.clone();
+            *altered.pointer_mut(path).unwrap() = replacement;
+            assert!(proof_bound(&altered).is_err());
+        }
+        Ok(())
+    }
 }

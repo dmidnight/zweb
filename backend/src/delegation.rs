@@ -1,6 +1,5 @@
 // All checks run against the actor roster and the clock at this event.
 use crate::{common::*, governance};
-use p256::ecdsa::{signature::Verifier, Signature, VerifyingKey};
 use std::collections::HashSet;
 const ROLES: &[&str] = &[
     "analyst",
@@ -30,42 +29,29 @@ const KEYS: &[&str] = &["missionIds", "caseIds", "accountIds", "actions"];
 pub fn machine_id(public_key: &str) -> String {
     format!("machine:{}", &hash(&json!(public_key))[7..])
 }
-fn lower_hex(s: &str, n: usize) -> bool {
-    s.len() == n
-        && s.bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-}
-fn public_key(key: &str) -> Option<VerifyingKey> {
-    if !lower_hex(key, 66) {
-        return None;
-    }
-    VerifyingKey::from_sec1_bytes(&hex::decode(key).ok()?).ok()
+fn public_key(key: &str) -> V {
+    json!({"kty":"AKP","alg":"ML-DSA-65","pub":key})
 }
 pub fn verify_proof(proof: &V, origin: &str, path: &str, body: &V, now: &str) -> Result<()> {
     let invalid = || err(403, "Invalid or expired workload assertion.");
     let key = text(&proof["publicKey"]);
-    let vk = public_key(key).ok_or_else(invalid)?;
+    let vk = public_key(key);
     let expiry = parse_time(&proof["expiresAt"]);
     let ttl = expiry - parse_time(&json!(now));
-    let signed = json!(["web5.machine.v1", origin, path, body, proof["expiresAt"]]);
+    let signed = json!(["zweb.machine/1", origin, path, body, proof["expiresAt"]]);
     let encoded = text(&proof["signature"]);
-    if proof["type"] != "web5.machine.v1"
+    if proof["type"] != "zweb.machine/1"
         || proof["origin"] != origin
         || proof["userId"] != machine_id(key)
         || proof["digest"] != hash(&signed)
         || !(1..=120000).contains(&ttl)
         || proof["expiresAt"] != iso(expiry)
-        || !lower_hex(encoded, 128)
+        || !proof.as_object().is_some_and(|v| v.len() == 7)
+        || !verify_ml_dsa(&vk, canonical(&signed).as_bytes(), encoded)
     {
         return Err(invalid());
     }
-    let sig = Signature::from_slice(&hex::decode(encoded).map_err(|_| invalid())?)
-        .map_err(|_| invalid())?;
-    if sig != sig.normalize_s() {
-        return Err(invalid());
-    }
-    vk.verify(canonical(&signed).as_bytes(), &sig)
-        .map_err(|_| invalid())
+    Ok(())
 }
 pub fn init(state: &mut V, _user: &V, _options: &V) -> Result<()> {
     if state["delegation"].is_null() {
@@ -165,8 +151,8 @@ fn grant(state: &mut V, cmd: &V, actor: &V, at: &str) -> Result<()> {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
             && matches!(text(&cmd["kind"]), "agent" | "system")
-            && public_key(key).is_some(),
-        "Invalid workload name, provider, type or compressed P-256 public key.",
+            && valid_ml_dsa(&public_key(key)),
+        "Invalid workload name, provider, type or ML-DSA-65 public key.",
     )?;
     let grants = &state["delegation"]["grants"];
     require(
@@ -239,7 +225,7 @@ pub fn apply(state: &mut V, cmd: &V, ctx: &V) -> Result<bool> {
     let id = text(&actor["id"]);
     let at = text(&ctx["now"]);
     let proof = &ctx["proof"];
-    if id.starts_with("machine:") || proof["type"] == "web5.machine.v1" {
+    if id.starts_with("machine:") || proof["type"] == "zweb.machine/1" {
         require(
             proof["userId"] == id && live_ids(state, at).contains(id),
             "Inactive workload.",
@@ -330,25 +316,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn accepts_original_noble_signature_vector() -> Result<()> {
+    fn machine_proofs_require_exact_ml_dsa_key_transcript_and_encoding() -> Result<()> {
         let origin = "https://trusted.example";
+        let path = "/api/machine/command";
         let fields =
             json!({"realm":"a","id":"x","head":"r","cmd":{"type":"case.act","caseId":"c"}});
-        let proof = json!({
-            "type":"web5.machine.v1",
-            "userId":"machine:4b290c73ec206328b58ef789b79454adfb93d78f4b38ed897e469e0acaea9903",
-            "publicKey":"02591ab771ebbcfd6d9cb9094d106528add1a69d44c2c1f627f089ec58b9c61adf",
-            "origin":origin,
-            "digest":"sha256:381bd4a2de8e4cf0f6438a1c26d6cb282e7d57ed93e464cc1d0f55dda7f00c57",
-            "signature":"1ce3a5391ef2081672d4d61de2a12d3839d041cbb40b8e3566de02dd9102f3c108a51a6ec931665396573f6761c55f35ea34b4160bc312dcb5afc65edac9ee39",
-            "expiresAt":"2026-12-01T12:00:00.000Z"
-        });
-        verify_proof(
-            &proof,
-            origin,
-            "/api/machine/command",
-            &fields,
-            "2026-12-01T11:59:00.000Z",
-        )
+        let key = gen_jwk();
+        let request = crate::machine::sign_request(&key, origin, path, &fields)?;
+        let proof = &request["proof"];
+        let verify = |p: &V| verify_proof(p, origin, path, &fields, &now());
+        verify(proof)?;
+        assert_eq!(text(&proof["signature"]).len(), 4412);
+        let replacement = gen_jwk();
+        for delta in [
+            json!({"type":"web5.machine.v1"}),
+            json!({"publicKey":"02".repeat(33)}),
+            json!({"publicKey":replacement["pub"], "userId":machine_id(text(&replacement["pub"]))}),
+            json!({"signature":format!("{}=",text(&proof["signature"]))}),
+            json!({"signature":"ff".repeat(64)}),
+            json!({"alg":"other"}),
+        ] {
+            assert!(verify(&merge(proof, &delta)).is_err());
+        }
+        Ok(())
     }
 }

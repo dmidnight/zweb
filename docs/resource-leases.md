@@ -1,14 +1,24 @@
-# Recurring shielded storage leases
+# Self-hosted storage and recurring shielded leases
 
-A DWN operator offers a total number of encrypted storage bytes for a fixed number of 24-hour days. One confirmed payment extends the expiry by one period. Renewal before expiry preserves the unused time. Renewal after expiry starts at settlement. Quota checks happen locally on each write. Expiry returns the tenant to the free quota without deleting stored data or preventing export. Additional writes must fit the current quota. Independent node limits on record sizes and counts still apply.
+## Running your own DWN
 
-## Operator setup
+The local launcher and the default loopback-only Compose stack give private wallets self-hosted storage. Your wallet reports the bytes you use. There is no plan, payment, expiry or lease cap. Disk capacity and [record and history limits](dwn.md#leases-and-replication) still apply.
 
-Free storage defaults to 10 MiB. Paid leases are disabled until the operator supplies a shielded receiver, private Zcash node connection and lease price. Use the [receiver setup](../apps/api/X402.md) and [shielded Compose overlay](../compose.zec.yaml). Set the following variables on the wallet service. The credential price is independent and can remain unset.
+Keep this private configuration restricted to the machine you control. Set `ZWEB_STORAGE_MODE=hosted` before accepting other people's wallets. A public service origin, a trusted proxy, or an explicit storage price or allowance also selects hosted storage. The native launcher defaults to `auto`, which requires a loopback listener and loopback origin for self-hosting. Compose specifies `self-hosted` because the container binds internally and publishes the wallet port only to host loopback.
+
+To host other tenants while using your own infrastructure, set `ZWEB_STORAGE_OWNER` to the exact wallet account ID on this node. Only that account is exempt, even if the node publishes a paid plan. Use `user.id` from a signed-in `POST /api/session` response, never a display name or a DID. The server does not elect the first account as owner. Reconcile any outstanding payments and revoke renewal grants before changing modes. A change in mode preserves previous receipts and records.
+
+## Hosted storage
+
+Hosted tenants receive a free allowance of 10 MiB by default. A confirmed payment increases the byte limit for a fixed number of 24-hour days. Renewal before expiry preserves the unused time. Renewal after expiry starts at settlement. The service checks capacity on each write. Expiry restores the free allowance and preserves read, export and deletion access.
+
+Paid leases are disabled until the operator supplies a shielded receiver, private Zcash node connection and lease price. Use the [receiver setup](../apps/api/X402.md) and [shielded Compose overlay](../compose.zec.yaml). Set the following variables on the wallet service. The credential price is independent and can remain unset.
 
 | Setting | Meaning | Default |
 | --- | --- | --- |
-| ZWEB_FREE_BYTES | Total allowance outside a lease | 10485760 |
+| ZWEB_STORAGE_MODE | `auto`, `self-hosted` or `hosted` | Native `auto`, Compose `self-hosted` |
+| ZWEB_STORAGE_OWNER | Exact account ID exempt from hosted metering | Unset |
+| ZWEB_FREE_BYTES | Total hosted allowance outside a lease, including 0 | 10485760 |
 | ZWEB_LEASE_BYTES | Total allowance during a lease, greater than free | 104857600 |
 | ZWEB_LEASE_DAYS | Period in days, from 1 to 365 | 30 |
 | ZWEB_LEASE_ZATS | Exact shielded ZEC amount per period, in zatoshis | Disabled |
@@ -23,7 +33,7 @@ An authorized empty lookup or identical payment retry returns the original store
 
 ## Holder and agent protocol
 
-Use POST with JSON. The signed-in holder reads `/api/lease/status`. The node returns quota, expiry, renewal allowance, outstanding invoice, last receipt and a plan or null. The plan contains bytes, days, amount as a decimal string, pool and confirmation depth. Request a manual invoice by approving `/api/lease/order` with the exact plan in the plan field. Retrying while the invoice remains open returns it again.
+Use POST with JSON. The signed-in holder reads `/api/lease/status`. Both status and `/api/dwn/list` return `storageMode`, `usedBytes` and `quotaBytes`. For `self-hosted`, the quota and plan are null and new lease orders and grants return 409. For `hosted`, status includes the effective quota, expiry, renewal allowance, outstanding invoice, last receipt and a plan or null. The plan contains bytes, days, amount as a decimal string, pool and confirmation depth. Request a manual invoice by approving `/api/lease/order` with the exact plan in the plan field. Retrying while the invoice remains open returns it again.
 
 For recurring payments, approve `/api/lease/grant` with the exact plan and 1 to 12 cycles. The node returns a bearer token once, renewal URL, plan, cycles and expiry. Keep the grant private. A grant lets the agent request and settle invoices for this tenant. It cannot access records or spend ZEC. Configure an external wallet separately with a fee ceiling and spending controls. See the [renewal client](../scripts/renew-lease.ts). A trusted scheduler invokes this client repeatedly. No service automatically withdraws funds from a wallet.
 

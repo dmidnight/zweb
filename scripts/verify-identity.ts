@@ -2,11 +2,11 @@
 // Offline verification only. The host and the first trusted digest must be
 // authenticated separately. An unpinned export can be internally consistent
 // even if it has been replaced or truncated.
-import {createPublicKey,verify,type KeyObject} from 'node:crypto'
+import {validKey,verifyJwk,type PublicKey} from '../packages/pq/index.ts'
 import {parseExport} from '../apps/verifier/index.ts'
 
 type Fields = Record<string,unknown>
-type Signer = {kid:string,key:KeyObject}
+type Signer = {kid:string,key:PublicKey}
 function check(ok:unknown, message:string):asserts ok {
   if(!ok) throw Error(message)
 }
@@ -28,15 +28,11 @@ function decode(value:unknown,size:number){
   return buffer
 }
 function validate(signer:Signer,kind:'proof'|'successor',digest:string,jws:unknown){
-  const header=encode({alg:'ES256',typ:'web5-identity+jws',kid:signer.kid})
+  const header=encode({alg:'ML-DSA-65',typ:'web5-identity+jws',kid:signer.kid})
   const payload=encode({protocol:'web5.identity/1',kind,digest})
   const input=header+'.'+payload
   check(typeof jws==='string' && jws.startsWith(input+'.'),'Unexpected '+kind+' statement')
-  const signature=decode(jws.slice(input.length+1),64)
-  // Pin the exact representation emitted by the Rust signer.
-  const order=0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n
-  check(BigInt('0x'+signature.subarray(32).toString('hex'))<=order/2n &&
-    verify('sha256',Buffer.from(input),{key:signer.key,dsaEncoding:'ieee-p1363'},signature),'Invalid '+kind+' signature')
+  check(verifyJwk(signer.key,Buffer.from(input),jws.slice(input.length+1)),'Invalid '+kind+' signature')
 }
 
 export function verifyIdentity(input:unknown,pin?:string){
@@ -66,12 +62,10 @@ export function verifyIdentity(input:unknown,pin?:string){
       statement.previous===head && kid===did+'#key-'+(i+1),'Broken history at version '+(i+1))
     check(typeof at==='string' && Number.isFinite(Date.parse(at)) && new Date(at).toISOString()===at,'Invalid timestamp')
     object(jwk)
-    check(Object.keys(jwk).length===4 && jwk.kty==='EC' && jwk.crv==='P-256','Invalid public key')
-    decode(jwk.x,32)
-    decode(jwk.y,32)
+    check(Object.keys(jwk).length===3 && validKey(jwk),'Invalid ML-DSA-65 public key')
     check(!seen.has(hash(jwk)),'Signing key reused')
     seen.add(hash(jwk))
-    const signer:Signer={kid,key:createPublicKey({key:jwk,format:'jwk'})}
+    const signer:Signer={kid,key:jwk}
     const digest=hash(statement)
     validate(signer,'proof',digest,proof)
     if(prior) validate(prior,'successor',digest,successor)

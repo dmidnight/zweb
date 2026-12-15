@@ -6,12 +6,13 @@ import {createHash,createPublicKey,verify} from 'node:crypto'
 import assert from 'node:assert/strict'
 import {launchLocal} from './local.ts'
 import {verifyIdentity} from './verify-identity.ts'
+import {browserProof} from './test-device.ts'
+import {verifyApproval} from '../apps/verifier/passkey.ts'
 
-type Registration={id:string,response:{publicKey:string}}
-type Approval={
- type:string,userId:string,digest:string,nonce:string,challenge:string,origin:string,rpID:string,credentialId:string,
- assertion:{id:string,response:{authenticatorData:string,clientDataJSON:string,signature:string}}
-}
+type Approval=Parameters<typeof verifyApproval>[0]
+type DeviceProof=Pick<Approval,'requestId'|'devicePublicKey'|'deviceSignature'>
+type RegistrationResponse={id:string,response:{publicKey:string}}
+type Registration=RegistrationResponse & {actor:string,devicePublicKey:string,bindingFingerprint:string}
 type History={
  realm:string,events:{body:{actor:string,proof:Approval}}[],
  state:{governance:{actors:unknown[]},cases:{items:unknown[]},work:{missions:unknown[]}}
@@ -22,9 +23,23 @@ type Vault={config:{asset:string},credentials:{id:string}[],orders:Order[]}
 const digest=(input:string|Buffer)=>createHash('sha256').update(input).digest()
 const decode=(bytes:string)=>Buffer.from(bytes,'base64url')
 const signedRequests:string[]=[]
+const signedApprovals=new Map<string,DeviceProof & {response:Approval['assertion']}>()
+function checkDeviceProof(proof:DeviceProof){
+ assert.ok(proof.requestId)
+ for(const [encoded,length] of [[proof.devicePublicKey,1952],[proof.deviceSignature,3309]] as const){
+  const bytes=decode(encoded)
+  assert.equal(bytes.length,length)
+  assert.equal(bytes.toString('base64url'),encoded)
+ }
+}
 function observeCommands(page:Page){
  page.on('request',request=>{
   const path=new URL(request.url()).pathname
+  if(path==='/api/auth/approve/verify'){
+   const input=request.postDataJSON()
+   signedApprovals.set(input.requestId,input)
+   return
+  }
   if(!['/api/org/create','/api/org/invite','/api/org/join'].includes(path))return
   const {approvalId,...fields}:Record<string,unknown>=request.postDataJSON()
   if(!approvalId)return
@@ -37,17 +52,27 @@ function observeCommands(page:Page){
 
 // Trust only public keys captured at registration in each separate browser
 // context. An export cannot substitute its own key to authorize a command.
-function verifyApprovals(book:History,origin:string,registrations:Registration[]){
+async function verifyApprovals(book:History,origin:string,registrations:Registration[]){
  assert.equal(book.events.length,registrations.length)
  assert.equal(signedRequests.length,registrations.length)
  for(const [index,{body:{actor,proof}}] of book.events.entries()){
   const registration=registrations[index]!
   assert.equal(proof.type,'web5.approve.v1')
+  assert.equal(actor,registration.actor)
   assert.equal(proof.userId,actor)
   assert.equal(proof.origin,origin)
   assert.equal(proof.rpID,'localhost')
   assert.equal(proof.credentialId,registration.id)
   assert.equal(proof.assertion.id,registration.id)
+  checkDeviceProof(proof)
+  const request=signedApprovals.get(proof.requestId)
+  assert.ok(request,'An exported approval must match a browser request')
+  assert.equal(proof.devicePublicKey,registration.devicePublicKey)
+  assert.equal(proof.devicePublicKey,request.devicePublicKey)
+  assert.equal(proof.deviceSignature,request.deviceSignature)
+  assert.deepEqual(proof.assertion,request.response)
+  const actors={[actor]:[registration.bindingFingerprint]}
+  await verifyApproval(proof,{origin,actor,actors})
   assert.match(proof.digest,/^sha256:[a-f0-9]{64}$/)
   assert.equal(proof.digest,signedRequests[index])
   const challenge=digest(JSON.stringify([proof.type,actor,proof.digest,proof.nonce])).toString('base64url')
@@ -73,14 +98,20 @@ async function register(page:Page,name:string):Promise<Registration>{
  await cdp.send('WebAuthn.addVirtualAuthenticator',{options:{protocol:'ctap2',transport:'internal',
    hasResidentKey:true,hasUserVerification:true,isUserVerified:true,automaticPresenceSimulation:true}})
  await page.getByLabel('Display name').fill(name)
- const [request]=await Promise.all([
-  page.waitForRequest('**/api/auth/register/verify'),
+ const [result]=await Promise.all([
+  page.waitForResponse('**/api/auth/register/verify'),
   page.getByRole('button',{name:'Create wallet',exact:true}).click()
  ])
  await page.getByText('No organizations yet').waitFor()
- const payload:{response:Registration}=request.postDataJSON()
+ const payload:DeviceProof & {response:RegistrationResponse}=result.request().postDataJSON()
  assert.ok(payload.response.response.publicKey)
- return payload.response
+ checkDeviceProof(payload)
+ const {user}=await result.json()
+ assert.equal(user.devices.length,1)
+ const {bindingFingerprint,deviceFingerprint}=user.devices[0]
+ assert.equal(deviceFingerprint,'sha256:'+digest(decode(payload.devicePublicKey)).toString('hex'))
+ assert.match(bindingFingerprint,/^sha256:[a-f0-9]{64}$/)
+ return {...payload.response,actor:user.id,devicePublicKey:payload.devicePublicKey,bindingFingerprint}
 }
 
 type Identity={
@@ -128,8 +159,10 @@ async function walletIdentity(page:Page,origin:string,post:(path:string,input:Re
   assert.equal(current.document.verificationMethod.length,1)
   const [key]=current.document.verificationMethod
   assert.equal(key.controller,current.did)
-  assert.deepEqual(Object.keys(key.publicKeyJwk).sort(),['crv','kty','x','y'])
-  assert.equal(key.publicKeyJwk.crv,'P-256')
+  assert.deepEqual(Object.keys(key.publicKeyJwk).sort(),['alg','kty','pub'])
+  assert.equal(key.publicKeyJwk.kty,'AKP')
+  assert.equal(key.publicKeyJwk.alg,'ML-DSA-65')
+  assert.match(key.publicKeyJwk.pub,/^[A-Za-z0-9_-]{2603}$/)
   assert.deepEqual(current.history.at(-1)?.publicKeyJwk,key.publicKeyJwk)
   // Resolve outside the authenticated browser context. Never send the wallet cookie.
   const publicResponse=await fetch(current.url,{redirect:'error'})
@@ -139,9 +172,9 @@ async function walletIdentity(page:Page,origin:string,post:(path:string,input:Re
   const document=await publicResponse.json()
   assert.deepEqual(document,current.document)
   assert.deepEqual(Object.keys(document).sort(),['@context','assertionMethod','authentication','id','verificationMethod'])
-  assert.doesNotMatch(JSON.stringify(document),/Passkey test|credentialId|userId|approvalId|privateKey|"d":/)
+  assert.doesNotMatch(JSON.stringify(document),/Passkey test|credentialId|userId|approvalId|privateKey|"priv":|"d":/)
   const json=page.locator('pre#identity-json')
-  await json.filter({hasText:key.publicKeyJwk.x}).waitFor({state:'attached'})
+  await json.filter({hasText:key.publicKeyJwk.pub}).waitFor({state:'attached'})
   assert.deepEqual(JSON.parse(await json.textContent()??''),document)
   const [check]=await Promise.all([page.waitForRequest(current.url),click('Check resolution')])
   assert.equal((await check.allHeaders()).cookie,undefined)
@@ -288,7 +321,7 @@ try{
     assert.equal(book.events.length,1)
     assert.equal(book.state.governance.actors.length,1)
     assert.equal(book.state.cases.items.length+book.state.work.missions.length,0)
-    verifyApprovals(book,server.url,[founder])
+    await verifyApprovals(book,server.url,[founder])
     for(const label of ['Process studio','Cases','Missions','Governance','Members']){
      await click(label)
      await page.locator('main h1').first().waitFor()
@@ -304,6 +337,7 @@ try{
     await other.route('**/*',r=>new URL(r.request().url()).origin===server.url?r.continue():r.abort())
     await other.goto(server.url)
     const reviewer=await register(other,'Independent reviewer')
+    assert.notEqual(reviewer.devicePublicKey,founder.devicePublicKey)
     assert.equal(await readIdentity(other),null)
     const press=(name:string)=>other.getByRole('button',{name,exact:true}).first().click()
     await press('Join with code')
@@ -315,15 +349,40 @@ try{
     const joined=(await post<{book:History}>('/api/org/read',{realm:book.realm})).body.book
     assert.equal(joined.events.length,3)
     assert.equal(JSON.stringify(joined).includes(code),false)
-    verifyApprovals(joined,server.url,[founder,founder,reviewer])
+    await verifyApprovals(joined,server.url,[founder,founder,reviewer])
     await click('Sign out')
     await page.getByLabel('Display name').waitFor()
     assert.equal((await post<{user:unknown}>('/api/session')).body.user,null)
-    await click('Sign in with passkey')
+    // A fresh, valid WebAuthn assertion alone must never restore a session.
+    for(const mode of ['missing','tampered']){
+     const ticket=await post<{requestId:string,options:PublicKeyCredentialRequestOptionsJSON}>('/api/auth/login/options')
+     assert.equal(ticket.status,200)
+     const {requestId,options}=ticket.body
+     const response=await page.evaluate(async opts=>(await navigator.credentials.get({
+      publicKey:PublicKeyCredential.parseRequestOptionsFromJSON(opts)}) as PublicKeyCredential).toJSON(),options)
+     assert.equal(response.id,founder.id)
+     const proof=await browserProof(page,'login',requestId,options.challenge,response)
+     assert.equal(proof.devicePublicKey,founder.devicePublicKey)
+     const corrupted=decode(proof.deviceSignature)
+     corrupted[0]^=1
+     const invalid=mode==='missing'?{}:{...proof,deviceSignature:corrupted.toString('base64url')}
+     assert.equal((await post('/api/auth/login/verify',{requestId,response,...invalid})).status,403)
+     // Failed challenges are consumed even if retried with the correct proof.
+     assert.equal((await post('/api/auth/login/verify',{requestId,response,...proof})).status,403)
+     assert.equal((await post<{user:unknown}>('/api/session')).body.user,null)
+    }
+    const [login]=await Promise.all([
+     page.waitForRequest('**/api/auth/login/verify'),
+     click('Sign in with passkey')
+    ])
+    const payload:DeviceProof & {response:{id:string}}=login.postDataJSON()
+    checkDeviceProof(payload)
+    assert.equal(payload.response.id,founder.id)
+    assert.equal(payload.devicePublicKey,founder.devicePublicKey)
     await page.getByText('Independent Works',{exact:true}).first().waitFor()
     assert.deepEqual((await vault()).credentials,paid.credentials)
     assert.deepEqual(failures,[])
-    console.log('Verified wallet registration, empty state, free DCX issuance, Ironwood ZEC x402 via isolated Rust wire fixtures, passkey approvals, export, logout and discoverable sign-in.')
+    console.log('Verified wallet registration, empty state, free DCX issuance, Ironwood ZEC x402 via isolated Rust wire fixtures, ML-DSA approvals, export, logout, rejected missing or altered device signatures and discoverable sign-in.')
    }catch(e){
     console.error(failures,(await page.locator('body').innerText()).slice(-650))
     throw e

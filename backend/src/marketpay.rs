@@ -49,7 +49,7 @@ fn binding(kind: &str, id: &str, vault: Option<&str>) -> Result<V> {
         }
         _ => Err(err(
             409,
-            "Missing or unexpected vault. Reconcile legacy invoices with the operator.",
+            "Missing or unexpected vault. Reconcile the invoice with the operator.",
         )),
     }
 }

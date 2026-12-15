@@ -1,7 +1,7 @@
 import {useState,useRef,useEffect,type FormEvent} from 'react'
 import {LockKeyhole, Download} from 'lucide-react'
-import {hash} from '../../../packages/kernel/index.ts'
-import {encryptFile,decryptFile,recordID} from '../../../packages/dwn/index.ts'
+import {bytes,hash} from '../../../packages/kernel/index.ts'
+import {storageKey} from './device-keys'
 import './proofs.css'
 
 export type Policy={age:number,issuedAt:number,expiresAt:number,nonce:string,purpose:string,audience:string}
@@ -25,14 +25,28 @@ async function read(data:FormData,key:string){
  check(file instanceof File&&file.size>0&&file.size<=196608)
  return JSON.parse(await file.text())
 }
-async function sealed(name:string,value:object,phrase:string){
- return {ciphertext:await encryptFile(name,new TextEncoder().encode(JSON.stringify(value)),phrase)}
+type Purpose='state'|'credential'
+const profile='zweb.age.file/1'
+function fileParams(userId:string,purpose:Purpose,iv:Uint8Array<ArrayBuffer>){
+ return {name:'AES-GCM',iv,additionalData:bytes([profile,location.origin,userId,purpose])}
 }
-async function unlock(data:FormData,name:string,phrase:string){
- const {ciphertext}=await read(data,'locked')
- const bytes=await decryptFile(recordID(ciphertext),ciphertext,phrase)
- check(bytes.name===name)
- try{return JSON.parse(new TextDecoder().decode(bytes.bytes))}finally{bytes.bytes.fill(0)}
+async function sealed(userId:string,purpose:Purpose,value:object){
+ const key=await storageKey(userId)
+ const iv=crypto.getRandomValues(new Uint8Array(12))
+ const raw=new TextEncoder().encode(JSON.stringify(value))
+ try{
+  const encrypted=await crypto.subtle.encrypt(fileParams(userId,purpose,iv),key,raw)
+  return {profile,iv:iv.toHex(),ciphertext:new Uint8Array(encrypted).toHex()}
+ }finally{raw.fill(0)}
+}
+async function unlock(data:FormData,userId:string,purpose:Purpose){
+ const file=await read(data,'locked')
+ check(file?.profile===profile&&Object.keys(file).length===3&&
+  typeof file.iv==='string'&&/^[0-9a-f]{24}$/.test(file.iv)&&
+  typeof file.ciphertext==='string'&&file.ciphertext.length>32&&/^[0-9a-f]+$/.test(file.ciphertext))
+ const params=fileParams(userId,purpose,Uint8Array.fromHex(file.iv))
+ const raw=new Uint8Array(await crypto.subtle.decrypt(params,await storageKey(userId),Uint8Array.fromHex(file.ciphertext)))
+ try{return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw))}finally{raw.fill(0)}
 }
 function save(name:string,value:unknown){
  const url=URL.createObjectURL(new Blob([JSON.stringify(value)],{type:'application/json'}))
@@ -58,8 +72,7 @@ export function useProofWorker(){
  return execute
 }
 export async function presentAge(data:FormData,policy:Policy,pin:string,userId:string,execute:ReturnType<typeof useProofWorker>){
-    const phrase=String(data.get('phrase'))
-    const {credential,publicKey}=await unlock(data,'credential',phrase)
+    const {credential,publicKey}=await unlock(data,userId,'credential')
     check(hash(publicKey)===pin)
     validated(policy)
     const probeKey='zweb.proofConsent/'+hash([userId,pin,policy.audience])
@@ -85,21 +98,20 @@ function Panel({task,userId}:{task:Task,userId:string}){
   const form=event.currentTarget,data=new FormData(form)
   busySet(true);fail(false);status('')
   const pin=String(data.get('pin')).trim()
-  const phrase=String(data.get('phrase'))
   try{
    if(task==='Enroll'){
     const {id,nonce,publicKey,keyProof,expiresAt}=await read(data,'input')
-    check(typeof id==='string'&&/^[a-f0-9-]{36}$/.test(id)&&hash(publicKey)===pin&&expiresAt>Date.now()&&phrase===data.get('repeat'))
+    check(typeof id==='string'&&/^[a-f0-9-]{36}$/.test(id)&&hash(publicKey)===pin&&expiresAt>Date.now())
     const {request,state}=await execute({op:'blind',publicKey,keyProof,nonce})
-    resultsSet({'private-state':await sealed('state',{id,state,publicKey},phrase),'issuer-response':{id,request}})
+    resultsSet({'private-state':await sealed(userId,'state',{id,state,publicKey}),'issuer-response':{id,request}})
     status('Save both files. Send only issuer-response to the issuer. Keep the encrypted state for acceptance.')
    }else if(task==='Accept credential'){
-    const {id,state,publicKey}=await unlock(data,'state',phrase)
+    const {id,state,publicKey}=await unlock(data,userId,'state')
     const response=await read(data,'input')
     check(id===response.id)
     const credential=await execute({op:'accept',publicKey,state,issued:response.issued})
-    resultsSet({'private-credential':await sealed('credential',{credential,publicKey},phrase)})
-    status('Credential accepted. Keep this encrypted file and your passphrase separately.')
+    resultsSet({'private-credential':await sealed(userId,'credential',{credential,publicKey})})
+    status('Credential accepted. Save this encrypted file. You’ll need this wallet to use it.')
    }else if(task==='Request proof'){
     if(!pending){
      const {publicKey}=await read(data,'input')
@@ -154,14 +166,13 @@ function Panel({task,userId}:{task:Task,userId:string}){
        <label>Purpose<input name="purpose" required maxLength={128}/></label></>}
      </>}
     {(accept||preview)&&file(accept?'Encrypted state':'Encrypted credential','locked')}
-    {(accept||preview||enroll)&&<label>File passphrase<input name="phrase" type="password" required minLength={14} maxLength={4096} placeholder="At least 14 characters"/></label>}
-    {enroll&&<label>Repeat passphrase<input name="repeat" type="password" required minLength={14}/></label>}
+    {(accept||preview||enroll)&&<p>This wallet protects your private files on this device. Keep your wallet recovery kit safe.</p>}
     <div className="row"><button type="submit" className="btn primary">{busy?'Working locally…':enroll?'Create blinded response':accept?'Seal credential':pending?'Verify proof':verify?'Create request':preview?'Generate proof':'Review request'}</button>
      {(pending||preview)&&<button type="button" className="btn" onClick={()=>{request(undefined);review(undefined);resultsSet({});status('');fail(false)}}>Cancel</button>}</div>
    </fieldset>
   </form>}
   {done&&<p role="status">{done}</p>}
-  {error&&<p role="alert">Could not complete this step. Check the origin, issuer, files, eligibility, expiry and passphrase. Repeated threshold changes are blocked in this tab.</p>}
+  {error&&<p role="alert">Could not complete this step. Check the origin, issuer, files, eligibility and expiry. Open private files with the wallet that saved them. Repeated threshold changes are blocked in this tab.</p>}
   {Object.entries(results).map(([name,value])=><div key={name}><button className="btn" disabled={busy} onClick={()=>save(name,value)}><Download size={16}/>Save {name}</button></div>)}
   {finish&&<div><button className="btn small" onClick={()=>{resultsSet({});status('')}}>Clear and start over</button></div>}
  </section>

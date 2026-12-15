@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
-import {closeSync,constants,fstatSync,fsyncSync,mkdirSync,openSync,readFileSync,writeFileSync} from 'node:fs'
+import {closeSync,constants,fstatSync,fsyncSync,mkdirSync,openSync,readSync,writeFileSync} from 'node:fs'
 import {join} from 'node:path'
-import {ed25519} from '@noble/curves/ed25519'
+import {sign,verify as verifySignature} from '../packages/pq/index.ts'
 import {parseExport} from '../apps/verifier/index.ts'
 import {create,rotate,verify,type Bundle} from '../packages/identity/index.ts'
 import {lock,unlock} from '../packages/identity/kit.ts'
@@ -9,16 +9,17 @@ import {recover,split} from '../packages/identity/recovery.ts'
 import {fetchBundle,resolve} from '../packages/identity/resolver.ts'
 
 const usage=`bun run identity <command>
-  create OUT [--pass-file FILE]
+  wrapping-key FILE
+  create OUT --wrapping-key FILE
   resolve HISTORY [TRUSTED_HEAD]
   lookup DID TRUSTED_HEAD_OR_DASH MIRROR_URL [MIRROR_URL ...]
-  rotate HISTORY SHARE1 SHARE2 OUT [--pass-file FILE]
-  recover HISTORY SHARE1 SHARE2 OUT [--pass-file FILE]
+  rotate HISTORY SHARE1 SHARE2 OUT --wrapping-key FILE
+  recover HISTORY SHARE1 SHARE2 OUT --wrapping-key FILE
   nonce
-  prove HISTORY KEY AUDIENCE NONCE [--pass-file FILE]
+  prove HISTORY KEY AUDIENCE NONCE --wrapping-key FILE
   verify HISTORY PROOF AUDIENCE NONCE [TRUSTED_HEAD]
 OUT must be a new directory. Separate the three shares immediately.
-Passphrases come from a protected file or piped stdin. See docs/identity-cli.md.`
+Keep the wrapping key in a separate private location. See docs/identity-cli.md.`
 
 function check(ok:unknown,why:string):asserts ok {
   if(!ok)throw Error(why)
@@ -30,10 +31,17 @@ function read(path:string,secret=false,limit=2**22){
     check(info.isFile() && info.size<=limit,'Expected a bounded regular file')
     if(secret)check(info.uid===process.getuid?.() && !(info.mode&0o077) && info.nlink===1,
       'Private file must belong to this user with no group or other access or additional links')
-    const bytes=readFileSync(fd)
+    // Bound reads even if the file grows between fstat and read.
+    const bytes=new Uint8Array(info.size+1)
     try {
-      check(bytes.length<=limit,'File too large')
-      return new TextDecoder('utf-8',{fatal:true}).decode(bytes)
+      let used=0
+      while(used<bytes.length){
+        const n=readSync(fd,bytes,used,bytes.length-used,null)
+        if(!n)break
+        used+=n
+      }
+      check(used===info.size,'File size changed during read')
+      return new TextDecoder('utf-8',{fatal:true}).decode(bytes.subarray(0,used))
     }finally{bytes.fill(0)}
   }finally{closeSync(fd)}
 }
@@ -42,27 +50,36 @@ function history(path:string,pin?:string){
   const state=verify(bundle,pin)
   return {bundle:bundle as Bundle,state}
 }
-async function passphrase(path?:string){
-  check(path!==undefined || !process.stdin.isTTY,'Use --pass-file or pipe a passphrase from a trusted password manager')
-  const input=path===undefined ? await Bun.stdin.text() : read(path,true,4096)
-  const phrase=input.replace(/\r?\n$/,'')
-  check(!/[\r\n\0]/.test(phrase) && Buffer.byteLength(phrase)<=4096,'Expected one passphrase line')
-  return phrase
-}
-function write(out:string,name:string,value:unknown){
-  const fd=openSync(join(out,name),'wx',0o600)
+function writePrivate(path:string,line:string){
+  const fd=openSync(path,'wx',0o600)
   try{
-    writeFileSync(fd,JSON.stringify(value)+'\n')
+    writeFileSync(fd,line+'\n')
     fsyncSync(fd)
   }finally{closeSync(fd)}
 }
+function write(out:string,name:string,value:unknown){
+  writePrivate(join(out,name),JSON.stringify(value))
+}
 function random(){return crypto.getRandomValues(new Uint8Array(32))}
-async function generate(out:string,phrase:string,prior?:{bundle:Bundle,shares:unknown[]}){
+function createWrappingKey(path:string){
+  const raw=random()
+  try{writePrivate(path,Buffer.from(raw.buffer).toString('base64url'))}
+  finally{raw.fill(0)}
+}
+async function wrappingKey(path:string){
+  const encoded=read(path,true,44).replace(/\n$/,'')
+  const raw=decode(encoded,32)
+  try{
+    check(raw.some(Boolean),'Invalid wrapping key')
+    return await crypto.subtle.importKey('raw',raw,{name:'AES-GCM'},false,['encrypt','decrypt'])
+  }finally{raw.fill(0)}
+}
+async function generate(out:string,wrapping:CryptoKey,prior?:{bundle:Bundle,shares:unknown[]}){
   const current=prior?recover(prior.bundle,prior.shares):random()
   const next=random()
   try{
     const bundle=prior?rotate(prior.bundle,current,next):create(current,next)
-    const key=await lock(bundle,current,phrase)
+    const key=await lock(bundle,current,wrapping)
     const shares=split(bundle,next)
     const {did,version,head}=verify(bundle)
     mkdirSync(out,{mode:0o700})
@@ -75,11 +92,14 @@ async function generate(out:string,phrase:string,prior?:{bundle:Bundle,shares:un
   }finally{current.fill(0);next.fill(0)}
 }
 
-const profile='web5.challenge/1'
+const profile='zweb.solo.challenge/1'
 function decode(value:unknown,n:number){
   check(typeof value==='string' && value.length===Math.ceil(n*4/3),'Invalid base64url value')
   const bytes=Buffer.from(value,'base64url')
-  check(bytes.length===n && bytes.toString('base64url')===value,'Invalid base64url encoding')
+  if(bytes.length!==n || bytes.toString('base64url')!==value){
+    bytes.fill(0)
+    throw Error('Invalid base64url encoding')
+  }
   return bytes
 }
 function challenge(state:ReturnType<typeof verify>,audience:string,nonce:string){
@@ -88,25 +108,25 @@ function challenge(state:ReturnType<typeof verify>,audience:string,nonce:string)
   return Buffer.from(JSON.stringify([profile,state.did,state.head,audience,nonce]))
 }
 async function main([cmd,...args]:string[]){
-  const hasPass=args.length>=2 && args.at(-2)==='--pass-file'
-  const file=hasPass?args.splice(-2)[1]:undefined
+  const file=args.at(-2)==='--wrapping-key'?args.splice(-2)[1]:undefined
   if(!cmd || cmd==='--help'){console.log(usage);return}
-  if(!hasPass && cmd==='nonce' && !args.length){
+  if(file===undefined && cmd==='wrapping-key' && args.length===1)return createWrappingKey(args[0])
+  if(file===undefined && cmd==='nonce' && !args.length){
     console.log(Buffer.from(random()).toString('base64url'))
     return
   }
-  if(cmd==='create' && args.length===1)return generate(args[0],await passphrase(file))
-  if((cmd==='rotate'||cmd==='recover') && args.length===4){
+  if(file && cmd==='create' && args.length===1)return generate(args[0],await wrappingKey(file))
+  if(file && (cmd==='rotate'||cmd==='recover') && args.length===4){
     const [path,a,b,out]=args
     const {bundle}=history(path)
     const shares=[a,b].map(p=>parseExport(read(p,true,8192)))
-    return generate(out,await passphrase(file),{bundle,shares})
+    return generate(out,await wrappingKey(file),{bundle,shares})
   }
-  if(!hasPass && cmd==='resolve' && [1,2].includes(args.length)){
+  if(file===undefined && cmd==='resolve' && [1,2].includes(args.length)){
     const {did,version,head,next,document}=history(args[0],args[1]).state
     return {did,version,head,next,document,pinMatched:args.length===2,freshness:'unknown'}
   }
-  if(!hasPass && cmd==='lookup' && args.length>=3 && args.length<=10){
+  if(file===undefined && cmd==='lookup' && args.length>=3 && args.length<=10){
     const [did,anchor,...urls]=args
     const pin=anchor==='-'?undefined:anchor
     // Only make requests to locations explicitly supplied by the operator.
@@ -118,24 +138,24 @@ async function main([cmd,...args]:string[]){
     return {did,version,head,document,bundle:result.bundle,pinMatched:!!pin,
       freshness:'unknown',verifiedSources:candidates.length,failedSources:urls.length-candidates.length}
   }
-  if(cmd==='prove' && args.length===4){
+  if(file && cmd==='prove' && args.length===4){
     const [path,key,audience,nonce]=args
     const {state,bundle}=history(path)
     const message=challenge(state,audience,nonce)
-    const seed=await unlock(bundle,parseExport(read(key,true,8192)),await passphrase(file))
+    const seed=await unlock(bundle,parseExport(read(key,true,8192)),await wrappingKey(file))
     try{
       return {profile,did:state.did,head:state.head,audience,nonce,
-        signature:Buffer.from(ed25519.sign(message,seed)).toString('base64url')}
+        signature:Buffer.from(sign(seed,message)).toString('base64url')}
     }finally{seed.fill(0)}
   }
-  if(!hasPass && cmd==='verify' && [4,5].includes(args.length)){
+  if(file===undefined && cmd==='verify' && [4,5].includes(args.length)){
     const [path,proof,audience,nonce,pin]=args
     const {state}=history(path,pin)
     const message=challenge(state,audience,nonce)
     const p=parseExport(read(proof,false,8192)) as Record<string,unknown>
     check(p && Object.keys(p).length===6 && p.profile===profile && p.did===state.did &&
       p.head===state.head && p.audience===audience && p.nonce===nonce &&
-      ed25519.verify(decode(p.signature,64),message,decode(state.keys.at(-1),32),{zip215:false}),
+      verifySignature(decode(state.keys.at(-1),1952),message,decode(p.signature,3309)),
       'Challenge proof does not match')
     return {verified:true,did:state.did,head:state.head,pinMatched:pin!==undefined,freshness:'unknown'}
   }

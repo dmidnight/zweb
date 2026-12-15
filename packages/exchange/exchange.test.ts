@@ -1,7 +1,7 @@
 import {test} from 'bun:test'
 import assert from 'node:assert/strict'
 import {actors} from '../kernel/actors.ts'
-import {apply,initial,exportBundle,inspect,challengeDigest} from './index.ts'
+import {apply,initial,exportBundle,inspect,challengeDigest,readBundle} from './index.ts'
 const at=(min=0)=>new Date(Date.UTC(2026,0,1,0,min)).toISOString()
 
 function scenario(qualified=true){
@@ -53,6 +53,33 @@ test('exchange · tampering and omitted evidence block issuance',()=>{
     mutate(s)
     assert.throws(()=>s.execute('issue','ada'))
     assert(!s.r.decision)
+  }
+})
+test('exchange · pin the ML-DSA-65 public key and reject algorithm and proof substitution',()=>{
+  const {r,execute,consent}=scenario()
+  execute('present','ian',consent)
+  execute('issue','ada')
+  const bundle=exportBundle(r)
+  const {issuerKey,credential,status}=bundle
+  assert(status)
+  assert.equal(issuerKey.kty,'AKP')
+  assert.equal(issuerKey.alg,'ML-DSA-65')
+  assert.equal(Buffer.from(issuerKey.pub,'base64url').length,1952)
+  assert.deepEqual(Object.keys(issuerKey).sort(),['alg','kid','kty','pub'])
+  const raw=JSON.stringify(bundle,null,2)
+  assert(Buffer.byteLength(raw)<64000)
+  assert.deepEqual(readBundle(JSON.parse(raw)),{credential,status})
+  assert.throws(()=>readBundle({...bundle,profile:'demo-credential/1'}))
+  assert.throws(()=>readBundle({...bundle,issuerKey:{...issuerKey,pub:'A'.repeat(2603)}}))
+  assert.throws(()=>readBundle({...bundle,issuerKey:{...issuerKey,priv:'forbidden'}}))
+  const [head,sig]=credential.jws.split('..')
+  const header=JSON.parse(Buffer.from(head,'base64url').toString())
+  assert.deepEqual(header,{alg:'ML-DSA-65',typ:'vc+jwt',kid:issuerKey.kid})
+  assert.equal(Buffer.from(sig,'base64url').length,3309)
+  const other=Buffer.from(JSON.stringify({...header,alg:'ES256'})).toString('base64url')
+  const changed=(sig[0]==='A'?'B':'A')+sig.slice(1)
+  for(const jws of [other+'..'+sig,head+'..'+changed,head+'..'+sig.slice(0,86),credential.jws+'=',status.jws]){
+    assert.deepEqual(inspect({...credential,jws},status,at()),{signature:false,verdict:'Invalid'})
   }
 })
 test('exchange · adverse predicate produces signed decline, expired calls blocked',()=>{

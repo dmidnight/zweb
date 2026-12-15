@@ -200,7 +200,7 @@ fn recovery() {
     db.client().batch_execute("CREATE DATABASE target").unwrap();
     let target = db.url.replace("/postgres?", "/target?");
     let store = db.store(dir, &k);
-    store.update(|s|{*s=json!({"profile":"web5-wallet/1","auth":{"sessions":["old"],"approvals":["stale"],"requests":["request"]}});Ok(())}).unwrap();
+    store.update(|s|{*s=json!({"profile":"zweb.wallet/1","auth":{"sessions":["old"],"approvals":["stale"],"requests":["request"]}});Ok(())}).unwrap();
     drop(store);
     let file = dir.join("copy.enc");
     let backup = recover_with("backup", &file, dir, &db.url, &k, |_| String::new()).unwrap();
@@ -227,10 +227,14 @@ fn recovery() {
 fn submit(store: &Store, realm: &str) -> Result<V> {
     journal::update_store(store, realm, |_, book, key| {
         let cmd = json!({"type":"member.invite","roles":["reviewer"],"tokenHash":hash(&json!(uuid())),"expiresAt":iso(millis()+3600000)});
+        let owner = b64(&sha256(b"owner"));
+        let digest = hash(&json!(["web5.command.v1","/api/org/invite",
+            {"realm":realm,"head":book["head"],"roles":cmd["roles"]}]));
+        let proof = crate::auth::tests::signed_approval(&owner, &digest);
         kernel::execute(
             book,
             key,
-            &json!({"user":{"id":"owner","name":"Organizer"},"cmd":cmd,"id":uuid(),"head":book["head"],"proof":{"type":"web5.approve.v1","userId":"owner","digest":hash(&cmd)}}),
+            &json!({"user":{"id":owner,"name":"Organizer"},"cmd":cmd,"id":uuid(),"head":book["head"],"proof":proof}),
         )
     })
 }
@@ -261,17 +265,20 @@ fn replication() {
     let a = primary.store(temp.path(), &k);
     let b = primary.store(temp.path(), &k);
     a.update(|db| {
-        *db = json!({"profile":"web5-wallet/1"});
+        *db = json!({"profile":"zweb.wallet/1"});
         Ok(())
     })
     .unwrap();
     let realm = uuid();
     let mut head = journal::update_store(&a, &realm, |_, _, key| {
+        let owner = b64(&sha256(b"owner"));
+        let digest =
+            hash(&json!(["web5.command.v1","/api/org/create",{"name":"Availability exercise"}]));
         kernel::create(
             key,
             &json!({
-            "realm":realm,"name":"Availability exercise","user":{"id":"owner","name":"Organizer"},
-            "proof":{"type":"web5.approve.v1","userId":"owner","digest":hash(&json!("intent"))}
+            "realm":realm,"name":"Availability exercise","user":{"id":owner,"name":"Organizer"},
+            "proof":crate::auth::tests::signed_approval(&owner,&digest)
             }),
         )
     })
@@ -280,10 +287,12 @@ fn replication() {
     let old = secondary.read_book(&encryption);
     assert_eq!(head, old);
     let plaintext = b"Availability exercise";
-    assert!(!secondary
-        .raw()
-        .windows(plaintext.len())
-        .any(|s| s == plaintext));
+    assert!(
+        !secondary
+            .raw()
+            .windows(plaintext.len())
+            .any(|s| s == plaintext)
+    );
     assert_eq!(
         secondary
             .client()
@@ -341,11 +350,13 @@ fn replication() {
     assert!(witness::inspect_prior(&old).is_err());
     kernel::verify(&recovered, &fingerprint, text(&head["head"])).unwrap();
     kernel::replay(&recovered).unwrap();
-    assert!(secondary
-        .client()
-        .query_one("SELECT pg_promote(true,20)", &[])
-        .unwrap()
-        .get::<_, bool>(0));
+    assert!(
+        secondary
+            .client()
+            .query_one("SELECT pg_promote(true,20)", &[])
+            .unwrap()
+            .get::<_, bool>(0)
+    );
     secondary.allow_followers();
     let replacement = Db::new(&net, &password, "replacement", Some("standby"));
     secondary.sync();

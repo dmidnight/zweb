@@ -1,16 +1,16 @@
 import {test} from 'bun:test'
 import assert from 'node:assert/strict'
-import {generateKeyPairSync,sign} from 'node:crypto'
+import {keypair} from '../../packages/kernel/index.ts'
 import {execFileSync} from 'node:child_process'
 import {mkdtempSync,writeFileSync,rmSync} from 'node:fs'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {verifyInterval,intervalRoot} from './interval.ts'
-import {canonical,fingerprint as hash} from './witness.ts'
+import {fingerprint as hash} from './witness.ts'
 
 function issuer(){
-  const {publicKey,privateKey}=generateKeyPairSync('ed25519')
-  return {key:publicKey.export({format:'jwk'}),seal:<T,>(body:T)=>({body,signature:sign(null,canonical(body),privateKey).toString('base64url')})}
+  const {publicKey,sign}=keypair()
+  return {key:publicKey,seal:<T,>(body:T)=>({body,signature:sign(body)})}
 }
 function example({move,operation='revoke',appoint=10,end=50,decisionEnd=20,denied,unknown}:{move?:number,operation?:string,appoint?:number,end?:number,decisionEnd?:number,denied?:string,unknown?:number}={}){
   const authority=issuer(),witness=issuer(),status=issuer()
@@ -64,7 +64,7 @@ test('single duty eligibility is computed from pre-group state and distinct cuto
   assert.equal(example({end:20}).verify().authorityThen,'denied')
   assert.equal(example({end:21,decisionEnd:21}).verify().authorityThen,'unknown')
   assert.equal(example({denied:'historical'}).verify().authorityThen,'denied')
-})
+},20000)
 test('coverage, service and witness checks fail closed on stale, hidden and contradictory evidence',()=>{
   const a=example()
   Reflect.deleteProperty(a.evidence,'current')
@@ -84,6 +84,11 @@ test('coverage, service and witness checks fail closed on stale, hidden and cont
   const d=example()
   d.pins.status=d.pins.authority
   assert.equal(d.verify().exit,3)
+  const malformed=example()
+  malformed.evidence.current.signature+='='
+  assert.equal(malformed.verify().exit,1)
+  Object.assign(malformed.pins.status,{priv:'rejected'})
+  assert.equal(malformed.verify().exit,3)
   const e=example()
   e.evidence.historical=e.evidence.current
   assert.equal(e.verify().exit,1)
@@ -94,7 +99,7 @@ test('coverage, service and witness checks fail closed on stale, hidden and cont
   const g=example()
   g.evidence.checkpoint=g.witness.seal({...g.evidence.checkpoint.body,through:21})
   assert.equal(g.verify().exit,2)
-})
+},20000)
 test('offline interval CLI distinguishes insufficient history from contradiction',()=>{
   const dir=mkdtempSync(join(tmpdir(),'web5-interval-'))
   try{

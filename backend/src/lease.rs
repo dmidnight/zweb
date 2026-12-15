@@ -16,8 +16,76 @@ fn setting(key: &str, default: i64) -> i64 {
             .unwrap_or(0)
     })
 }
+fn configured(key: &str) -> bool {
+    env::var_os(key).is_some_and(|s| !s.is_empty())
+}
 fn free() -> i64 {
-    setting("ZWEB_FREE_BYTES", 10_485_760)
+    if configured("ZWEB_FREE_BYTES") {
+        setting("ZWEB_FREE_BYTES", 0)
+    } else {
+        10_485_760
+    }
+}
+
+// origin is the server's configured RP, never an Origin or Host supplied by
+// the caller. A shared service can exempt only the configured wallet ID.
+// Neither creating an account first nor presenting a bearer token selects it.
+fn local_account(
+    origin: &str,
+    user: &str,
+    mode: &str,
+    owner: &str,
+    shared: bool,
+    private_listener: bool,
+) -> bool {
+    if user.is_empty() || !matches!(mode, "auto" | "self-hosted" | "hosted") {
+        return false;
+    }
+    if !owner.is_empty() {
+        return owner == user;
+    }
+    if shared || !(mode == "self-hosted" || mode == "auto" && private_listener) {
+        return false;
+    }
+    url::Url::parse(origin).is_ok_and(|url| {
+        url.origin().ascii_serialization() == origin
+            && matches!(url.scheme(), "http" | "https")
+            && match url.host() {
+                Some(url::Host::Domain("localhost")) => true,
+                Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+                Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+                _ => false,
+            }
+    })
+}
+fn self_hosted(origin: &str, user: &str) -> bool {
+    let mode = env::var_os("ZWEB_STORAGE_MODE").unwrap_or_else(|| "auto".into());
+    let owner = env::var_os("ZWEB_STORAGE_OWNER").unwrap_or_default();
+    let (Some(mode), Some(owner)) = (mode.to_str(), owner.to_str()) else {
+        return false;
+    };
+    let private_listener = env::var("HOST").map_or(true, |s| {
+        s == "localhost"
+            || s.parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    });
+    local_account(
+        origin,
+        user,
+        mode,
+        owner,
+        configured("ZWEB_LEASE_ZATS")
+            || configured("ZWEB_FREE_BYTES")
+            || configured("WEB5_TRUSTED_PROXY_IP"),
+        private_listener,
+    )
+}
+fn require_hosted(origin: &str, user: &str) -> Result<()> {
+    check(
+        !self_hosted(origin, user),
+        409,
+        "Self-hosted storage does not require a lease.",
+    )
 }
 fn supported(pool: &str) -> bool {
     pool == "ironwood"
@@ -44,13 +112,16 @@ fn plan() -> Result<V> {
 fn active(state: &V, time: i64) -> bool {
     parse_time(&state["expiresAt"]) > time
 }
-pub fn quota(db: &V, user: &str) -> i64 {
+pub fn quota(db: &V, user: &str, origin: &str) -> Option<i64> {
+    if self_hosted(origin, user) {
+        return None;
+    }
     let s = &db["leases"][user];
-    if active(s, millis()) {
+    Some(if active(s, millis()) {
         num(&s["bytes"]).max(free())
     } else {
         free()
-    }
+    })
 }
 fn open<'a>(db: &'a V, user: &str) -> Option<&'a V> {
     arr(&db["leaseOrders"]).iter().rev().find(|row| {
@@ -71,15 +142,22 @@ fn expired<'a>(db: &'a V, user: &str) -> Option<&'a V> {
     let o = &row["order"];
     (o["status"] == "open" && parse_time(&o["expiresAt"]) <= millis()).then_some(o)
 }
-pub fn view(db: &V, user: &str) -> V {
+fn view(db: &V, user: &str, origin: &str) -> V {
     let s = &db["leases"][user];
+    let used = crate::dwn::used(db, user);
+    let Some(quota) = quota(db, user, origin) else {
+        return json!({"storageMode":"self-hosted","usedBytes":used,"freeBytes":null,
+            "quotaBytes":null,"active":false,"expiresAt":null,"plan":null,"renewal":null,
+            "order":null,"expiredOrder":null,"lastReceipt":s["lastReceipt"]});
+    };
     let g = &s["grant"];
     let enabled = parse_time(&g["expiresAt"]) > millis() && num(&g["remaining"]) > 0;
-    json!({"freeBytes":free(),"quotaBytes":quota(db,user),"active":active(s,millis()),"expiresAt":s["expiresAt"],"plan":plan().ok(),
+    json!({"storageMode":"hosted","usedBytes":used,"freeBytes":free(),"quotaBytes":quota,"active":active(s,millis()),"expiresAt":s["expiresAt"],"plan":plan().ok(),
     "expiredOrder":expired(db,user),"order":open(db,user).map(|r|&r["order"]),"lastReceipt":s["lastReceipt"],
     "renewal":enabled.then(||json!({"remaining":g["remaining"],"expiresAt":g["expiresAt"],"amount":g["plan"]["amount"]}))})
 }
 fn grant(r: &Request) -> Result<V> {
+    require_hosted(&r.origin, text(&r.user["id"]))?;
     let plan = plan()?;
     let cycles = num(&r.input["cycles"]);
     require(
@@ -111,6 +189,7 @@ fn identity(db: &V, r: &Request) -> Result<(String, V)> {
                 && g["origin"] == r.origin
                 && parse_time(&g["expiresAt"]) > millis()
             {
+                require_hosted(&r.origin, owner)?;
                 return Ok((owner.clone(), json!(digest)));
             }
         }
@@ -124,6 +203,9 @@ fn due(s: &V, plan: &V, time: i64) -> bool {
         && g["plan"] == *plan
 }
 fn order(r: &Request) -> Result<V> {
+    let mut snapshot = r.store.read()?;
+    let (owner, _) = identity(&snapshot, r)?;
+    require_hosted(&r.origin, &owner)?;
     let terms = plan()?;
     let validate = |db: &mut V| -> Result<(String, V, V)> {
         let (owner, agent) = identity(db, r)?;
@@ -162,7 +244,6 @@ fn order(r: &Request) -> Result<V> {
         }
         Ok(None)
     };
-    let mut snapshot = r.store.read()?;
     let (owner, agent, _) = validate(&mut snapshot)?;
     if existing(&snapshot, &owner, &agent)?.is_some() {
         return r.store.update(|db| {
@@ -341,6 +422,7 @@ fn pay(r: &mut Request, id: &str) -> Result<V> {
     )?;
     let raw = r.header("payment-signature");
     if raw.is_empty() && r.input["payment"].is_null() && order["status"] == "open" {
+        require_hosted(&r.origin, text(&row["owner"]))?;
         check(
             parse_time(&order["expiresAt"]) > millis(),
             410,
@@ -417,7 +499,7 @@ pub fn handle(r: &mut Request) -> Result<V> {
         "/api/lease/status" => {
             let db = r.store.read()?;
             let u = r.check_user(&db)?;
-            Ok(view(&db, text(&u["id"])))
+            Ok(view(&db, text(&u["id"]), &r.origin))
         }
         "/api/lease/order" | "/api/lease/renew" => order(r),
         "/api/lease/grant" => grant(r),
@@ -438,6 +520,49 @@ pub fn handle(r: &mut Request) -> Result<V> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_private_local_nodes_default_to_self_hosted() {
+        let here = "http://localhost:4180";
+        let user = token(32);
+        assert!(local_account(here, &user, "auto", "", false, true));
+        // Compose publishes only to host loopback despite the container bind address.
+        assert!(local_account(here, &user, "self-hosted", "", false, false));
+        assert!(!local_account(here, &user, "auto", "", false, false));
+        assert!(!local_account(here, &user, "hosted", "", false, true));
+        assert!(!local_account(here, &user, "misspelled", "", false, true));
+        for mode in ["auto", "self-hosted"] {
+            assert!(!local_account(here, &user, mode, "", true, true));
+            for origin in [
+                "https://tenant.example",
+                "https://localhost.example",
+                "https://localhost@tenant.example",
+                "https://tenant.example@localhost",
+                "https://localhost/path",
+                "http://192.168.1.5",
+                "invalid",
+            ] {
+                assert!(!local_account(origin, &user, mode, "", false, true));
+            }
+        }
+    }
+
+    #[test]
+    fn explicit_owner_exempts_one_wallet_even_on_a_shared_provider() {
+        let public = "https://tenant.example";
+        let private = "http://localhost:4180";
+        let owner = token(32);
+        let tenant = token(32);
+        for mode in ["auto", "self-hosted", "hosted"] {
+            assert!(local_account(public, &owner, mode, &owner, true, false));
+            assert!(!local_account(public, &tenant, mode, &owner, true, false));
+            assert!(!local_account(private, &tenant, mode, &owner, false, true));
+        }
+        assert!(!local_account(
+            public, &owner, "unknown", &owner, true, false
+        ));
+    }
+
     fn plan_fixture() -> V {
         json!({"days":30,"amount":"200","bytes":100_000_000,"pool":"ironwood","confirmations":10})
     }

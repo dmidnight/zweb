@@ -125,7 +125,7 @@ mod unix {
         decode(&read(path, cap, false)?)
     }
     fn secret(path: &str) -> Result<Secret> {
-        let seed = read(path, 32, true)?;
+        let seed = read(path, zweb_authority::storage::SEED_BYTES, true)?;
         Secret::from_seed(Zeroizing::new(
             seed.as_slice().try_into().map_err(|_| "invalid KEM seed")?,
         ))
@@ -399,7 +399,7 @@ mod unix {
                 let packet = a.seal(
                     &grant.policy,
                     &parse(ticket, 4096)?,
-                    &import(&read(key, 64, true)?)?,
+                    &import(&read(key, zweb_authority::SEED_BYTES, true)?)?,
                     &parse(cert, 16384)?,
                     &data,
                     now()?,
@@ -486,7 +486,7 @@ mod unix {
                 )?;
                 let start = now()?;
                 let inception = Intent {
-                    profile: "zweb.intent/1".into(),
+                    profile: zweb_authority::INTENT_PROFILE.into(),
                     network: "test".into(),
                     audience: identity::INCEPTION.into(),
                     purpose: "identity.incept".into(),
@@ -511,7 +511,7 @@ mod unix {
                 let worker = seeds()?;
                 f.save("worker", &worker[..])?;
                 let receiver = generate()?;
-                let mut seed = Zeroizing::new([0u8; 32]);
+                let mut seed = Zeroizing::new([0u8; zweb_authority::storage::SEED_BYTES]);
                 OsRng.fill_bytes(&mut *seed);
                 f.save("kem", &seed[..])?;
                 let cert = Secret::from_seed(seed)?.recipient(&receiver, "test", 1)?;
@@ -622,6 +622,13 @@ mod unix {
         #[test]
         fn factory_handoff_race_restart_and_recovery() -> Result<()> {
             let f = Factory::new()?;
+            let mut swapped = RECEIVE.to_vec();
+            swapped[7] = "worker";
+            assert!(f.call(&swapped).is_err());
+            assert!(f
+                .call(&["seal", "grant", "id", "action", "cert", "kem", "artifact", "invalid"])
+                .is_err());
+            assert!(!f.file("invalid").exists());
             let mut bad = RECEIVE.to_vec();
             bad[4] = "artifact";
             assert!(f.call(&bad).is_err());

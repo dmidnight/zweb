@@ -1,4 +1,4 @@
-//! Opt-in public hybrid histories. A controller binding, session, HTTP mirror or
+//! Opt-in public witnessed histories. A controller binding, session, HTTP mirror or
 //! prior publication alone never permits advertising a different head. The
 //! encrypted account row and approval receipt stay on this service.
 use super::*;
@@ -15,13 +15,13 @@ fn seconds() -> u64 {
     (millis() / 1000) as u64
 }
 fn invalid(_: impl std::fmt::Display) -> Error {
-    err(422, "Invalid hybrid discovery document")
+    err(422, "Invalid witnessed discovery document")
 }
 
 fn bound(db: &V, uid: &str) -> Result<Resolved> {
     let binding = &find(&db["auth"]["users"], "id", uid)
-        .ok_or_else(|| err(401, "Unknown account"))?["hybrid"];
-    check(binding.is_object(), 409, "Bind a hybrid authority first.")?;
+        .ok_or_else(|| err(401, "Unknown account"))?["witnessed"];
+    check(binding.is_object(), 409, "Bind a witnessed authority first.")?;
     serde_json::from_value(binding.clone()).map_err(invalid)
 }
 
@@ -60,14 +60,14 @@ fn active(db: &V, uid: &str, row: &V, now: u64) -> bool {
     ad["issued"].as_u64().is_some_and(|t| t <= now)
         && ad["expires"].as_u64().is_some_and(|t| t > now)
         && find(&db["auth"]["users"], "id", uid).is_some_and(|u| {
-            u["hybrid"]["checkpoint"] == row["checkpoint"]
-                && u["hybrid"]["network"] == row["network"]
+            u["witnessed"]["checkpoint"] == row["checkpoint"]
+                && u["witnessed"]["network"] == row["network"]
         })
 }
 
 pub(super) fn publications(db: &V) -> Vec<Publication> {
     let now = seconds();
-    db["hybridPublic"]
+    db["witnessedPublic"]
         .as_object()
         .into_iter()
         .flatten()
@@ -87,12 +87,12 @@ fn publish(r: &Request, fields: &V, who: &Resolved, bytes: usize) -> Result<V> {
                     .as_u64()
                     .is_some_and(|v| v > now),
             409,
-            "Hybrid authority or advertisement changed.",
+            "Witnessed authority or advertisement changed.",
         )?;
         // Match the transport budget before committing a shared registry.
         let mut count = 1;
         let mut size = bytes;
-        for (owner, row) in db["hybridPublic"].as_object().into_iter().flatten() {
+        for (owner, row) in db["witnessedPublic"].as_object().into_iter().flatten() {
             if owner != uid && active(db, owner, row, now) {
                 check(
                     row["checkpoint"]["did"] != who.checkpoint.did,
@@ -106,9 +106,9 @@ fn publish(r: &Request, fields: &V, who: &Resolved, bytes: usize) -> Result<V> {
         check(
             count <= 64 && size <= 16 * 1024 * 1024,
             409,
-            "Hybrid publication limit reached.",
+            "Witnessed publication limit reached.",
         )?;
-        db["hybridPublic"][uid] = json!({
+        db["witnessedPublic"][uid] = json!({
             "share": fields, "checkpoint": who.checkpoint, "network": who.network,
             "approval": proof,"bytes": bytes
         });
@@ -121,7 +121,7 @@ fn withdraw(r: &Request, fields: &V) -> Result<V> {
     let uid = text(&r.user["id"]);
     r.store.update(|db| {
         r.authorize(db)?;
-        let row = &db["hybridPublic"][uid];
+        let row = &db["witnessedPublic"][uid];
         check(
             row.is_object()
                 && *fields
@@ -129,7 +129,7 @@ fn withdraw(r: &Request, fields: &V) -> Result<V> {
             409,
             "Expected the published DID and head.",
         )?;
-        if let Some(m) = db["hybridPublic"].as_object_mut() {
+        if let Some(m) = db["witnessedPublic"].as_object_mut() {
             m.remove(uid);
         }
         Ok(json!({"enabled":false}))
@@ -151,11 +151,11 @@ fn contact(input: &V) -> Result<String> {
 fn resolve(r: &Request, db: V, fetch: impl FnOnce(&Resolver) -> Result<Vec<Vec<u8>>>) -> Result<V> {
     let uid = text(&r.user["id"]);
     let id = contact(&r.input)?;
-    let prior = db["hybridPins"][uid][&id].clone();
+    let prior = db["witnessedPins"][uid][&id].clone();
     check(
         prior["quarantined"] != true,
         409,
-        "Conflicting hybrid histories. Resolution suspended.",
+        "Conflicting witnessed histories. Resolution suspended.",
     )?;
     let supplied = r.input.get("pin").ok_or_else(|| {
         err(
@@ -187,7 +187,7 @@ fn resolve(r: &Request, db: V, fetch: impl FnOnce(&Resolver) -> Result<Vec<Vec<u
     };
     // Resolving one's own public DID must also respect the separately enrolled
     // controller, even if this device has never queried the public overlay.
-    let binding = &r.user["hybrid"];
+    let binding = &r.user["witnessed"];
     let own = if binding["did"] == did && binding["network"] == network {
         let own: Checkpoint =
             serde_json::from_value(omit(binding, &["threshold", "network"])).map_err(invalid)?;
@@ -203,7 +203,7 @@ fn resolve(r: &Request, db: V, fetch: impl FnOnce(&Resolver) -> Result<Vec<Vec<u
     };
     // Remote providers exclude self. Add only the explicitly public packet
     // when this same node hosts the requested DID.
-    let local = db["hybridPublic"]
+    let local = db["witnessedPublic"]
         .as_object()
         .into_iter()
         .flatten()
@@ -247,11 +247,11 @@ fn resolve(r: &Request, db: V, fetch: impl FnOnce(&Resolver) -> Result<Vec<Vec<u
     if outcome.is_ok() || next["quarantined"] == true || next["pin"] != prior["pin"] {
         r.store.update(|db| {
             check(
-                r.check_user(db)?["hybrid"] == r.user["hybrid"],
+                r.check_user(db)?["witnessed"] == r.user["witnessed"],
                 409,
                 "Authority changed during discovery.",
             )?;
-            let pins = &mut db["hybridPins"][uid];
+            let pins = &mut db["witnessedPins"][uid];
             check(
                 pins[&id] == prior,
                 409,
@@ -275,7 +275,7 @@ fn resolve(r: &Request, db: V, fetch: impl FnOnce(&Resolver) -> Result<Vec<Vec<u
 pub(super) fn request(node: Option<&Network>, r: &mut Request, db: V) -> Result<V> {
     let uid = text(&r.user["id"]);
     match r.path.as_str() {
-        "/api/network/hybrid/options" => {
+        "/api/network/witnessed/options" => {
             transport(node)?;
             let now = seconds();
             let locator = discovery::locator(&bound(&db, uid)?, now, now + 600).map_err(invalid)?;
@@ -283,8 +283,8 @@ pub(super) fn request(node: Option<&Network>, r: &mut Request, db: V) -> Result<
                 json!({"intent":String::from_utf8(pq::canonical(&locator).map_err(invalid)?).map_err(invalid)?}),
             )
         }
-        "/api/network/hybrid/status" => {
-            let row = &db["hybridPublic"][uid];
+        "/api/network/witnessed/status" => {
+            let row = &db["witnessedPublic"][uid];
             // A live locator is eligible for serving. Only Kademlia server
             // nodes announce, and even those cannot infer remote reachability.
             Ok(json!({
@@ -294,7 +294,7 @@ pub(super) fn request(node: Option<&Network>, r: &mut Request, db: V) -> Result<
                 "expires":row["share"]["advertisement"]["expires"]
             }))
         }
-        "/api/network/hybrid/publish" | "/api/network/hybrid/withdraw" => {
+        "/api/network/witnessed/publish" | "/api/network/witnessed/withdraw" => {
             r.approval_id = text(&r.input["approvalId"]).to_owned();
             let fields = omit(&r.input, &["approvalId"]);
             r.digest = hash(&json!(["web5.command.v1", r.path, fields]));
@@ -317,12 +317,12 @@ pub(super) fn request(node: Option<&Network>, r: &mut Request, db: V) -> Result<
             }
             Ok(out)
         }
-        "/api/network/hybrid/pin" => {
+        "/api/network/witnessed/pin" => {
             let id = contact(&r.input)?;
-            let saved = &db["hybridPins"][uid][id];
+            let saved = &db["witnessedPins"][uid][id];
             Ok(json!({"pin":saved["pin"],"quarantined":saved["quarantined"]==true}))
         }
-        "/api/network/hybrid/resolve" => {
+        "/api/network/witnessed/resolve" => {
             let node = transport(node)?;
             let _slot = node
                 .queries
@@ -330,11 +330,11 @@ pub(super) fn request(node: Option<&Network>, r: &mut Request, db: V) -> Result<
                 .map_err(|_| err(429, "Busy resolving identities"))?;
             resolve(r, db, |resolver| {
                 tokio::runtime::Handle::current()
-                    .block_on(node.handle.hybrid_candidates(resolver))
-                    .map_err(|_| err(503, "Hybrid lookup unavailable"))
+                    .block_on(node.handle.witnessed_candidates(resolver))
+                    .map_err(|_| err(503, "Witnessed lookup unavailable"))
             })
         }
-        _ => Err(err(404, "Unknown hybrid discovery operation")),
+        _ => Err(err(404, "Unknown witnessed discovery operation")),
     }
 }
 
@@ -359,7 +359,7 @@ mod tests {
         let intent = Intent {
             network: "private".into(),
             purpose: "identity.incept".into(),
-            profile: "zweb.intent/1".into(),
+            profile: "zweb.intent/2".into(),
             epoch: 1,
             audience: identity::INCEPTION.into(),
             challenge: "33".repeat(32),
@@ -395,8 +395,8 @@ mod tests {
         let session = hex::encode(sha256(cookie.as_bytes()));
         store
             .update(|db| {
-                *db = json!({"auth":{"users":[{"id":"me","hybrid":who}],
-              "sessions":[{"userId":"me","hash":session,"expires":millis()+300000}],
+                *db = json!({"auth":{"users":[{"id":"me","witnessed":who}],
+              "sessions":[{"profile":"zweb.device/1","userId":"me","hash":session,"expires":millis()+300000}],
               "approvals":[]}});
                 Ok(())
             })
@@ -422,12 +422,12 @@ mod tests {
     }
 
     fn issue(r: &mut Request, path: &str, fields: &V) {
-        r.path = format!("/api/network/hybrid/{path}");
+        r.path = format!("/api/network/witnessed/{path}");
         r.digest = hash(&json!(["web5.command.v1", r.path, fields]));
         r.approval_id = token(32);
         r.store.update(|db|{
             let proof=json!({"id":hex::encode(sha256(r.approval_id.as_bytes())),"session":db["auth"]["sessions"][0]["hash"],
-                "authority":db["auth"]["users"][0]["hybrid"]["checkpoint"],
+                "authority":db["auth"]["users"][0]["witnessed"]["checkpoint"],
                 "expires":millis()+30000,"proof":{"userId":"me","digest":r.digest}});
             push(&mut db["auth"]["approvals"],proof);
             Ok(())
@@ -460,7 +460,7 @@ mod tests {
         r.input = json!({"network":who.network,"did":who.checkpoint.did,"pin":null});
         let local = resolve(&r, db.clone(), |_| Ok(vec![])).unwrap();
         assert_eq!(local["state"], json!(who));
-        db["auth"]["users"][0]["hybrid"] = json!(other);
+        db["auth"]["users"][0]["witnessed"] = json!(other);
         assert!(publications(&db).is_empty());
         let fields = json!({"did":who.checkpoint.did,"head":who.checkpoint.head});
         issue(&mut r, "withdraw", &fields);
@@ -493,6 +493,6 @@ mod tests {
         assert_eq!(retrieve(&r).unwrap(), first);
         r.input["pin"]["head"] = json!("ff".repeat(48));
         assert!(retrieve(&r).is_err());
-        assert!(contact(&json!({"did":"did:keri:other","network":"private"})).is_err());
+        assert!(contact(&json!({"did":"did:zweb:solo:other","network":"private"})).is_err());
     }
 }

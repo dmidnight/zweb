@@ -1,6 +1,7 @@
 import type {CaseState,Hash, Actor, Definition, Command} from './index.ts'
 
-type PublicKey={kty:string;crv:string;x:string;y:string}
+import {validKey,verifyJwk,type PublicKey} from '../pq/index.ts'
+import {bytes} from '../kernel/index.ts'
 type Receipt={operation:string;digest:string;outcome:string;reference:string;signature:string}
 interface Route {kind:string;url:string;publicKey:PublicKey;actor:string;at:string}
 interface OutboxEntry {
@@ -17,19 +18,9 @@ interface DispatchCommand extends Command {
 interface DispatchContext {actor:Actor;actors:Actor[];now:string;hash:Hash;id:string;policy:string}
 
 // The signed case event creates an intent. A lease alone never permits I/O.
-import {p256} from '@noble/curves/p256'
-import {hexToBytes} from '@noble/hashes/utils'
 import {project} from './index.ts'
 
 function check(ok:unknown,message:string):asserts ok {if(!ok)throw Error(message)}
-const decode=(x:string)=>Uint8Array.from(atob(x.replaceAll('-','+').replaceAll('_','/')),c=>c.charCodeAt(0))
-function point(key:PublicKey){
-  check(key?.kty==='EC' && key.crv==='P-256' && Object.keys(key).every(k=>['kty','crv','x','y'].includes(k))
-    && [key.x,key.y].every(v=>typeof v==='string' && /^[a-zA-Z0-9_-]{43}$/.test(v)),'Use a public P-256 JWK with kty, crv, x and y only.')
-  const bytes=Uint8Array.of(4,...decode(key.x),...decode(key.y))
-  p256.ProjectivePoint.fromHex(bytes).assertValidity()
-  return bytes
-}
 export function init(state:{dispatch?:Dispatch},_user:unknown,{realm}:{realm:string}){
   state.dispatch={realm,routes:[],outbox:[]}
 }
@@ -71,11 +62,10 @@ export function effects(state:State,actor:Actor,now=new Date().toISOString()){
 function validateReceipt(receipt:Receipt|undefined,entry:OutboxEntry,target:Route,hash:Hash):asserts receipt is Receipt{
   check(receipt?.operation===entry.operation && receipt.digest===hash(entry.payload)
     && ['confirmed','cancelled'].includes(receipt.outcome) && typeof receipt.reference==='string'
-    && receipt.reference.length>0 && receipt.reference.length<=256 && typeof receipt.signature==='string'
-    && /^[\w-]{86}$/.test(receipt.signature),'Invalid provider receipt.')
+    && receipt.reference.length>0 && receipt.reference.length<=256 && typeof receipt.signature==='string','Invalid provider receipt.')
   const {signature,...data}=receipt
   check(Object.keys(data).length===4,'Unsupported receipt field.')
-  check(p256.verify(decode(signature),hexToBytes(hash(data).slice(7)),point(target.publicKey),{lowS:false}),
+  check(verifyJwk(target.publicKey,bytes(data),signature),
     'Receipt signature mismatch.')
 }
 export function apply(state:State,cmd:DispatchCommand,ctx:DispatchContext){
@@ -92,7 +82,8 @@ export function apply(state:State,cmd:DispatchCommand,ctx:DispatchContext){
     const url=new URL(cmd.url)
     check(url.protocol==='https:'&&!url.username&&!url.password&&!url.search&&!url.hash&&url.href===cmd.url&&cmd.url.length<1024,
       'Use a canonical HTTPS endpoint without credentials or query parameters.')
-    point(cmd.publicKey)
+    check(validKey(cmd.publicKey)&&Object.keys(cmd.publicKey).length===3,
+      'Use a public ML-DSA-65 JWK with kty, alg and pub only.')
     routes.push({kind:cmd.kind,url:cmd.url,publicKey:cmd.publicKey,actor:actor.id,at:now})
     return true
   }

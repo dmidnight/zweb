@@ -1,7 +1,6 @@
 // Receiver-side policy. No supplied result can override the local floor, verifier
 // keys, execution target, or the deterministic regeneration of the signed input.
-import {p256} from '@noble/curves/p256'
-import {sha256} from '@noble/hashes/sha256'
+import {validKey,verifyJwk} from '../pq/index.ts'
 import {explore} from './assurance-model.ts'
 import {checkProof,enforceFragment,trustTransition} from './fragment.ts'
 import {runtime} from './runtime.ts'
@@ -47,13 +46,10 @@ function ordered(x:unknown):unknown{
   return Object.fromEntries(Object.entries(x).sort(([a],[b])=>a<b?-1:a>b?1:0).map(([k,v])=>[k,ordered(v)]))
 }
 const bytes=(x:unknown)=>new TextEncoder().encode(JSON.stringify(ordered(x)))
-const decode=(s:string)=>Uint8Array.from(atob(s.replaceAll('-','+').replaceAll('_','/')),c=>c.charCodeAt(0))
 function signature(report:SignedEvidence){
   try{
     const {publicKey:k,body,signature:s}=report
-    return k.kty==='EC'&&k.crv==='P-256'&&!Object.hasOwn(k,'d')&&
-      typeof k.x==='string'&&typeof k.y==='string'&&[k.x,k.y].every(field=>/^[\w-]{43}$/.test(field))&&/^[\w-]{86}$/.test(s)&&
-      p256.verify(decode(s),sha256(bytes(body)),Uint8Array.of(4,...decode(k.x),...decode(k.y)))
+    return validKey(k)&&Object.keys(k).length===3&&verifyJwk(k,bytes(body),s)
   }catch{return false}
 }
 

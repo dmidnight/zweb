@@ -1,6 +1,6 @@
 use crate::{
-    auth, common::*, custody, dcx, federation, founding, identity, machine, openid, organization,
-    suggest, vault, witness,
+    auth, common::*, custody, dcx, dwn, federation, founding, identity, machine, openid,
+    organization, suggest, vault, witness,
 };
 use axum::{
     body::to_bytes,
@@ -30,7 +30,7 @@ struct App {
 
 fn probe(store: Store) -> Result<()> {
     check(
-        store.read()?["profile"] == "web5-wallet/1",
+        store.read()?["profile"] == "zweb.wallet/1",
         503,
         "Wrong database profile",
     )?;
@@ -97,6 +97,9 @@ fn decode(content_type: &str, path: &str, bytes: &[u8]) -> Result<V> {
             415,
             "Expected application/json",
         )?;
+        if path == dwn::BATCH_PATH {
+            return dwn::decode_batch(bytes);
+        }
         let v: V = serde_json::from_slice(bytes).map_err(|_| err(400, "Expected a JSON object"))?;
         check(v.is_object(), 400, "Expected a JSON object")?;
         v
@@ -108,12 +111,20 @@ fn decode(content_type: &str, path: &str, bytes: &[u8]) -> Result<V> {
 fn post(r: &mut Request, agent: bool) -> Result<V> {
     let path = r.path.clone();
     let expected = r.header("x-web5-user");
-    if !expected.is_empty() {
+    if !expected.is_empty() || path == dwn::READ_PATH {
+        let db = r.store.read()?;
+        let session = auth::session(&db, r);
         check(
-            auth::session(&r.store.read()?, r)["id"] == expected,
+            expected.is_empty() || session["id"] == expected,
             401,
             "Account changed. Reload.",
-        )?
+        )?;
+        if path == dwn::READ_PATH {
+            // Authenticate and read from one snapshot for the whole group.
+            let user = text(&session["id"]);
+            check(!user.is_empty(), 401, "Sign in with a passkey.")?;
+            return dwn::read(&db, user, &r.input);
+        }
     }
     if path.starts_with("/api/openid/wire/") {
         return openid::handle(r);
@@ -138,12 +149,13 @@ fn post(r: &mut Request, agent: bool) -> Result<V> {
     }
     check(agent || !r.user.is_null(), 401, "Sign in with a passkey.")?;
     r.input.as_object_mut().unwrap().remove("approvalId");
-    let fields = if path == "/api/org/join" {
-        json!({"tokenHash":hash(&r.input["token"])})
-    } else {
-        r.input.clone()
+    r.digest = match path.as_str() {
+        dwn::BATCH_PATH => dwn::digest_batch(&r.input)?,
+        "/api/org/join" => {
+            hash(&json!(["web5.command.v1", path, {"tokenHash":hash(&r.input["token"])}]))
+        }
+        _ => hash(&json!(["web5.command.v1", path, r.input])),
     };
-    r.digest = hash(&json!(["web5.command.v1", path, fields]));
     match path.split('/').nth(2) {
         Some("openid") => openid::handle(r),
         Some("portable") => crate::portable::handle(r),
@@ -155,7 +167,7 @@ fn post(r: &mut Request, agent: bool) -> Result<V> {
         Some("treasury") => crate::treasury::handle(r),
         Some("market") => crate::market::handle(r),
         Some("lease") => crate::lease::handle(r),
-        Some("dwn") => crate::dwn::handle(r),
+        Some("dwn") => dwn::handle(r),
         Some("dcx") => dcx::handle(r),
         Some("suggest") if path == "/api/suggest" => suggest::handle(r),
         _ => Err(err(404, "Unknown endpoint")),
@@ -209,7 +221,7 @@ async fn route(app: &App, ip: String, req: axum::extract::Request) -> Result<Res
     let path = parts.uri.path();
     let headers = parts.headers;
     if method == Method::GET && path == "/api/health" {
-        return Ok(Json(json!({"profile":"web5-wallet/1"})).into_response());
+        return Ok(Json(json!({"profile":"zweb.wallet/1"})).into_response());
     }
     for name in [
         "authorization",
@@ -356,23 +368,19 @@ async fn route(app: &App, ip: String, req: axum::extract::Request) -> Result<Res
         403,
         "Untrusted origin",
     )?;
+    // Charge the request pool for the full wire budget. Only an authenticated
+    // storage batch may send 32 MiB of ciphertext plus base64 and JSON framing.
+    const BATCH_MIB: u32 = 45;
+    let batch = path == dwn::BATCH_PATH;
+    let mib = if batch { BATCH_MIB } else { 1 };
     let permit = app
         .slots
         .clone()
-        .try_acquire_owned()
+        .try_acquire_many_owned(mib)
         .map_err(|_| err(503, "Server busy"))?;
-    let input = if get {
-        json!({})
-    } else {
-        let bytes = timeout(Duration::from_secs(30), to_bytes(body, 1048576))
-            .await
-            .map_err(|_| err(408, "Request timed out"))?
-            .map_err(|_| err(413, "Request exceeds 1 MiB"))?;
-        decode(one(&headers, "content-type")?, path, &bytes)?
-    };
     let mut r = Request {
         path: path.into(),
-        input,
+        input: json!({}),
         user: V::Null,
         origin: app.origin.clone(),
         data_dir: app.data_dir.clone(),
@@ -384,9 +392,50 @@ async fn route(app: &App, ip: String, req: axum::extract::Request) -> Result<Res
         status: 200,
         response_headers: HeaderMap::new(),
     };
+    if batch {
+        check(
+            !r.header("cookie").is_empty(),
+            401,
+            "Sign in with a passkey.",
+        )?;
+        // Reject stale sessions before buffering the request. post() checks
+        // again after transfer and the transaction rechecks the exact approval.
+        r = spawn_blocking(move || {
+            let session = auth::session(&r.store.read()?, &r);
+            check(!session.is_null(), 401, "Sign in with a passkey.")?;
+            Ok::<_, Error>(r)
+        })
+        .await
+        .map_err(|_| err(500, "Service unavailable"))??;
+    }
+    let bytes = if get {
+        None
+    } else {
+        let deadline = Duration::from_secs(if batch { 90 } else { 30 });
+        let bytes = timeout(deadline, to_bytes(body, mib as usize * 1024 * 1024))
+            .await
+            .map_err(|_| err(408, "Request timed out"))?
+            .map_err(|_| err(413, format!("Request exceeds {mib} MiB")))?;
+        Some(bytes)
+    };
     let network = app.network.clone();
+    let slots = app.slots.clone();
     spawn_blocking(move || {
         let _permit = permit;
+        if let Some(bytes) = bytes {
+            r.input = decode(r.header("content-type"), &r.path, &bytes)?;
+        }
+        // Multi-record reads are small on ingress, but the response can
+        // contain the same ciphertext volume as a complete upload.
+        let _read_permit = if r.path == dwn::READ_PATH && r.input.get("ids").is_some() {
+            Some(
+                slots
+                    .try_acquire_many_owned(BATCH_MIB - 1)
+                    .map_err(|_| err(503, "Server busy"))?,
+            )
+        } else {
+            None
+        };
         let result = if get && r.path.starts_with("/api/market/") {
             crate::market::public(&r)
         } else if matches!(
@@ -404,7 +453,7 @@ async fn route(app: &App, ip: String, req: axum::extract::Request) -> Result<Res
             dcx::handle(&mut r)
         };
         if (r.path == "/api/portable/save"
-            || r.path == "/api/auth/hybrid/verify"
+            || r.path == "/api/auth/witnessed/verify"
             || r.path == "/api/auth/recover/verify"
             || r.path.starts_with("/api/treasury/") && r.path != "/api/treasury/status"
             || r.path == "/api/org/command"
@@ -606,7 +655,7 @@ mod tests {
         let store = Store::open(&dir.path().join("db"), "", "").unwrap();
         store
             .update(|db| {
-                *db = json!({"profile":"web5-wallet/1"});
+                *db = json!({"profile":"zweb.wallet/1"});
                 Ok(())
             })
             .unwrap();
@@ -618,7 +667,7 @@ mod tests {
             data_dir: dir.path().into(),
             dist: dir.path().into(),
             ready: tokio::sync::Mutex::new(Some((Instant::now(), true))),
-            slots: Arc::new(tokio::sync::Semaphore::new(5)),
+            slots: Arc::new(tokio::sync::Semaphore::new(256)),
         });
         let request = |path: &str| {
             axum::http::Request::builder()
@@ -663,5 +712,58 @@ mod tests {
         );
         assert_eq!(call(request("/api/health")).await.status(), 200);
         assert_eq!(call(request("/api/ready")).await.status(), 200);
+        let post = |path: &str| {
+            request(path)
+                .method("POST")
+                .header("origin", &app.origin)
+                .header("content-type", "application/json")
+        };
+        assert_eq!(call(post(dwn::BATCH_PATH)).await.status(), 401);
+        assert_eq!(call(post(dwn::READ_PATH)).await.status(), 401);
+        let token = token(32);
+        let cookie = format!("web5-local-4180={token}");
+        assert_eq!(
+            call(post(dwn::BATCH_PATH).header("cookie", &cookie))
+                .await
+                .status(),
+            401
+        );
+        app.store
+            .update(|db| {
+                db["auth"] = json!({
+                    "users":[{"id":"owner"}],
+                    "sessions":[{
+                        "hash":hex::encode(sha256(token.as_bytes())), "userId":"owner",
+                        "profile":"zweb.device/1", "expires":millis()+60000
+                    }]
+                });
+                Ok(())
+            })
+            .unwrap();
+        let read = || post(dwn::READ_PATH).header("cookie", &cookie);
+        assert_eq!(
+            call(read().header("x-web5-user", "other")).await.status(),
+            401
+        );
+        assert_eq!(
+            call(read().header("x-web5-user", "owner")).await.status(),
+            422
+        );
+        // A >1 MiB request can reach the exact-action approval check only
+        // on the authenticated batch route. No approval means no mutation.
+        let upload = json!({"write":[b64(&vec![1;500000]),b64(&vec![2;500000])]}).to_string();
+        for (path, expected) in [("/api/dwn/write", 413), (dwn::BATCH_PATH, 403)] {
+            let response = handle(
+                State(app.clone()),
+                ConnectInfo("127.0.0.1:4040".parse().unwrap()),
+                post(path)
+                    .header("cookie", &cookie)
+                    .body(axum::body::Body::from(upload.clone()))
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(response.status(), expected);
+        }
+        assert!(app.store.read().unwrap()["dwn"].is_null());
     }
 }

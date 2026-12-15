@@ -468,13 +468,9 @@ fn validate_evidence(check: &V, request: &V, policy: &V) -> Result<()> {
     let sig = text(&check["signature"]);
     require(
         status(policy, &hash(key)) == "active"
-            && key["kty"] == "EC"
-            && key["crv"] == "P-256"
-            && key.get("d").is_none()
-            && text(&key["x"]).len() == 43
-            && text(&key["y"]).len() == 43
-            && sig.len() == 86
-            && verify_es256(key, canonical(b).as_bytes(), sig),
+            && key == &public_jwk(key)
+            && valid_ml_dsa(key)
+            && verify_ml_dsa(key, canonical(b).as_bytes(), sig),
         "Unsigned or untrusted verification evidence.",
     )?;
     require(
@@ -836,7 +832,7 @@ mod tests {
         ]);
         let body = json!({"result":"pass","request":hash(&request),"premises":"sat","witnesses":["a","b"],
  "solver":{"tool":"Z3","logic":"QF_LIA","answers":["sat","sat"],"input":hash(&steps()),"translation":{"kernel":"compact-guard-normalization/1","proof":proofs}}});
-        let signed = |b: &V| json!({"publicKey":public,"body":b,"signature":sign_es256(&key,canonical(b).as_bytes()).unwrap()});
+        let signed = |b: &V| json!({"publicKey":public,"body":b,"signature":sign_ml_dsa(&key,canonical(b).as_bytes()).unwrap()});
         let good = signed(&body);
         validate_evidence(&good, &request, &policy).unwrap();
         let mut changed = body.clone();

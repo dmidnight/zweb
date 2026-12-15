@@ -5,6 +5,7 @@ import {parseExport} from '../apps/verifier/index.ts'
 import {publicKey,type Bundle} from '../packages/identity/index.ts'
 import {challenge,validateRequest,signCheckpoint,verifyReceipts} from '../packages/identity/witness.ts'
 
+const profile='zweb.solo.witness/1'
 function read(path:string){
   if(lstatSync(path).size>2*1024*1024)throw Error('Oversized checkpoint input')
   return parseExport(new TextDecoder('utf-8',{fatal:true}).decode(readFileSync(path)))
@@ -15,16 +16,17 @@ export function init(path:string){
   const seed=crypto.getRandomValues(new Uint8Array(32))
   try {
     db.transaction(()=>{
-      db.run('CREATE TABLE signer(id INTEGER PRIMARY KEY CHECK (id=1), seed BLOB NOT NULL)')
+      db.run('CREATE TABLE signer(id INTEGER PRIMARY KEY CHECK (id=1), profile TEXT NOT NULL, seed BLOB NOT NULL CHECK (length(seed)=32))')
       db.run('CREATE TABLE history(did TEXT NOT NULL, version INTEGER NOT NULL, raw TEXT NOT NULL, PRIMARY KEY(did,version)) WITHOUT ROWID')
-      db.query('INSERT INTO signer VALUES(1,?)').run(seed)
+      db.query('INSERT INTO signer VALUES(1,?,?)').run(profile,seed)
     }).immediate()
     return publicKey(seed)
   }finally{seed.fill(0);db.close()}
 }
 export function receipt(path:string,bundle:unknown,request:unknown){
   const file=lstatSync(path)
-  if(!file.isFile() || (file.mode & 0o077)!==0)throw Error('Expected private witness database')
+  if(!file.isFile() || file.uid!==process.getuid?.() || file.nlink!==1 || (file.mode & 0o077)!==0)
+    throw Error('Expected private witness database')
   const {did,keys,version}=validateRequest(bundle,request)
   const {events}=bundle as Bundle
   const db=new Database(path,{readwrite:true})
@@ -32,7 +34,7 @@ export function receipt(path:string,bundle:unknown,request:unknown){
   try{
     db.run('PRAGMA busy_timeout = 5000')
     db.run('PRAGMA synchronous = FULL')
-    seed=db.query<{seed:Uint8Array},[]>('SELECT seed FROM signer WHERE id=1').get()?.seed
+    seed=db.query<{seed:Uint8Array},[string]>('SELECT seed FROM signer WHERE id=1 AND profile=?').get(profile)?.seed
     if(!seed || !keys.includes(publicKey(seed)))throw Error('Unpinned witness')
     // BEGIN IMMEDIATE serializes read/compare/append across processes.
     db.transaction(()=>{

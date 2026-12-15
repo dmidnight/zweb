@@ -1,7 +1,7 @@
 // Specification oracle for one synthetic charter. The caller supplies the
 // trusted directory, effective roster snapshot, clock and complete case log.
 // Signed, flat test messages are not the production JWS wire profile.
-import { verify, type KeyObject } from 'node:crypto'
+import {verify} from '../packages/pq/index.ts'
 
 type Rule = {body:string; quorum:number[]; approval:number[]; minControllers:number}
 export type Charter = {
@@ -12,14 +12,14 @@ export type Charter = {
     maxTerm:number;appointingOfficer:string;registries:string[];qualifier:string}
 }
 export type Context = {
-  k:Charter; keys:Record<string,KeyObject>; controllers:Record<string,string|undefined>
+  k:Charter; keys:Record<string,Uint8Array>; controllers:Record<string,string|undefined>
   now:number; roster:number; availableBoard?:number; authorized?:boolean; verified?:boolean
 }
 type Message = {
   subject:string; actor:string; at:number; type:string; body?:string; choice?:string
   seat?:string; cause?:string; start?:number; expires?:number; origin?:string
 }
-export type Signed = {message:Message; signature:Buffer}
+export type Signed = {message:Message; signature:Uint8Array}
 type Proposal = {parent:string;procedure:string;roster:number;author:string;open:number;
   expires:number;action:string;candidate?:string}
 type Seat = {holder:string|null;duty:string;epoch:number;substantive?:string;until?:number}
@@ -36,7 +36,7 @@ function evidence(ctx:Context, subject:string, records:Signed[]) {
     const {actor,at} = message
     return message.subject===subject && Number.isSafeInteger(at) && at<=now &&
       Object.hasOwn(keys,actor) && Object.hasOwn(controllers,actor) && controllers[actor] &&
-      verify('sha256',bytes(message),keys[actor],signature)
+      verify(keys[actor],bytes(message),signature)
   }).map(r=>r.message)
 }
 

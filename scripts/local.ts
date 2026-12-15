@@ -87,7 +87,7 @@ export async function launchLocal(options: LocalOptions = {}): Promise<LocalServ
     throw Error('WEB5_ORIGIN must be HTTPS or localhost and have no trailing slash')
   }
   if (requested) {
-    const existing = await probe(local, '/api/health', 'profile', 'web5-wallet/1')
+    const existing = await probe(local, '/api/health', 'profile', 'zweb.wallet/1')
     if (existing !== null) {
       if (managed || !existing || options.reuse===false) throw Error('Port ' + port + ' is already in use.')
       if (!await probe(local, '/api/ready', 'ready', true)) throw Error('The existing Zweb service is unavailable.')
@@ -97,7 +97,7 @@ export async function launchLocal(options: LocalOptions = {}): Promise<LocalServ
   if (options.build ?? !options.binary) buildLocal(root)
   const binary = resolve(options.binary ?? join(root, 'backend/target/debug/web5'))
   if (!existsSync(binary)) throw Error('Missing Zweb binary at ' + binary)
-  const base = resolve(options.dataDir || env.DATA_DIR || join(root, '.local/wallet'))
+  const base = resolve(options.dataDir || env.DATA_DIR || join(root, '.local/wallet-pq'))
   // Keep socket paths shorter than the macOS sun_path limit, including when
   // temporary directories and Application Support have long path prefixes.
   const cwd = dirname(base)

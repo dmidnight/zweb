@@ -1,8 +1,8 @@
-# One-time hybrid age attestations
+# One-time ML-DSA-65 age attestations
 
-This file exchange tests a specific claim that an authenticated applicant is at least 18. The verifier learns the result without receiving a date of birth. The issuer and the independent status authority both see the verifier, the request time and a fresh holder public key. They can correlate the exchange. An applicant can also share a key. For a private zero-knowledge requirement the verifier refuses to start. The classical CL proof format is incompatible with this path.
+This file exchange tests a specific claim that an authenticated applicant is at least 18. The verifier learns the result without receiving a date of birth. The issuer and the independent status authority both see the verifier, the request time and a fresh holder public key. They can correlate the exchange. An applicant can also share a key. For a private zero-knowledge requirement the verifier refuses to start.
 
-Each authorization uses the paired Ed25519 and ML-DSA-65 keys. Issuance, positive status and presentation sign distinct statements bound to the same policy, verifier, operation and 120-second challenge. The verifier stores its pending requests in a locked journal. It atomically consumes a valid request before returning a new head. The journal contains no age evidence, presentation, holder key or birthday.
+Each role uses a distinct ML-DSA-65 signing key. Issuance, positive status and presentation sign distinct statements bound to the same policy, verifier, operation and 120-second challenge. The verifier stores its pending requests in a locked journal. It atomically consumes a valid request before returning a new head. The journal contains no age evidence, presentation, holder key or birthday.
 
 ## Reproduce locally
 

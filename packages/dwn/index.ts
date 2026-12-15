@@ -1,15 +1,14 @@
-// Client-only storage envelope. Any provider can store the exact same bytes.
+// Content-addressed ciphertext with independently verifiable node receipts.
 import {sha256} from '@noble/hashes/sha256'
 import {bytesToHex} from '@noble/hashes/utils'
 const utf8=new TextEncoder()
-const magic=utf8.encode('ZDW1')
-export const fileLimit=510*1024
 export type RecordItem={
  id:string,seq:number,bytes:number,createdAt:string,deleted:boolean,receipt:Receipt
 }
 type Body=Omit<RecordItem,'receipt'>&{profile:'zweb.storage/1',origin:string,account:string,at:string}
-export type Receipt={body:Body,publicKeyJwk:JsonWebKey,signature:string}
-export type Scope={origin:string,account:string,publicKeyJwk:JsonWebKey}
+export type StoragePublicKey={kty:'AKP',alg:'ML-DSA-65',pub:string}
+export type Receipt={body:Body,publicKeyJwk:StoragePublicKey,signature:string}
+export type Scope={origin:string,account:string,publicKeyJwk:StoragePublicKey}
 function check(ok:unknown,why:string):asserts ok{if(!ok)throw Error(why)}
 function encode(raw:Uint8Array){
  let ascii=''
@@ -18,71 +17,48 @@ function encode(raw:Uint8Array){
 }
 function decode(input:string){
  check(typeof input==='string'&&input.length<=699051&&/^[A-Za-z0-9_-]+$/.test(input),'Invalid encoding.')
- const raw=Uint8Array.from(atob(input.replaceAll('-','+').replaceAll('_','/')),c=>c.charCodeAt(0))
+ const binary=atob(input.replaceAll('-','+').replaceAll('_','/'))
+ const raw=new Uint8Array(binary.length)
+ for(let i=0;i<raw.length;i++)raw[i]=binary.charCodeAt(i)
  check(encode(raw)===input,'Invalid encoding.')
  return raw
 }
 export const recordID=(ciphertext:string)=>'sha256:'+bytesToHex(sha256(decode(ciphertext)))
-function validName(name:string){
- check(name && name.isWellFormed() && !/[\x00-\x1f\x7f/\\\u202a-\u202e\u2066-\u2069]/.test(name) && !['.','..'].includes(name),'Use a safe file name without path separators.')
-}
-async function derive(passphrase:string,salt:Uint8Array<ArrayBuffer>,use:'encrypt'|'decrypt'){
- check(passphrase.isWellFormed()&&Array.from(passphrase.trim()).length>=14&&passphrase.length<=4096,'Use a passphrase of at least 14 characters.')
- const secret=utf8.encode(passphrase)
- try{
-  const base=await crypto.subtle.importKey('raw',secret,'PBKDF2',false,['deriveKey'])
-  return crypto.subtle.deriveKey({name:'PBKDF2',hash:'SHA-256',iterations:600000,salt},base,{name:'AES-GCM',length:256},false,[use])
- }finally{secret.fill(0)}
-}
-export async function encryptFile(name:string,bytes:Uint8Array,passphrase:string){
- validName(name)
- const title=utf8.encode(name)
- check(title.length<=1024&&bytes.length<=fileLimit,'Choose a file up to 510 KiB with a shorter name.')
- const header=crypto.getRandomValues(new Uint8Array(32))
- header.set(magic)
- const plain=new Uint8Array(2+title.length+bytes.length)
- new DataView(plain.buffer).setUint16(0,title.length)
- plain.set(title,2)
- plain.set(bytes,title.length+2)
- try{
-  const key=await derive(passphrase,header.slice(4,20),'encrypt')
-  const cipher=await crypto.subtle.encrypt({name:'AES-GCM',iv:header.slice(20),additionalData:header},key,plain)
-  const output=new Uint8Array(header.length+cipher.byteLength)
-  output.set(header);output.set(new Uint8Array(cipher),32)
-  return encode(output)
- }finally{plain.fill(0)}
-}
-export async function decryptFile(id:string,ciphertext:string,passphrase:string){
- const raw=decode(ciphertext)
- check(recordID(ciphertext)===id&&raw.length>=51&&magic.every((b,i)=>raw[i]===b),'The downloaded record is invalid.')
- const key=await derive(passphrase,raw.slice(4,20),'decrypt')
- const plain=new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM',iv:raw.slice(20,32),additionalData:raw.slice(0,32)},key,raw.slice(32))
-   .catch(()=>{throw Error('Unable to decrypt. Check the passphrase and try again.')}))
- try{
-  const end=2+new DataView(plain.buffer).getUint16(0)
-  check(end<=1026&&end<=plain.length&&plain.length-end<=fileLimit,'Invalid file metadata.')
-  const name=new TextDecoder('utf-8',{fatal:true}).decode(plain.slice(2,end))
-  validName(name)
-  return {name,bytes:plain.slice(end)}
- }finally{plain.fill(0)}
+// The RFC 9964 AKP thumbprint includes the algorithm. Reject any additional
+// fields, including private parameters, before caching a provider key.
+export function fingerprint(key:StoragePublicKey){
+ const {kty,alg,pub}=key
+ check(Object.keys(key).length===3&&kty==='AKP'&&alg==='ML-DSA-65'&&typeof pub==='string'&&pub.length===2603,'Invalid storage key.')
+ const raw=decode(pub)
+ check(raw.length===1952&&raw.some(Boolean),'Invalid storage key.')
+ return 'sha256:'+bytesToHex(sha256(utf8.encode(JSON.stringify({alg,kty,pub}))))
 }
 
-export function fingerprint(key:JsonWebKey){
- const {kty,crv,x,y}=key
- check(kty==='EC'&&crv==='P-256'&&x&&y&&decode(x).length===32&&decode(y).length===32&&!key.d,'Invalid storage key.')
- return 'sha256:'+bytesToHex(sha256(utf8.encode(JSON.stringify({crv,kty,x,y}))))
+type Verify=(publicKey:Uint8Array,message:Uint8Array,signature:Uint8Array)=>boolean
+let verifier:Promise<Verify>|undefined
+async function loadVerifier():Promise<Verify>{
+ // Both the wallet and the Bun SDK consume the same Rust/WASM artifact.
+ // URLs are fixed by this package and never provided by a remote node.
+ const local=typeof Bun!=='undefined'
+ const root=local?new URL('../../apps/console/public/assets/',import.meta.url).href:'/assets/'
+ const module=await import(root+'device_signature.js')
+ const wasm=local?await Bun.file(new URL('device_signature_bg.wasm',root)).arrayBuffer():root+'device_signature_bg.wasm'
+ await module.default({module_or_path:wasm})
+ return module.verify_device as Verify
 }
 export async function verifyReceipt(item:RecordItem,scope:Scope){
  const {body,publicKeyJwk,signature}=item.receipt
  check(fingerprint(publicKeyJwk)===fingerprint(scope.publicKeyJwk),'Storage provider key changed.')
- check(body.profile==='zweb.storage/1'&&body.account===scope.account&&body.origin===scope.origin&&
+ check(Object.keys(body).length===9&&body.profile==='zweb.storage/1'&&body.account===scope.account&&body.origin===scope.origin&&
    body.id===item.id&&/^sha256:[0-9a-f]{64}$/.test(item.id)&&body.seq===item.seq&&Number.isSafeInteger(item.seq)&&item.seq>0&&
-   body.bytes===item.bytes&&Number.isSafeInteger(item.bytes)&&item.bytes>=0&&body.deleted===item.deleted&&typeof item.deleted==='boolean'&&
-   body.createdAt===item.createdAt&&Number.isFinite(Date.parse(body.createdAt))&&Number.isFinite(Date.parse(body.at)),
+   body.bytes===item.bytes&&Number.isSafeInteger(item.bytes)&&item.bytes>0&&item.bytes<=524288&&body.deleted===item.deleted&&typeof item.deleted==='boolean'&&
+   body.createdAt===item.createdAt&&typeof body.createdAt==='string'&&typeof body.at==='string'&&
+   Number.isFinite(Date.parse(body.createdAt))&&Number.isFinite(Date.parse(body.at)),
    'Storage receipt does not match this record.')
- const key=await crypto.subtle.importKey('jwk',scope.publicKeyJwk,{name:'ECDSA',namedCurve:'P-256'},false,['verify'])
+ check(typeof signature==='string'&&signature.length===4412,'Invalid storage receipt signature.')
+ const verify=await (verifier??=loadVerifier().catch(error=>{verifier=undefined;throw error}))
  const message=JSON.stringify(body,Object.keys(body).sort())
- check(await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},key,decode(signature),utf8.encode(message)),'Invalid storage receipt signature.')
+ check(verify(decode(scope.publicKeyJwk.pub),utf8.encode(message),decode(signature)),'Invalid storage receipt signature.')
  return item
 }
 
@@ -126,7 +102,7 @@ export function deliveryProvider(target:Scope,grant:Grant):Provider{
      const {value,done}=await reader.read()
      if(done)break
      length+=value.length
-     check(length<=8192,'Receipt too large.')
+     check(length<=12*1024,'Receipt too large.')
      text+=decoder.decode(value,{stream:true})
     }
     text+=decoder.decode()
