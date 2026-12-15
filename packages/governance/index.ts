@@ -266,9 +266,8 @@ function inquire(g:Governance,cmd:Command,ctx:Context,actor:Actor,id:string) {
     outages:[],accepted:false,until:null,due:null})
 }
 
-// The local simulator clock stands for healthy service unless an incident is
-// logged. Merge reported outages once. A production adapter must supply signed
-// positive health coverage and treat missing telemetry as unknown.
+// Merge reported outages once. When the charter requires signed coverage,
+// an unconfirmed response window cannot authorize a transfer of duties.
 function responseDeadline(item:Inquiry) {
   if(item.notices.length<2) return null
   let lastEnd=Math.max(...item.notices.map(n=>Date.parse(n.at)))

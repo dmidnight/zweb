@@ -8,6 +8,6 @@ For local SQLite use a child directory with mode 0700. First startup generates a
 
 The envelope uses a fresh 12-byte nonce, 16-byte authentication tag and AES-256-GCM ciphertext over the JSON record containing state and keyring. The authenticated context is web5:local-realm:1. An authentication failure blocks startup. The record is updated with BEGIN IMMEDIATE and full synchronous commits in SQLite or a row lock in PostgreSQL. One cloned process handle serializes operations through a mutex. Expensive work outside a transaction must revalidate its preconditions at commit.
 
-This preserves wallet and journal compatibility. It serializes writers and re-encrypts the entire snapshot on change. It does not provide independent row-level quotas, access isolation between organizations, host compromise protection or rollback detection by itself. Keep independent witness checkpoints, control host access and monitor growth before expanding usage.
+This preserves wallet and journal compatibility. It serializes writers and re-encrypts the entire snapshot on change. It does not provide independent row-level quotas, access isolation between organizations, host compromise protection or rollback detection by itself. Keep independent witness checkpoints and control host access.
 
 To run the compatibility, concurrency, tamper and recovery tests execute `cargo test --manifest-path backend/Cargo.toml storage::tests`.

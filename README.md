@@ -98,7 +98,7 @@ Read the [identity protocol and limitations](docs/wallet-identity.md), [independ
 | Independent credentials | [Exchange walkthrough](apps/console/EXCHANGES.md), [federation](apps/api/FEDERATION.md), [OpenID](apps/api/OPENID.md), [shielded ZEC checks](apps/api/CHAIN.md) |
 | Integrity | [Custody](packages/storage/CUSTODY.md), [journal recovery](apps/api/JOURNAL.md), [witness](apps/api/WITNESS.md), [passkey verifier](apps/verifier/PASSKEY.md), [Rust verifier](apps/audit/README.md) |
 | Publication checks | [Assurance policy](packages/designer/ASSURANCE.md), [isolated verifier](formal/README.md), [fourth-domain trial](docs/fourth-catalog.md) |
-| Deployment | [Build evidence and monitoring](docs/release-operations.md), [failover exercise](docs/ha.md), [live acceptance matrix](docs/local-coverage.md) |
+| Deployment | [Release evidence](docs/release-operations.md), [failover exercise](docs/ha.md), [live acceptance matrix](docs/local-coverage.md) |
 
 ### Deployment boundary
 

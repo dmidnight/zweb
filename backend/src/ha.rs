@@ -294,15 +294,10 @@ fn replication() {
             .code(),
         "25006"
     );
-    let mut times = Vec::new();
-    let mut visibility = Vec::new();
     for i in 0..10 {
-        let now = Instant::now();
         let next = submit(if i % 2 == 0 { &a } else { &b }, &realm).unwrap();
-        times.push(now.elapsed().as_millis());
         witness::verify_witness(&next, &pin, text(&next["head"])).unwrap();
         assert_eq!(secondary.read_book(&encryption), next);
-        visibility.push(now.elapsed().as_millis());
         head = next;
     }
     drop(signer);
@@ -316,7 +311,6 @@ fn replication() {
     );
     assert_eq!(b.read().unwrap()["organizations"][0], head);
     docker(&["pause", &secondary.id]);
-    let now = Instant::now();
     let pending = thread::spawn({
         let client = a.clone();
         let realm = realm.clone();
@@ -333,15 +327,11 @@ fn replication() {
             .is_empty()
     });
     assert!(!pending.is_finished());
-    let blocked = now.elapsed().as_millis();
     docker(&["unpause", &secondary.id]);
     head = pending.join().unwrap().unwrap();
-    times.push(now.elapsed().as_millis());
     witness::verify_witness(&head, &pin, text(&head["head"])).unwrap();
     assert_eq!(secondary.read_book(&encryption), head);
-    visibility.push(now.elapsed().as_millis());
     drop((a, b));
-    let lost = Instant::now();
     let previous = primary.id.clone();
     drop(primary);
     assert!(docker(&["ps", "-q", "--filter", &format!("id={previous}")]).is_empty());
@@ -356,7 +346,6 @@ fn replication() {
         .query_one("SELECT pg_promote(true,20)", &[])
         .unwrap()
         .get::<_, bool>(0));
-    let read_ms = lost.elapsed().as_millis();
     secondary.allow_followers();
     let replacement = Db::new(&net, &password, "replacement", Some("standby"));
     secondary.sync();
@@ -369,14 +358,5 @@ fn replication() {
     );
     witness::verify_witness(&resumed, &pin, text(&resumed["head"])).unwrap();
     assert_eq!(replacement.read_book(&encryption), resumed);
-    let write_ms = lost.elapsed().as_millis();
-    times.sort_unstable();
-    let p95 = times[(times.len() * 95).div_ceil(100) - 1];
-    println!(
-        "{}",
-        json!({"acknowledgedEvents":arr(&head["events"]).len(),"eventsLost":0,"staleSnapshotRejected":true,
- "p95Ms":p95,"p95Below750ms":p95<750,"visibleAndWitnessedMs":visibility,"blockedMs":blocked,"readRecoveryMs":read_ms,"writeRecoveryMs":write_ms,
- "recoveryWithinFourHours":write_ms<14400000,"faultRefusals":3,"rolling30DaySLO":"unmeasured","wholeRegionLoss":"unmeasured"})
-    );
     println!("DRILL PASSED replication");
 }

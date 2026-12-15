@@ -33,7 +33,7 @@ The production check runs against the selected Docker Compose project. It requir
 | settlement | Verify [actual settlement](settlement.md), delivery, retries, reorganization and [successor treasury custody](provider-vaults.md) independently. Never send money as part of CI. |
 | factory | Reproduce a [factory task](software-factory.md) with separate operators and review channels. Inspect the approved process, encrypted candidate digests, reviewer evidence and the loss of authority after revocation. |
 | privacy | Review the client, issuer, [age proof and status policy](private-proofs.md), key backup, server-visible vault contents, metadata and data lifecycle. |
-| operations | Use the private [availability export](availability.md) for the exact deployment, including zone and whole-site recovery. |
+| operations | Verify [recovery](operations.md#recovery-and-releases) after zone and whole-site loss. Check fencing, receipt continuity and replay before allowing writes. |
 | security | Require independent security and cryptographic review with remediation evidence, checked WASM rebuild, distribution signing and release provenance. |
 
 ## Signing and independent verification
@@ -42,8 +42,8 @@ Use the [release signing procedure](release-operations.md) on the same qualified
 
 Run `bun run readiness --json` and inspect the `binding` object. Each reviewer independently verifies the release manifest and the exact report before signing. For each gate G put three private files in the release directory under `reviews/`:
 
-- `G.evidence` holds the reviewed evidence or a signed inventory of retained evidence. For `operations` use the original JSON collector export. For `settlement` use the redacted mainnet recheck JSON for this runtime, at most 24 hours old. Retain the other supporting records privately.
-- `G.json` is a flat JSON object. Copy the exact four binding fields (`commit`, `image`, `manifest`, `report`) and add `profile` equal to `zweb.review/1`, `gate` equal to G, `decision` equal to `approved`, `evidence` equal to the lowercase SHA-256 hex of G.evidence, and integer Unix seconds `issued` and `expires`. The maximum interval is 30 days. Shorter observation windows still apply.
+- `G.evidence` holds the reviewed evidence or a signed inventory of retained evidence. For `operations` use the recovery exercise results and supporting receipts. For `settlement` use the redacted mainnet recheck JSON for this runtime, at most 24 hours old. Retain the other supporting records privately.
+- `G.json` is a flat JSON object. Copy the exact four binding fields (`commit`, `image`, `manifest`, `report`) and add `profile` equal to `zweb.review/1`, `gate` equal to G, `decision` equal to `approved`, `evidence` equal to the lowercase SHA-256 hex of G.evidence, and integer Unix seconds `issued` and `expires`. The maximum interval is 30 days. The settlement evidence must remain current.
 - `G.sig` holds a raw detached Ed25519 signature over the exact bytes of G.json. Reviewers sign only after checking the full requirements. Invalid or absent signatures leave the row open. Rotate or remove a compromised pin immediately.
 
 Refresh the matrix before each release. Keep it private until reviewed. The checker evaluates the specified evidence, not the legal or operational authority of its signers. It never deploys software or initiates a transfer.

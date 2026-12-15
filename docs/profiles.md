@@ -34,7 +34,7 @@ The [four cumulative levels](proof-packages.md) are independent of the distincti
 | hybrid | Dual proof and approved hybrid confidentiality policy | Reject missing suites, incompatible peers and downgrade |
 | anchoring | Independent verification plus optional public timestamp commitments | Receipt displacement and privacy tests |
 | replicated | Independent object failure domains and repair | Clean recovery with one provider unavailable |
-| high-availability | Independent verification, replicated storage, failover and recovery objectives | A09 including region loss and capacity targets |
+| high-availability | Independent verification, replicated storage, failover and recovery procedures | A09 including region loss and receipt reconciliation |
 | disconnected | Local dependencies, controlled transfer and stale-authority handling | Partition, replay and expiry tests without external calls |
 | adoption | Existing-system discovery, import, reconciliation, transfer and exit | A25 using an independently supplied dataset |
 

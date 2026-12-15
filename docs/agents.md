@@ -4,7 +4,7 @@ The same authority and evidence rules apply to human-only work and automated wor
 
 ## Mission and decision rights
 
-The governing body publishes a versioned mission with measurable objectives, explicit prohibitions, priorities, budget ceilings, escalation owners, and review dates. Each objective defines a baseline, target, units, population, measurement interval, authoritative source, computation, and countermetrics. Freeze the denominator and treatment of missing observations before accepting results. For example, measure median elapsed time from accepted defect to verified fix alongside reopening rate and unresolved defect age.
+The governing body publishes a versioned mission with measurable objectives, explicit prohibitions, priorities, budget ceilings, escalation owners, and review dates. Each objective defines a baseline, target, units, population, measurement interval, authoritative source, computation, and checks for unintended consequences. Freeze the denominator and treatment of missing observations before accepting results. For example, measure median elapsed time from accepted defect to verified fix alongside reopening rate and unresolved defect age.
 
 Every work offer traces through an authorized action on an object to an objective or standing obligation. Proposals include a hypothesis, expected change, cost bound, acceptance criteria, and evaluation date. A planner can suggest a dependency graph, parallel alternatives, and stopping conditions. The Rust core validates dependencies, rejects cycles, and admits work only within the planner's assignment and grant. A plan cannot change its own constraints. Replanning preserves the original predictions and records why outstanding work was cancelled, retained, or replaced.
 
@@ -12,7 +12,7 @@ A person can pause a mission within their scope. Pause blocks new leases and eff
 
 ## Process improvement
 
-An authorized analyst can open a [change case](process-governance.md) when observed results diverge from the objective. Record baseline, evidence, expected improvement, countermetrics and proposed evaluation date. A drafting grant permits versioned edits and sandbox comparisons only. Neither a high score nor an authorized tool connection confers publication rights. After activation, compare measured outcomes with the original prediction and attach findings to the release lineage.
+An authorized analyst can open a [change case](process-governance.md) when observed results diverge from the objective. Record baseline, evidence, expected improvement, possible adverse effects and proposed evaluation date. A drafting grant permits versioned edits and sandbox comparisons only. Neither a high score nor an authorized tool connection confers publication rights. After activation, compare measured outcomes with the original prediction and attach findings to the release lineage.
 
 ## Placement and cost control
 

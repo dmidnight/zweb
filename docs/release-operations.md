@@ -1,35 +1,10 @@
 # Wallet service operations
 
-## Readiness and metrics
+## Service readiness
 
 Check `GET /api/health` for HTTP liveness and `GET /api/ready` for the ability to read the encrypted wallet database and contact the configured custody service and witness. A probe times out after two seconds. Concurrent probes share one result for up to three seconds. Unconfigured services are skipped. Readiness is separate from per-realm rollback checks and external payment availability.
 
 Review [passkey client addressing](../apps/api/PROXY.md) before putting the wallet behind a reverse proxy. Leave `WEB5_TRUSTED_PROXY_IP` unset unless a dedicated proxy overwrites the client address.
-
-Keep the metrics route off the public proxy. Set `WEB5_METRICS_TOKEN` to a random 32–256 character value containing letters, digits, dot, underscore, hyphen or tilde. A missing or invalid token disables the endpoint. Restart the API after rotation. A private Prometheus collector can read the matching value from a mounted secret.
-
-```yaml
-scrape_configs:
-  - job_name: wallet
-    metrics_path: /metrics
-    scrape_interval: 15s
-    authorization:
-      type: Bearer
-      credentials_file: /run/secrets/web5_metrics
-    static_configs:
-      - targets: ['localhost:4180']
-```
-
-Use private TLS for a remote collector. The counters and histogram aggregate across all users and reset on process restart. They include HTTP traffic without paths or request bodies. Metrics and readiness calls do not count toward the totals. Process RSS and uptime are also exposed.
-
-| Example alert | Owner and response |
-| --- | --- |
-| `up{job="wallet"} == 0` for 1 minute | Platform operator checks service liveness and collector credentials. |
-| `web5_ready == 0` for 1 minute | Platform operator checks PostgreSQL, key storage and witness health. Keep traffic fenced. Never clear a checkpoint to silence an alert. |
-| `rate(web5_http_responses_total{class="5xx"}[5m]) > 0` for 5 minutes | Service operator checks failed dependencies, rollout changes and transaction outcomes before retrying external effects. |
-| `histogram_quantile(0.95, sum by (le) (rate(web5_http_duration_seconds_bucket[5m]))) > 2` for 5 minutes | Platform operator inspects contention and downstream latency. |
-
-These checks do not measure replica lag, individual claim status, artifact recovery or payment finality. Follow the [operations contract](operations.md) for additional deployment probes.
 
 ## Release evidence
 

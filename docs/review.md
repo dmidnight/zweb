@@ -10,7 +10,7 @@ bun run review prepare identity /private/evidence/identity.inventory /private/re
 ```
 
 3. Give the reviewer secure access to the unsigned draft, the reviewed evidence and the release materials needed to verify them independently. The draft contains the exact bytes of a proposed approval. It carries no authority on its own. The reviewer checks the full gate, evidence digest, commit, report, manifest, deployed image and dates. If any condition fails, withhold the signature. On acceptance the reviewer uses an independently controlled Ed25519 signer on the exact bytes of `identity.json`, including the final newline. Place the resulting raw 64-byte signature alongside it as `identity.sig`. Never include pins or keys supplied by the request in the trust directory.
-4. Verify the returned packet against the current release before importing it. Verification and import each recheck qualification, release signature, evidence, reviewer signature and freshness. The operations and settlement reviews apply their additional evidence constraints even if the signature has more time left.
+4. Verify the returned packet against the current release before importing it. Verification and import each recheck qualification, release signature, evidence, reviewer signature and freshness. The settlement review applies its additional evidence constraints even if the signature has more time left.
 
 ```sh
 bun run review verify identity /private/requests/identity-01

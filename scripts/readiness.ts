@@ -5,7 +5,6 @@ import {existsSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs'
 import {join,resolve} from 'node:path'
 import {launchGaps} from './launch.ts'
 import {installed} from './deployment.ts'
-import {evaluateAvailability} from './availability.ts'
 import {root, sha, source, mandatory, gateChecks, fieldGaps, type Source, type Qualification} from './qualification.ts'
 
 const hex = /^[a-f0-9]{64}$/
@@ -46,10 +45,6 @@ export function verifyReview(gate:string, binding:Binding, releaseKey:string, re
   const signer = publicPin(reviewer)
   if (signer.id === publicPin(releaseKey).id || !verify(null,statement,signer.key,signature)) return false
   const r:Review = JSON.parse(statement.toString())
-  if (gate === 'operations') {
-    const availability = evaluateAvailability(JSON.parse(evidence.toString()),now * 1000)
-    if (availability.status !== 'passed' || availability.freeze || availability.image !== binding.image || availability.deployment !== 'sha256:'+binding.manifest) return false
-  }
   if (gate === 'settlement') {
     const payment = JSON.parse(evidence.toString())
     const checked = Date.parse(payment.checkedAt)

@@ -3,8 +3,6 @@
 //! witnessed proposal cannot be replaced by a conflicting retry after a crash.
 use crate::{common::*, custody, kernel, witness};
 
-mod telemetry;
-
 const LEASE_MS: i64 = 90_000;
 const LOCAL: &str = "organization-journal-v1";
 
@@ -83,10 +81,10 @@ fn owns(db: &V, row: &V) -> bool {
 }
 fn publish(store: &Store, row: &V, next: V) -> Result<V> {
     let realm = text(&row["realm"]);
-    let (published, changed) = store.update(|db| {
+    store.update(|db| {
         let previous = book(db, realm);
         if !previous.is_null() && previous["head"] == next["head"] {
-            return Ok((previous.clone(), false));
+            return Ok(previous.clone());
         }
         check(owns(db, row), 409, "Stale journal commit.")?;
         if let Some(i) = arr(&db["organizations"])
@@ -98,12 +96,8 @@ fn publish(store: &Store, row: &V, next: V) -> Result<V> {
             push(&mut db["organizations"], next.clone());
         }
         remove(db, realm);
-        Ok((next, true))
-    })?;
-    if changed {
-        telemetry::committed(&published);
-    }
-    Ok(published)
+        Ok(next)
+    })
 }
 fn promote(store: &Store, row: &V) -> Result<V> {
     let mut next = row["book"].clone();

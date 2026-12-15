@@ -54,6 +54,6 @@ export const fieldGaps:Record<string,string> = {
   settlement:'Funded listing, sale, consecutive leases, finality, reorganization, old vault sweep and independent control.',
   factory:'Distinct operators and models, real provider scope and revocation, independent reproduction.',
   privacy:'Independent cryptographic review, issuer status, retention and metadata exposure.',
-  operations:'Rolling 30-day service targets, isolated recovery and measured data loss.',
+  operations:'Verify writer fencing, isolated restore and integrity of acknowledged receipts after recovery.',
   security:'Independent security review and remediation, reviewed proof rebuild and release provenance.'
 }

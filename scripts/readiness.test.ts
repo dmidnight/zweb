@@ -61,3 +61,15 @@ test('deployed asset comparison checks exact names and bytes',()=>{
   for(const invalid of ['aaa  a','aaa  a\naaa  a','aaa  a\nbbb  c','aaa  a\nbbb  b\nccc  c'])
     expect(()=>compareAssets(invalid,entries)).toThrow()
 })
+
+test('operations accepts signed recovery evidence bound to the qualified build',()=>{
+  const keys=()=>generateKeyPairSync('ed25519',{publicKeyEncoding:{type:'spki',format:'pem'},privateKeyEncoding:{type:'pkcs8',format:'pem'}})
+  const release=keys(), reviewer=keys()
+  const binding={commit:source.commit,manifest:sha('manifest'),image:'sha256:'+sha('image'),report:sha('report')}
+  const proof=Buffer.from('Fenced writer. Restored snapshot and verified signed receipts against the retained head.')
+  const bytes=Buffer.from(JSON.stringify({...binding,profile:'zweb.review/1',gate:'operations',issued:100,expires:200,decision:'approved',evidence:sha(proof)}))
+  const signature=sign(null,bytes,reviewer.privateKey)
+  const valid=(evidence:Buffer)=>verifyReview('operations',binding,release.publicKey,reviewer.publicKey,bytes,signature,evidence,150)
+  expect(valid(proof)).toBe(true)
+  expect(valid(Buffer.from('different report'))).toBe(false)
+})

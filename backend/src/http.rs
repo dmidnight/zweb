@@ -12,10 +12,9 @@ use axum::{
 use std::{
     env,
     net::SocketAddr,
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::{Duration, Instant},
 };
-use subtle::ConstantTimeEq;
 use tokio::{task::spawn_blocking, time::timeout};
 
 struct App {
@@ -25,72 +24,8 @@ struct App {
     host: String,
     data_dir: PathBuf,
     dist: PathBuf,
-    secret: Option<Vec<u8>>,
-    start: Instant,
-    metrics: Mutex<Metrics>,
     ready: tokio::sync::Mutex<Option<(Instant, bool)>>,
     slots: Arc<tokio::sync::Semaphore>,
-}
-
-const LIMITS: [f64; 10] = [0.01, 0.05, 0.1, 0.25, 0.5, 1., 2., 5., 10., 30.];
-#[derive(Default)]
-struct Metrics {
-    inflight: usize,
-    counts: [u64; 6],
-    buckets: [u64; 10],
-    seconds: f64,
-}
-
-struct Observation<'a> {
-    app: &'a App,
-    start: Instant,
-    class: usize,
-}
-impl Drop for Observation<'_> {
-    fn drop(&mut self) {
-        let elapsed = self.start.elapsed().as_secs_f64();
-        let mut m = self.app.metrics.lock().unwrap();
-        m.inflight -= 1;
-        m.seconds += elapsed;
-        m.counts[self.class] += 1;
-        for (i, v) in LIMITS.iter().enumerate() {
-            if elapsed <= *v {
-                m.buckets[i] += 1
-            }
-        }
-    }
-}
-
-fn render_metrics(app: &App, ok: bool) -> String {
-    let m = app.metrics.lock().unwrap();
-    let total = m.counts.iter().sum::<u64>();
-    let mut out=format!("# TYPE web5_ready gauge\nweb5_ready {}\n# TYPE web5_http_inflight gauge\nweb5_http_inflight {}\n# TYPE web5_http_responses_total counter\n",u8::from(ok),m.inflight);
-    for (label, n) in ["1xx", "2xx", "3xx", "4xx", "5xx", "aborted"]
-        .iter()
-        .zip(m.counts)
-    {
-        out += &format!("web5_http_responses_total{{class=\"{label}\"}} {n}\n");
-    }
-    out += "# TYPE web5_http_duration_seconds histogram\n";
-    for (limit, n) in LIMITS.iter().zip(m.buckets) {
-        out += &format!("web5_http_duration_seconds_bucket{{le=\"{limit}\"}} {n}\n");
-    }
-    out+=&format!("web5_http_duration_seconds_bucket{{le=\"+Inf\"}} {total}\nweb5_http_duration_seconds_count {total}\nweb5_http_duration_seconds_sum {}\n# TYPE web5_process_uptime_seconds gauge\nweb5_process_uptime_seconds {}\n",m.seconds,app.start.elapsed().as_secs());
-    if let Some(kib) = std::fs::read_to_string("/proc/self/status")
-        .ok()
-        .and_then(|s| {
-            s.lines().find_map(|l| {
-                l.strip_prefix("VmRSS:")?
-                    .split_whitespace()
-                    .next()?
-                    .parse::<u64>()
-                    .ok()
-            })
-        })
-    {
-        out+=&format!("# TYPE web5_process_resident_memory_bytes gauge\nweb5_process_resident_memory_bytes {}\n",kib*1024);
-    }
-    out
 }
 
 fn probe(store: Store) -> Result<()> {
@@ -286,37 +221,15 @@ async fn route(app: &App, ip: String, req: axum::extract::Request) -> Result<Res
     ] {
         one(&headers, name)?;
     }
-    if matches!(path, "/api/ready" | "/metrics") {
-        let scrape = path == "/metrics";
-        check(
-            method == Method::GET
-                && (!scrape
-                    || app.secret.as_ref().is_some_and(|s| {
-                        bool::from(s.ct_eq(&sha256(
-                            headers.get("authorization").map_or(&[], |h| h.as_bytes()),
-                        )))
-                    })),
-            404,
-            "Not found",
-        )?;
+    if path == "/api/ready" {
+        check(method == Method::GET, 404, "Not found")?;
         let ok = ready(app).await;
-        return Ok(if scrape {
-            (
-                [("content-type", "text/plain; version=0.0.4; charset=utf-8")],
-                render_metrics(app, ok),
-            )
-                .into_response()
+        let status = if ok {
+            StatusCode::OK
         } else {
-            (
-                if ok {
-                    StatusCode::OK
-                } else {
-                    StatusCode::SERVICE_UNAVAILABLE
-                },
-                Json(json!({"ready":ok})),
-            )
-                .into_response()
-        });
+            StatusCode::SERVICE_UNAVAILABLE
+        };
+        return Ok((status, Json(json!({"ready":ok}))).into_response());
     }
     check(
         path.starts_with('/')
@@ -534,22 +447,9 @@ async fn handle(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     req: axum::extract::Request,
 ) -> Response {
-    let mut observation = if matches!(req.uri().path(), "/metrics" | "/api/ready") {
-        None
-    } else {
-        app.metrics.lock().unwrap().inflight += 1;
-        Some(Observation {
-            app: &app,
-            start: Instant::now(),
-            class: 5,
-        })
-    };
     let mut res = route(&app, addr.ip().to_string(), req)
         .await
         .unwrap_or_else(error_response);
-    if let Some(obs) = observation.as_mut() {
-        obs.class = usize::from(res.status().as_u16() / 100 - 1).min(5);
-    }
     for (k,v) in [
         ("cache-control","no-store"),("x-content-type-options","nosniff"),("cross-origin-resource-policy","same-origin"),("referrer-policy","no-referrer"),
         ("permissions-policy","publickey-credentials-create=(self), publickey-credentials-get=(self)"),
@@ -594,14 +494,6 @@ pub fn serve(store: Store, data_dir: PathBuf) -> Result<()> {
     let dist = env::var_os("WEB5_STATIC_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("apps/console/dist"));
-    let secret = env::var("WEB5_METRICS_TOKEN")
-        .ok()
-        .filter(|v| {
-            (32..=256).contains(&v.len())
-                && v.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"._~-".contains(&b))
-        })
-        .map(|v| sha256(format!("Bearer {v}").as_bytes()));
     let runtime =
         tokio::runtime::Runtime::new().map_err(|_| err(500, "Cannot initialize HTTP runtime"))?;
     runtime.block_on(async move {
@@ -621,9 +513,6 @@ pub fn serve(store: Store, data_dir: PathBuf) -> Result<()> {
             origin: origin.clone(),
             data_dir,
             dist,
-            secret,
-            start: Instant::now(),
-            metrics: Mutex::default(),
             ready: tokio::sync::Mutex::new(None),
             slots: Arc::new(tokio::sync::Semaphore::new(256)),
         });
@@ -726,9 +615,6 @@ mod tests {
             host: "localhost:4180".into(),
             data_dir: dir.path().into(),
             dist: dir.path().into(),
-            secret: Some(sha256(b"Bearer test")),
-            start: Instant::now(),
-            metrics: Mutex::default(),
             ready: tokio::sync::Mutex::new(Some((Instant::now(), true))),
             slots: Arc::new(tokio::sync::Semaphore::new(5)),
         });
@@ -744,9 +630,9 @@ mod tests {
                 builder.body(axum::body::Body::from("{}")).unwrap(),
             )
         };
-        let hidden = call(request("/metrics")).await;
-        assert_eq!(hidden.status(), 404);
-        assert_eq!(hidden.headers()["cache-control"], "no-store");
+        let ready = call(request("/api/ready")).await;
+        assert_eq!(ready.headers()["cache-control"], "no-store");
+        assert_eq!(call(request("/api/ready").method("POST")).await.status(), 404);
         let session = || {
             request("/api/session")
                 .method("POST")
@@ -775,12 +661,5 @@ mod tests {
         );
         assert_eq!(call(request("/api/health")).await.status(), 200);
         assert_eq!(call(request("/api/ready")).await.status(), 200);
-        let scrape = call(request("/metrics").header("authorization", "Bearer test")).await;
-        assert_eq!(scrape.status(), 200);
-        let data = to_bytes(scrape.into_body(), 8192).await.unwrap();
-        let text = std::str::from_utf8(&data).unwrap();
-        assert!(text.contains("web5_http_responses_total{class=\"4xx\"} 3"));
-        assert!(text.contains("web5_http_inflight 0"));
-        assert!(!text.contains("third.invalid"));
     }
 }

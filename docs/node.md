@@ -65,7 +65,7 @@ The [Tachyon design](https://tachyon.z.cash/book/revisit.html) describes optiona
 
 The browser writes to its own [encrypted store](dwn.md). The [delivery SDK](../packages/dwn/README.md) takes explicitly pinned providers, scoped grants and an acknowledgment threshold. Synchronization uses polling. Controller-signed service discovery, unlisted history links, automatic cross-device fan-out and dedicated mobile gateways remain design goals. Never infer storage destinations from a discovery result. The storage and shielded x402 profiles are project-specific.
 
-Local tests cover controlled peers, replica failover, rotation, two-provider writes and recurring leases with isolated payment fixtures. They establish neither public availability nor settlement on mainnet. The response byte budget applies to history payloads only. Use infrastructure-level traffic controls for total bandwidth. Measure storage, confirmation queues and network load before offering capacity at scale.
+Local tests cover controlled peers, replica failover, rotation, two-provider writes and recurring leases with isolated payment fixtures. They establish neither public availability nor settlement on mainnet. The response byte budget applies to history payloads only. Use infrastructure-level traffic controls for total bandwidth.
 
 ## Evidence of continued discovery
 

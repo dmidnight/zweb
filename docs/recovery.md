@@ -28,7 +28,7 @@ Use a managed single-writer PostgreSQL cluster with synchronous replicas across 
 - Kill a staging worker between provider acceptance and receipt recording. Attempt inspection and confirm quarantine. Reconcile by stable order ID against the external provider without issuing another charge. Capture again only after settlement is known.
 - Run `cargo +1.96.0 test --locked --manifest-path backend/Cargo.toml storage::` for snapshot and keyring checks. Run `bun scripts/recovery-pg-test.ts` for a temporary loopback PostgreSQL drill. It starts and stops only its own Docker container.
 
-These probes establish local behavior. They do not measure regional failover, independent administration, continuous off-site durability or availability targets.
+These probes establish local behavior. Regional failover, independent administration and continuous off-site durability require separate verification.
 
 ## Database access in Compose
 
