@@ -1,0 +1,20 @@
+[package]
+name = "web5-orchard"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+zcash_primitives = { version = "0.32", default-features = false, features = ["std"] }
+zcash_address = "0.15"
+orchard = { version = "0.17", default-features = false, features = ["std","zeroize"] }
+hex = "0.4"
+sha2 = "0.10"
+libc = "0.2"
+zeroize = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zcash_protocol = "0.12"
+
+[dev-dependencies]
+zcash_note_encryption = "0.5"

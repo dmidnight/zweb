@@ -1,0 +1,22 @@
+# Use after compose.zec.yaml. The receiver alone accesses incoming keys.
+services:
+  orchard:
+    environment:
+      ZWEB_VAULT_KEYS_DIR: /run/vault-keys
+    volumes:
+      - type: bind
+        source: ${ZWEB_VAULT_KEYS_DIR:?Provide a private absolute path to vault incoming keys}
+        target: /run/vault-keys
+        read_only: true
+        bind:
+          create_host_path: false
+  web:
+    environment:
+      ZWEB_VAULT_REGISTRY_FILE: /run/vault-registry.json
+    volumes:
+      - type: bind
+        source: ${ZWEB_VAULT_REGISTRY_FILE:?Provide an absolute path to the reviewed public registry}
+        target: /run/vault-registry.json
+        read_only: true
+        bind:
+          create_host_path: false

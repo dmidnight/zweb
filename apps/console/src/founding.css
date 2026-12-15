@@ -1,0 +1,17 @@
+.founding{max-width:940px;overflow-wrap:anywhere}
+.founding .card{padding:22px}
+.founding .row{flex-wrap:wrap}
+.founding input:not([type=checkbox]),.founding textarea{width:100%;display:block;margin-top:6px}
+.founding code{display:block;white-space:pre-wrap;overflow-wrap:anywhere;color:#53657a;font-size:12px}
+.founding .fn-entry{border-top:1px solid var(--line);text-align:left;padding:12px 0}
+.founding .fn-entry span:first-child{flex:1}
+.founding small{display:block;color:#607086;margin-top:4px}
+.founding .fn-entry:hover b{color:var(--teal)}
+.founding .fn-terms{background:#eef8f5;padding:16px;border-radius:8px;display:grid;gap:6px;color:#21544b}
+.founding .fn-party{border-top:1px solid var(--line);gap:4px;padding-top:14px}
+.founding .fn-party span{color:var(--teal)}
+.founding .fn-error{color:#a1262e;background:#fff0f1;border-radius:7px;padding:12px}
+.founding .fn-text{white-space:pre-wrap}
+.founding label.row{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:start}
+@media(max-width:550px){.founding .card{padding:15px}.founding .btn{font-size:13px;padding:7px 10px}}
+.founding pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f5f7fa;padding:12px;max-height:320px;overflow:auto}

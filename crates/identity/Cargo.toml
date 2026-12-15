@@ -1,0 +1,12 @@
+[package]
+name = "web5-identity"
+version = "0.1.0"
+edition = "2024"
+description = "Offline single-controller Ed25519 KERI JSON key events and DID resolution"
+
+[dependencies]
+base64 = "0.22"
+sha2 = "0.10"
+ed25519-dalek = "2"
+curve25519-dalek = { version = "4", default-features = false }
+serde_json = "1"

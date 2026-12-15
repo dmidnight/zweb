@@ -1,0 +1,14 @@
+.disburse,.disburse .dis-form{display:grid;gap:12px;min-width:0;overflow-wrap:anywhere}
+.disburse{border-top:1px solid var(--line);padding-top:16px}
+.disburse .dis-line{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.disburse .dis-pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,175px),1fr));gap:12px}
+.disburse label{display:grid;gap:6px;min-width:0}
+.disburse input,.disburse select{width:100%}
+.disburse fieldset{border:none;padding:0;margin:0}
+.disburse code{display:block;font-size:13px;background:#f1f5f8;padding:8px;border-radius:6px;margin-top:5px;white-space:pre-wrap}
+.disburse p{font-size:14px;color:#526579}
+.disburse [role=alert]{color:#8c3e0a}
+.disburse [role=status]{color:#066353}
+.disburse summary{font-weight:500;padding-block:8px}
+.disburse details{border-top:1px solid var(--line)}
+.disburse details .dis-form{padding-block:8px}

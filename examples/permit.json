@@ -1,0 +1,58 @@
+{
+  "profile": "process/1",
+  "object": "permit",
+  "objective": "Shorten complete application review while preserving correction and appeal rights.",
+  "actions": [
+    {
+      "id": "submit",
+      "role": "applicant",
+      "kind": "person",
+      "requires": [],
+      "independentOf": [],
+      "evidence": [
+        "signed-application"
+      ]
+    },
+    {
+      "id": "inspect",
+      "role": "examiner",
+      "kind": "person",
+      "requires": [
+        "submit"
+      ],
+      "independentOf": [
+        "submit"
+      ],
+      "evidence": [
+        "inspection"
+      ]
+    },
+    {
+      "id": "pay",
+      "role": "cashier",
+      "kind": "system",
+      "requires": [],
+      "independentOf": [],
+      "evidence": [
+        "payment-receipt"
+      ]
+    },
+    {
+      "id": "decide",
+      "role": "officer",
+      "kind": "person",
+      "requires": [
+        "inspect",
+        "pay"
+      ],
+      "independentOf": [
+        "submit",
+        "inspect"
+      ],
+      "evidence": [
+        "signed-disposition"
+      ],
+      "effect": "notify"
+    }
+  ]
+}

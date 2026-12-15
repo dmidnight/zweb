@@ -1,0 +1,16 @@
+{
+  "compilerOptions": {
+    "noEmit": true,
+    "strict": true,
+    "target": "ES2024",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
+    "jsx": "react-jsx",
+    "types": ["bun", "react", "react-dom"],
+    "skipLibCheck": true
+  },
+  "include": ["apps/**/*.ts","apps/**/*.tsx","scripts/**/*.ts","tools/**/*.ts","packages/**/*.ts"],
+  "exclude": ["**/dist","**/target","**/node_modules"]
+}

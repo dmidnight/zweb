@@ -1,0 +1,184 @@
+services:
+  init:
+    image: postgres:17-alpine
+    read_only: true
+    user: root
+    volumes:
+      - bootstrap:/run/bootstrap
+      - appauth:/run/appauth
+      - walletkeys:/data
+      - vaultkeys:/vaultkeys
+      - custodykeys:/custody
+      - custodyipc:/ipc
+      - witnessdata:/witness
+      - witnessipc:/witness-ipc
+    entrypoint: ["/bin/sh","-ec"]
+    command:
+      - |
+        umask 077
+        for file in /run/bootstrap/password /run/appauth/password; do
+          if [ ! -f "$$file" ]; then
+            value=$$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')
+            test "$${#value}" -eq 64
+            printf '%s' "$$value" > "$$file.new"
+            mv "$$file.new" "$$file"
+          fi
+        done
+        chmod 0444 /run/bootstrap/password
+        chown 1000:1000 /run/appauth/password
+        chmod 0400 /run/appauth/password
+        for dir in /data /vaultkeys /custody /ipc /witness /witness-ipc; do
+          chown 1000:1000 "$$dir"
+          chmod 0700 "$$dir"
+        done
+    network_mode: none
+  db:
+    restart: unless-stopped
+    image: postgres:17-alpine
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    environment:
+      POSTGRES_USER: web5
+      POSTGRES_PASSWORD_FILE: /run/bootstrap/password
+      POSTGRES_DB: web5
+    volumes:
+      - walletdb:/var/lib/postgresql/data
+      - bootstrap:/run/bootstrap:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "web5", "-d", "web5"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  provision:
+    image: postgres:17-alpine
+    depends_on:
+      db:
+        condition: service_healthy
+    user: "1000:1000"
+    read_only: true
+    volumes:
+      - bootstrap:/run/bootstrap:ro
+      - appauth:/run/appauth:ro
+      - ./db/migrations:/migrations:ro
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        export PGPASSWORD="$$(cat /run/bootstrap/password)"
+        export APP_PASSWORD="$$(cat /run/appauth/password)"
+        test "$${#APP_PASSWORD}" -eq 64
+        psql -Xq -v ON_ERROR_STOP=1 -h db -U web5 -d web5 <<'SQL'
+        BEGIN;
+        \getenv password APP_PASSWORD
+        SELECT 'CREATE ROLE web5_app' WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='web5_app') \gexec
+        ALTER ROLE web5_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD :'password';
+        REVOKE CREATE, TEMPORARY ON DATABASE web5 FROM PUBLIC;
+        REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+        \i /migrations/001_realm.sql
+        GRANT CONNECT ON DATABASE web5 TO web5_app;
+        GRANT USAGE ON SCHEMA public TO web5_app;
+        GRANT SELECT, INSERT (slot), UPDATE (snapshot) ON public.web5_realm TO web5_app;
+        COMMIT;
+        SQL
+  custody:
+    image: ${WEB5_IMAGE:-zweb-node:local}
+    pull_policy: never
+    command: ["zweb-node","custody"]
+    network_mode: none
+    restart: unless-stopped
+    read_only: true
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    volumes:
+      - custodykeys:/custody
+      - custodyipc:/ipc
+    environment:
+      WEB5_CUSTODY_DIR: /custody
+      WEB5_CUSTODY_SOCKET: /ipc/signer.sock
+    healthcheck:
+      test: ["CMD","zweb-node","check-custody"]
+      interval: 4s
+      timeout: 4s
+      retries: 12
+  witness:
+    image: ${WEB5_IMAGE:-zweb-node:local}
+    pull_policy: never
+    command: ["zweb-node","witness"]
+    network_mode: none
+    restart: unless-stopped
+    read_only: true
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    volumes:
+      - witnessdata:/witness
+      - witnessipc:/witness-ipc
+    environment:
+      WEB5_WITNESS_DIR: /witness
+      WEB5_WITNESS_SOCKET: /witness-ipc/witness.sock
+    healthcheck:
+      test: ["CMD","zweb-node","check-witness"]
+      interval: 4s
+      timeout: 4s
+      retries: 12
+  web:
+    image: ${WEB5_IMAGE:-zweb-node:local}
+    build:
+      context: .
+      args:
+        ZWEB_BRAND: "${ZWEB_BRAND:-Zweb}"
+    read_only: true
+    restart: unless-stopped
+    init: true
+    depends_on:
+      custody:
+        condition: service_healthy
+      witness:
+        condition: service_healthy
+      provision:
+        condition: service_completed_successfully
+    environment:
+      ZWEB_DISCOVERY_TOKEN: "${ZWEB_DISCOVERY_TOKEN:-}"
+      ZWEB_FREE_BYTES: "${ZWEB_FREE_BYTES:-10485760}"
+      ZWEB_LEASE_BYTES: "${ZWEB_LEASE_BYTES:-104857600}"
+      ZWEB_LEASE_DAYS: "${ZWEB_LEASE_DAYS:-30}"
+      ZWEB_LEASE_POOL: "${ZWEB_LEASE_POOL:-ironwood}"
+      WEB5_TRUSTED_PROXY_IP: "${WEB5_TRUSTED_PROXY_IP:-}"
+      WEB5_WITNESS_PIN: "${WEB5_WITNESS_PIN:-}"
+      WEB5_WITNESS_SOCKET: /witness-ipc/witness.sock
+      WEB5_CUSTODY_SOCKET: /ipc/signer.sock
+      WEB5_VAULT_DIR: /vaultkeys
+      WEB5_OPENID_PINS: "${WEB5_OPENID_PINS:-}"
+      WEB5_FEDERATION_PEERS: "${WEB5_FEDERATION_PEERS:-}"
+      WEB5_MIGRATE_JOURNAL: "${WEB5_MIGRATE_JOURNAL:-}"
+      WEB5_REQUIRE_CUSTODY: "1"
+      WEB5_METRICS_TOKEN: "${WEB5_METRICS_TOKEN:-}"
+      WEB5_DB_PASSWORD_FILE: /run/appauth/password
+      WEB5_ORIGIN: "${WEB5_ORIGIN:-http://localhost:${PORT:-4180}}"
+      OLLAMA_MODEL: "${OLLAMA_MODEL:-}"
+      OLLAMA_URL: "${OLLAMA_URL:-http://host.docker.internal:11434}"
+    volumes:
+      - walletkeys:/data
+      - appauth:/run/appauth:ro
+      - custodyipc:/ipc:ro
+      - witnessipc:/witness-ipc:ro
+      - vaultkeys:/vaultkeys
+    ports:
+      - "127.0.0.1:${PORT:-4180}:4180"
+    healthcheck:
+      test: ["CMD","zweb-node","ready"]
+      interval: 3s
+      timeout: 4s
+      retries: 10
+volumes:
+  walletdb:
+  walletkeys:
+  bootstrap:
+  appauth:
+
+  vaultkeys:
+  custodykeys:
+  custodyipc:
+  witnessdata:
+  witnessipc:

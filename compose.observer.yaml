@@ -1,0 +1,12 @@
+# Optional. This only pins the verifier's public key for spending handoff.
+services:
+  web:
+    environment:
+      ZWEB_OBSERVER_JWK_FILE: /run/observer-public.json
+    volumes:
+      - type: bind
+        source: ${ZWEB_OBSERVER_JWK_FILE:?Provide an absolute path to the observer public JWK}
+        target: /run/observer-public.json
+        read_only: true
+        bind:
+          create_host_path: false

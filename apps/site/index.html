@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#060706">
+<meta name="referrer" content="no-referrer">
+<meta name="description" content="Zweb brings the privacy principles of Zcash to your identity, credentials and files. Prove what matters. Keep the rest private.">
+<meta property="og:title" content="Zweb — Prove more. Reveal less.">
+<meta property="og:description" content="A private web for people and their agents.">
+<meta property="og:image" content="https://dmidnight.github.io/zweb/portrait.png">
+<meta property="og:type" content="website">
+<link rel="icon" href="./mark.svg" type="image/svg+xml">
+<link rel="preload" href="./fonts/manrope.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="./fonts/ibm-plex-mono.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="./style.css">
+<title>Zweb — Prove more. Reveal less.</title>
+<script type="module" src="./app.js"></script>
+</head>
+<body id="top">
+<a class="skip" href="#intro">Skip navigation</a>
+<svg xmlns="http://www.w3.org/2000/svg" class="defs" aria-hidden="true">
+<symbol id="arrow" viewBox="0 0 24 24"><path d="M3 12h17m-7-7 7 7-7 7"/></symbol>
+<symbol id="external" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
+<symbol id="play" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M7 4 21 12 7 20z"/></symbol>
+<symbol id="close" viewBox="0 0 24 24"><path d="M5 5l14 14M19 5 5 19"/></symbol>
+</svg>
+<header><div class="wrap bar">
+<a href="#top" class="logo"><img src="./mark.svg" width="40" height="37" alt="">Zweb</a>
+<nav id="nav" aria-label="Main"><a href="#how">How it works</a><a href="#network">Network</a><a href="#origins">Origins</a><a href="https://github.com/dmidnight/zweb/tree/main/docs">Docs <svg><use href="#external"/></svg></a></nav>
+<a class="start" href="#start">Get started <svg><use href="#arrow"/></svg></a>
+<button id="menu" aria-label="Toggle navigation" aria-expanded="false" aria-controls="nav"><i></i><i></i></button>
+</div></header>
+<main>
+<section id="intro" class="hero">
+<div class="wrap intro">
+<div class="portrait" aria-hidden="true"><img src="./portrait.png" fetchpriority="high" alt="" width="1536" height="1024"><div class="scan"></div></div>
+<div class="heroText">
+<div class="label eyebrow"><b></b> Privacy by design</div>
+<h1>Prove more.<br><em>Reveal less.</em></h1>
+<p>Zweb brings the privacy of Zcash to your digital life. Verify your identity, share credentials and pay privately, on your terms.</p>
+<div class="actions"><a href="#how" class="primary">Explore Zweb <svg><use href="#arrow"/></svg></a>
+<button data-film class="watch"><span><svg><use href="#play"/></svg></span>Watch film <small>00:30</small></button></div>
+</div>
+<div class="footline"><a href="#how" class="label"><svg><use href="#arrow"/></svg> Scroll to explore</a>
+<div class="label registration" aria-hidden="true"><span>+</span> FIG. 01 &nbsp; / &nbsp; PRIVATE IDENTITY <span>+</span></div></div>
+</div>
+</section>
+<section id="how" class="wrap part">
+<div class="label number">01 &nbsp; / &nbsp; Zero-knowledge proofs</div>
+<div class="split"><div>
+<h2>Keep your<br>birthday <em>yours.</em></h2>
+<p class="lead">A site asks if you’re 18. Your wallet can prove the answer using a credential from an issuer the site trusts. Your name, birth date and ID number stay on your device.</p>
+<button class="more" data-film><svg><use href="#play"/></svg> Watch the 30-second film</button>
+</div>
+<div class="demo">
+<div class="label cap"><span>Age check</span><span>Illustration</span></div>
+<div class="switch" aria-label="Compare disclosures" role="group"><button aria-pressed="false" data-view="id">Share an ID</button><button data-view="proof" aria-pressed="true">Share a proof</button></div>
+<div class="paper">
+<div class="label">What the website receives</div>
+<dl><div><dt>Full name</dt><dd>River Chen</dd></div><div><dt>Date of birth</dt><dd>12 APR 1994</dd></div><div><dt>Document ID</dt><dd>DEMO-6702</dd></div></dl>
+<div class="result"><span>Age 18 or older</span><strong>✓ &nbsp;Yes</strong></div>
+</div>
+<p aria-live="polite" id="explanation">Only eligibility and proof information reach the verifier.</p>
+</div></div>
+</section>
+<section id="network" class="network"><div class="wrap part">
+<div class="label number">02 &nbsp; / &nbsp; The network</div>
+<h2>A web you can <em>own.</em></h2>
+<div class="features">
+<article><svg viewBox="0 0 100 80" class="art" aria-hidden="true" id="rings"></svg><h3>Take your identity with you</h3><p>Create an identity in your wallet. Rotate your keys without changing your identifier. Choose whether other people can discover it.</p><a href="https://github.com/dmidnight/zweb/blob/main/docs/wallet-identity.md">Identity guide <svg><use href="#external"/></svg></a></article>
+<article><svg viewBox="0 0 100 80" class="art" aria-hidden="true" id="stack"></svg><h3>Choose where your files live</h3><p>Encrypt files on your device. Run a storage node yourself, or lease space from someone else. Keep the keys to your files.</p><a href="https://github.com/dmidnight/zweb/blob/main/docs/dwn.md">Private storage <svg><use href="#external"/></svg></a></article>
+<article><svg viewBox="0 0 100 80" class="art" aria-hidden="true" id="waves"></svg><h3>Find a credential</h3><p>Search for issuers directly or let an agent find one within your price limit. Review the terms and pay with shielded ZEC when required.</p><a href="https://github.com/dmidnight/zweb/blob/main/docs/marketplace.md">Credential marketplace <svg><use href="#external"/></svg></a></article>
+</div></div></section>
+<section id="origins" class="wrap part">
+<div class="label number">03 &nbsp; / &nbsp; Origins</div>
+<div class="split"><h2>From private<br>money to a<br><em>private web.</em></h2>
+<div class="story"><p><a href="https://z.cash/">Zcash</a> showed that a network can verify a payment while keeping its details private. Zweb applies that principle to another everyday question. What do you actually need to know about me?</p>
+<p>We stand on the shoulders of giants. Thank you to the <a href="https://github.com/decentralized-identity/web5-js">Web5 team</a> and the <a href="https://identity.foundation/">Decentralized Identity Foundation</a> (DIF) community for pioneering portable identity, credentials and personal data nodes.</p>
+<p>We’re taking a different path with private proofs, peer-to-peer discovery and shielded payments for services. Zweb is an independent project.</p>
+</div></div></section>
+<section id="start"><div class="wrap part">
+<div class="label number">04 &nbsp; / &nbsp; Get started</div>
+<h2>Run Zweb <em>yourself.</em></h2>
+<p class="lead">Start a local wallet with Docker Compose. You can create a passkey, explore credentials and host your own node without buying ZEC.</p>
+<div class="terminal"><pre><code id="commands">git clone https://github.com/dmidnight/zweb.git
+cd zweb
+docker compose -f compose.yaml -f compose.node.yaml up --build</code></pre><button id="copy">Copy</button></div>
+<p>Once the services are ready, open <a href="http://localhost:4180/">localhost:4180</a>. This experimental release is for evaluation. Use test data and keep real funds out of unaudited vaults.</p>
+<a class="primary" href="https://github.com/dmidnight/zweb">View on GitHub <svg><use href="#external"/></svg></a>
+</div></section>
+</main>
+<footer><div class="wrap bar"><a href="#top" class="logo"><img src="./mark.svg" alt="" width="40" height="37">Zweb</a><a href="https://github.com/dmidnight/zweb/tree/main/docs">Documentation</a><a href="https://github.com/dmidnight/zweb/issues">Feedback</a><a href="#top" class="label">Back to top <svg><use href="#arrow"/></svg></a></div></footer>
+<dialog id="film" aria-label="Zweb short film"><div class="cap"><span class="label">Zweb &nbsp; / &nbsp; Prove more. Reveal less.</span><button aria-label="Close film"><svg><use href="#close"/></svg></button></div>
+<video controls preload="none" playsinline poster="./film/poster.webp" src="./film/zweb.mp4"><track label="English" kind="captions" srclang="en" src="./film/captions.vtt"></video>
+<a href="./film/zweb.mp4" download>Download film</a></dialog>
+</body></html>

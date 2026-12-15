@@ -1,0 +1,11 @@
+.kel{max-width:820px}
+.kel-intro{background:linear-gradient(130deg,#fff 55%,#f0fbf7);gap:14px}
+.kel-intro h2{font-size:22px;line-height:1.25;margin:0 0 9px}
+.kel-intro p{max-width:67ch;font-size:15px;line-height:1.6}
+.kel-intro .row:last-child{margin-top:6px}
+.kel .kel-inspect{padding-block:6px}
+.kel-inspect[open]{padding-bottom:18px}
+.kel select{display:block;width:100%;margin-top:6px}
+.kel-links{display:flex;gap:12px 20px;flex-wrap:wrap;font-size:13px}
+.kel .did-match svg{margin-right:5px}
+.kel details{min-width:0}

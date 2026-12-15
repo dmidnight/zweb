@@ -1,0 +1,468 @@
+// A lease is renewed only by a confirmed shielded payment. The node never
+// initiates a transfer and a renewal capability conveys no spending key.
+use crate::{common::*, zebra};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use std::env;
+use subtle::ConstantTimeEq;
+
+const DAY: i64 = 86_400_000;
+const MAX: i64 = 9_007_199_254_740_991;
+
+fn setting(key: &str, default: i64) -> i64 {
+    env::var(key).map_or(default, |s| {
+        s.parse()
+            .ok()
+            .filter(|v| (0..=MAX).contains(v))
+            .unwrap_or(0)
+    })
+}
+fn free() -> i64 {
+    setting("ZWEB_FREE_BYTES", 10_485_760)
+}
+fn supported(pool: &str) -> bool {
+    pool == "ironwood"
+}
+fn plan() -> Result<V> {
+    let days = setting("ZWEB_LEASE_DAYS", 30);
+    let bytes = setting("ZWEB_LEASE_BYTES", 104_857_600);
+    let price = setting("ZWEB_LEASE_ZATS", 0);
+    let pool = env::var("ZWEB_LEASE_POOL").unwrap_or_else(|_| "ironwood".into());
+    let config = zebra::lease_config()?;
+    check(
+        supported(&pool)
+            && !config.is_null()
+            && bytes > free()
+            && (1..=365).contains(&days)
+            && (1..=2_100_000_000_000_000).contains(&price),
+        503,
+        "Storage leases are unavailable.",
+    )?;
+    Ok(
+        json!({"bytes":bytes,"days":days,"amount":price.to_string(),"confirmations":config["confirmations"],"pool":pool}),
+    )
+}
+fn active(state: &V, time: i64) -> bool {
+    parse_time(&state["expiresAt"]) > time
+}
+pub fn quota(db: &V, user: &str) -> i64 {
+    let s = &db["leases"][user];
+    if active(s, millis()) {
+        num(&s["bytes"]).max(free())
+    } else {
+        free()
+    }
+}
+fn open<'a>(db: &'a V, user: &str) -> Option<&'a V> {
+    arr(&db["leaseOrders"]).iter().rev().find(|row| {
+        let o = &row["order"];
+        row["owner"] == user
+            && (o["status"] == "pending"
+                || o["status"] == "open" && parse_time(&o["expiresAt"]) > millis())
+    })
+}
+// A wallet may have sent funds just before expiry and lost its connection.
+// Only the holder can reconcile the most recent expired invoice, and only
+// while no new invoice has superseded it. Do not ask them to send again.
+fn expired<'a>(db: &'a V, user: &str) -> Option<&'a V> {
+    let row = arr(&db["leaseOrders"])
+        .iter()
+        .rev()
+        .find(|row| row["owner"] == user)?;
+    let o = &row["order"];
+    (o["status"] == "open" && parse_time(&o["expiresAt"]) <= millis()).then_some(o)
+}
+pub fn view(db: &V, user: &str) -> V {
+    let s = &db["leases"][user];
+    let g = &s["grant"];
+    let enabled = parse_time(&g["expiresAt"]) > millis() && num(&g["remaining"]) > 0;
+    json!({"freeBytes":free(),"quotaBytes":quota(db,user),"active":active(s,millis()),"expiresAt":s["expiresAt"],"plan":plan().ok(),
+    "expiredOrder":expired(db,user),"order":open(db,user).map(|r|&r["order"]),"lastReceipt":s["lastReceipt"],
+    "renewal":enabled.then(||json!({"remaining":g["remaining"],"expiresAt":g["expiresAt"],"amount":g["plan"]["amount"]}))})
+}
+fn grant(r: &Request) -> Result<V> {
+    let plan = plan()?;
+    let cycles = num(&r.input["cycles"]);
+    require(
+        (1..=12).contains(&cycles) && r.input == json!({"cycles":cycles,"plan":plan}),
+        "Approve the current plan and 1 to 12 periods.",
+    )?;
+    let raw = token(32);
+    let expires = iso(millis() + (cycles + 1) * num(&plan["days"]) * DAY);
+    r.store.update(|db|{
+        let proof=r.authorize(db)?;
+        db["leases"][text(&r.user["id"])]["grant"]=json!({"digest":hash(&json!(raw)),"plan":plan,"remaining":cycles,"expiresAt":expires,"origin":r.origin,"proof":proof});
+        Ok(json!({"token":raw,"renewUrl":format!("{}/api/lease/renew",r.origin),"expiresAt":expires,"plan":plan,"cycles":cycles}))
+    })
+}
+fn identity(db: &V, r: &Request) -> Result<(String, V)> {
+    if r.header("authorization").is_empty() {
+        let u = r.check_user(db)?;
+        return Ok((text(&u["id"]).into(), V::Null));
+    }
+    let raw = r
+        .header("authorization")
+        .strip_prefix("Bearer ")
+        .unwrap_or("");
+    let digest = hash(&json!(raw));
+    if raw.len() == 43 {
+        for (owner, s) in db["leases"].as_object().into_iter().flatten() {
+            let g = &s["grant"];
+            if bool::from(text(&g["digest"]).as_bytes().ct_eq(digest.as_bytes()))
+                && g["origin"] == r.origin
+                && parse_time(&g["expiresAt"]) > millis()
+            {
+                return Ok((owner.clone(), json!(digest)));
+            }
+        }
+    }
+    Err(err(403, "Invalid or expired renewal capability."))
+}
+fn due(s: &V, plan: &V, time: i64) -> bool {
+    let g = &s["grant"];
+    parse_time(&s["expiresAt"]) <= time + num(&plan["days"]) * DAY / 5
+        && num(&g["remaining"]) > 0
+        && g["plan"] == *plan
+}
+fn order(r: &Request) -> Result<V> {
+    let terms = plan()?;
+    let validate = |db: &mut V| -> Result<(String, V, V)> {
+        let (owner, agent) = identity(db, r)?;
+        let proof = if agent.is_null() {
+            require(
+                r.path == "/api/lease/order" && r.input == json!({"plan":terms}),
+                "Approve the current lease terms.",
+            )?;
+            r.authorize(db)?
+        } else {
+            check(
+                r.path == "/api/lease/renew" && due(&db["leases"][&owner], &terms, millis()),
+                409,
+                "Renewal not due, terms changed or grant exhausted.",
+            )?;
+            V::Null
+        };
+        let s = &db["leases"][&owner];
+        check(
+            !active(s, millis()) || s["bytes"] == terms["bytes"],
+            409,
+            "Capacity changed. Wait for the current lease to expire.",
+        )?;
+        Ok((owner, agent, proof))
+    };
+    let existing = |db: &V, owner: &str, agent: &V| -> Result<Option<V>> {
+        if let Some(row) = open(db, owner) {
+            check(
+                row["plan"] == terms
+                    && (agent.is_null() || row["grant"] == *agent)
+                    && row["origin"] == r.origin,
+                409,
+                "Resolve the previous invoice first.",
+            )?;
+            return Ok(Some(json!({"order":row["order"]})));
+        }
+        Ok(None)
+    };
+    let mut snapshot = r.store.read()?;
+    let (owner, agent, _) = validate(&mut snapshot)?;
+    if existing(&snapshot, &owner, &agent)?.is_some() {
+        return r.store.update(|db| {
+            let (owner, agent, _) = validate(db)?;
+            existing(db, &owner, &agent)?.ok_or_else(|| err(409, "Lease changed."))
+        });
+    }
+    let nonce = hex::encode(rand::random::<[u8; 32]>());
+    let height = zebra::chain_tip()? + 1;
+    let receiver = zebra::address(&nonce[..22])?;
+    let id = uuid();
+    let config = zebra::lease_config()?;
+    let url = format!("{}/api/lease/pay/{id}", r.origin);
+    let mut required = zebra::quote(&url, &config, &receiver, height, &nonce)?;
+    required["resource"]["description"] = json!("DWN storage lease");
+    required["accepts"][0]["extra"]["lease"] = terms.clone();
+    r.store.update(|db|{
+        let (owner,agent,proof)=validate(db)?;
+        if let Some(old)=existing(db,&owner,&agent)?{return Ok(old)}
+        zebra::unused_receiver(db,&receiver)?;
+        let invoice=json!({"id":id,"required":required,"expiresAt":iso(millis()+900_000),"status":"open"});
+        push(&mut db["leaseOrders"],json!({"owner":owner,"order":invoice,"origin":r.origin,"plan":terms,"proof":proof,"grant":agent}));
+        Ok(json!({"order":invoice}))
+    })
+}
+fn lookup(db: &V, r: &Request, id: &str) -> Result<usize> {
+    let (owner, agent) = identity(db, r)?;
+    arr(&db["leaseOrders"])
+        .iter()
+        .position(|row| {
+            row["owner"] == owner
+                && row["order"]["id"] == id
+                && row["origin"] == r.origin
+                && (agent.is_null() || row["grant"] == agent)
+        })
+        .ok_or_else(|| err(404, "Unknown lease invoice."))
+}
+fn valid_tx(tx: &str) -> bool {
+    tx.len() == 64
+        && tx
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+fn unique(db: &V, i: usize, tx: &str) -> Result<()> {
+    require(valid_tx(tx), "Invalid Zcash transaction ID.")?;
+    check(
+        !arr(&db["leaseOrders"]).iter().enumerate().any(|(j, row)| {
+            j != i && row["order"]["status"] == "paid" && row["order"]["transaction"] == tx
+        }),
+        409,
+        "Transaction already submitted.",
+    )
+}
+fn correct(r: &Request) -> Result<V> {
+    r.store.update(|db| {
+        let proof = r.authorize(db)?;
+        let i = lookup(db, r, text(&r.input["id"]))?;
+        let owner = text(&r.user["id"]);
+        check(
+            db["leaseOrders"][i]["order"]["status"] == "pending"
+                || expired(db, owner).is_some_and(|o| o["id"] == r.input["id"]),
+            409,
+            "No pending transaction.",
+        )?;
+        let tx = text(&r.input["transaction"]);
+        unique(db, i, tx)?;
+        db["leaseOrders"][i]["order"]["transaction"] = json!(tx);
+        db["leaseOrders"][i]["order"]["status"] = json!("pending");
+        db["leaseOrders"][i]["correction"] = proof;
+        Ok(json!({"order":db["leaseOrders"][i]["order"]}))
+    })
+}
+fn settle(db: &mut V, i: usize, tx: &str, mut receipt: V, time: i64) -> Result<V> {
+    let row = db["leaseOrders"][i].clone();
+    let order = &row["order"];
+    if order["status"] == "paid" {
+        return Ok(order["receipt"].clone());
+    }
+    let terms = &row["plan"];
+    check(
+        order["status"] == "pending"
+            && order["transaction"] == tx
+            && receipt["success"] == true
+            && receipt["transaction"] == tx
+            && receipt["network"] == "zcash:mainnet"
+            && receipt["amount"] == terms["amount"]
+            && num(&receipt["height"])
+                >= num(&order["required"]["accepts"][0]["extra"]["minHeight"])
+            && num(&receipt["confirmations"]) >= num(&terms["confirmations"])
+            && valid_tx(text(&receipt["blockHash"])),
+        409,
+        "Unverified settlement.",
+    )?;
+    unique(db, i, tx)?;
+    zebra::unredeemed(db, tx)?;
+    let start = parse_time(&db["leases"][text(&row["owner"])]["expiresAt"]).max(time);
+    let end = iso(start + DAY * num(&terms["days"]));
+    receipt["startsAt"] = json!(iso(start));
+    receipt["expiresAt"] = json!(end);
+    receipt["invoice"] = order["id"].clone();
+    receipt["bytes"] = terms["bytes"].clone();
+    let s = &mut db["leases"][text(&row["owner"])];
+    s["expiresAt"] = json!(end);
+    s["bytes"] = terms["bytes"].clone();
+    s["lastReceipt"] = receipt.clone();
+    if !row["grant"].is_null() && s["grant"]["digest"] == row["grant"] {
+        let remaining = num(&s["grant"]["remaining"]);
+        check(remaining > 0, 409, "Renewal grant exhausted.")?;
+        s["grant"]["remaining"] = json!(remaining - 1);
+    }
+    db["leaseOrders"][i]["order"]["status"] = json!("paid");
+    db["leaseOrders"][i]["order"]["receipt"] = receipt.clone();
+    Ok(receipt)
+}
+fn paid(r: &mut Request, receipt: &V) -> Result<V> {
+    r.set_header("payment-response", &STANDARD.encode(receipt.to_string()))?;
+    Ok(json!({"status":"paid","receipt":receipt}))
+}
+fn pay(r: &mut Request, id: &str) -> Result<V> {
+    let db = r.store.read()?;
+    let idx = lookup(&db, r, id)?;
+    let row = &db["leaseOrders"][idx];
+    let order = &row["order"];
+    if order["status"] == "paid" {
+        return paid(r, &order["receipt"]);
+    }
+    let required = &order["required"];
+    check(
+        supported(text(&row["plan"]["pool"]))
+            && required["resource"]["url"] == format!("{}{}", r.origin, r.path),
+        409,
+        "Unsupported settlement profile.",
+    )?;
+    let raw = r.header("payment-signature");
+    if raw.is_empty() && r.input["payment"].is_null() && order["status"] == "open" {
+        check(
+            parse_time(&order["expiresAt"]) > millis(),
+            410,
+            "Quote expired.",
+        )?;
+        r.status = 402;
+        r.set_header("payment-required", &STANDARD.encode(required.to_string()))?;
+        return Ok(required.clone());
+    }
+    let tx = if raw.is_empty() && r.input["payment"].is_null() {
+        text(&order["transaction"]).to_owned()
+    } else {
+        let p: V = if raw.is_empty() {
+            r.input["payment"].clone()
+        } else {
+            require(
+                raw.len() <= 16384 && r.input["payment"].is_null(),
+                "Invalid payment header.",
+            )?;
+            STANDARD
+                .decode(raw)
+                .ok()
+                .and_then(|x| serde_json::from_slice(&x).ok())
+                .ok_or_else(|| err(422, "Malformed x402 payment."))?
+        };
+        let tx = text(&p["payload"]["transaction"]);
+        require(
+            valid_tx(tx)
+                && p == json!({"x402Version":2,"resource":required["resource"],"accepted":required["accepts"][0],"payload":{"transaction":tx}}),
+            "Payment terms mismatch.",
+        )?;
+        tx.to_owned()
+    };
+    r.store.update(|db| {
+        let i = lookup(db, r, id)?;
+        unique(db, i, &tx)?;
+        let o = &mut db["leaseOrders"][i]["order"];
+        if o["status"] == "open" {
+            check(
+                parse_time(&o["expiresAt"]) > millis(),
+                410,
+                "Quote expired.",
+            )?;
+            o["transaction"] = json!(tx);
+            o["status"] = json!("pending");
+        }
+        check(
+            o["transaction"] == tx,
+            409,
+            "A different transaction is pending.",
+        )
+    })?;
+    let Ok(receipt) = zebra::verify_settlement(required, &tx) else {
+        r.status = 202;
+        return Ok(json!({"status":"pending"}));
+    };
+    let result = r.store.update(|db| {
+        let i = lookup(db, r, id)?;
+        settle(db, i, &tx, receipt, millis())
+    })?;
+    paid(r, &result)
+}
+pub fn handle(r: &mut Request) -> Result<V> {
+    let path = r.path.clone();
+    // A passkey on an unrelated account must never elevate an agent grant
+    // to holder-only reconciliation or amendment rights.
+    check(
+        r.header("authorization").is_empty()
+            || path == "/api/lease/renew"
+            || path.starts_with("/api/lease/pay/"),
+        403,
+        "This operation requires the holder session alone.",
+    )?;
+    match path.as_str() {
+        "/api/lease/status" => {
+            let db = r.store.read()?;
+            let u = r.check_user(&db)?;
+            Ok(view(&db, text(&u["id"])))
+        }
+        "/api/lease/order" | "/api/lease/renew" => order(r),
+        "/api/lease/grant" => grant(r),
+        "/api/lease/revoke" => r.store.update(|db| {
+            r.authorize(db)?;
+            db["leases"][text(&r.user["id"])]["grant"] = V::Null;
+            Ok(json!({"revoked":true}))
+        }),
+        "/api/lease/correct" => correct(r),
+        _ => pay(
+            r,
+            path.strip_prefix("/api/lease/pay/")
+                .ok_or_else(|| err(404, "Unknown lease route."))?,
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn plan_fixture() -> V {
+        json!({"days":30,"amount":"200","bytes":100_000_000,"pool":"ironwood","confirmations":10})
+    }
+    fn pending(id: &str, tx: &str) -> V {
+        json!({"owner":"u","grant":"g","plan":plan_fixture(),"order":{"id":id,"transaction":tx,"status":"pending","required":{"accepts":[{"extra":{"minHeight":3_700_000}}]}}})
+    }
+    fn receipt(tx: &str) -> V {
+        json!({"success":true,"transaction":tx,"network":"zcash:mainnet","amount":"200","height":3_700_001,"blockHash":"ac".repeat(32),"confirmations":10})
+    }
+    #[test]
+    fn expired_quotes_only_reconcilable_by_latest_owner() {
+        let mut db = json!({"leaseOrders":[{"owner":"alice","order":{"id":"a","status":"open","expiresAt":iso(millis()-1)}}]});
+        assert!(open(&db, "alice").is_none());
+        assert!(expired(&db, "bob").is_none());
+        assert_eq!(expired(&db, "alice").unwrap()["id"], "a");
+        push(
+            &mut db["leaseOrders"],
+            json!({"owner":"alice","order":{"id":"b","status":"open","expiresAt":iso(millis()+900000)}}),
+        );
+        assert!(expired(&db, "alice").is_none());
+        assert_eq!(open(&db, "alice").unwrap()["order"]["id"], "b");
+    }
+    #[test]
+    fn repeating_periods_and_replays() -> Result<()> {
+        let t = millis();
+        let a = "aa".repeat(32);
+        let b = "bb".repeat(32);
+        let c = "cc".repeat(32);
+        let mut db = json!({"leases":{"u":{"grant":{"digest":"g","remaining":3,"plan":plan_fixture()}}},"leaseOrders":[pending("a",&a),pending("b",&b),pending("c",&c)]});
+        let first = settle(&mut db, 0, &a, receipt(&a), t)?;
+        assert_eq!(settle(&mut db, 0, &a, receipt(&a), t + DAY)?, first);
+        assert_eq!(db["leases"]["u"]["grant"]["remaining"], 2);
+        assert_eq!(unique(&db, 1, &a).unwrap_err().status, 409);
+        assert!(!due(&db["leases"]["u"], &plan_fixture(), t + 23 * DAY));
+        assert!(due(&db["leases"]["u"], &plan_fixture(), t + 24 * DAY));
+        assert!(!due(
+            &db["leases"]["u"],
+            &merge(&plan_fixture(), &json!({"days":1})),
+            t + 31 * DAY
+        ));
+        let early = settle(&mut db, 1, &b, receipt(&b), t + 25 * DAY)?;
+        assert_eq!(early["startsAt"], first["expiresAt"]);
+        assert_eq!(early["expiresAt"], iso(t + 60 * DAY));
+        assert!(!active(&db["leases"]["u"], t + 60 * DAY));
+        let late = settle(&mut db, 2, &c, receipt(&c), t + 75 * DAY)?;
+        assert_eq!(late["startsAt"], iso(t + 75 * DAY));
+        assert_eq!(late["expiresAt"], iso(t + 105 * DAY));
+        assert!(!due(&db["leases"]["u"], &plan_fixture(), t + 110 * DAY));
+        assert_eq!(db["leases"]["u"]["grant"]["remaining"], 0);
+        Ok(())
+    }
+    #[test]
+    fn incorrect_receipts_never_credit() {
+        let tx = "34".repeat(32);
+        let mut db = json!({"leaseOrders":[pending("a",&tx)]});
+        let before = db.clone();
+        for patch in [
+            json!({"height":1}),
+            json!({"amount":"20"}),
+            json!({"confirmations":9}),
+            json!({"transaction":"33".repeat(32)}),
+            json!({"success":false}),
+            json!({"network":"zcash:testnet"}),
+        ] {
+            assert!(settle(&mut db, 0, &tx, merge(&receipt(&tx), &patch), millis()).is_err());
+            assert_eq!(db, before);
+        }
+        assert!(supported("ironwood") && !supported("tachyon") && !supported("transparent"));
+    }
+}

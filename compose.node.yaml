@@ -1,0 +1,18 @@
+# The P2P transport has its own ports. Wallet and tenant HTTP stay on loopback.
+services:
+  web:
+    environment:
+      ZWEB_NETWORK: "1"
+      ZWEB_MODE: "${ZWEB_MODE:-auto}"
+      ZWEB_OVERLAY: "${ZWEB_OVERLAY:-main}"
+      ZWEB_LISTEN: "/ip4/0.0.0.0/tcp/4001,/ip4/0.0.0.0/udp/4001/quic-v1"
+      ZWEB_EXTERNAL: "${ZWEB_EXTERNAL:-}"
+      ZWEB_BOOTSTRAP: "${ZWEB_BOOTSTRAP:-}"
+      ZWEB_MDNS: "${ZWEB_MDNS:-0}"
+      ZWEB_REPLICATE: "${ZWEB_REPLICATE:-0}"
+      ZWEB_REFRESH_SECS: "${ZWEB_REFRESH_SECS:-300}"
+      ZWEB_MAX_REPLICAS: "${ZWEB_MAX_REPLICAS:-256}"
+      ZWEB_UPLOAD_LIMIT: "${ZWEB_UPLOAD_LIMIT:-16777216}"
+    ports:
+      - "${ZWEB_BIND_IP:-127.0.0.1}:${ZWEB_PORT:-4001}:4001/tcp"
+      - "${ZWEB_BIND_IP:-127.0.0.1}:${ZWEB_PORT:-4001}:4001/udp"

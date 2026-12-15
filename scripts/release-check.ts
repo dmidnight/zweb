@@ -1,0 +1,68 @@
+// Qualification runs in private test environments. Only digests and timings
+// belong in distributable reports. Full logs remain local.
+import {mkdirSync,writeFileSync,readFileSync} from 'node:fs'
+import {resolve} from 'node:path'
+
+const release=Bun.argv.includes('--release')
+const root=resolve(import.meta.dir,'..')
+const env:Record<string,string|undefined>={...Bun.env}
+for(const key in env)if(/^(ZWEB_|WEB5_|X402_|PG|DATABASE_URL|DATA_DIR|OLLAMA_|COMPOSE_|ZEC_|ZEBRA_|CARGO_TARGET_DIR)/.test(key))delete env[key]
+const out=resolve(root,'.local/qualification')
+mkdirSync(out,{mode:0o700,recursive:true})
+const sha=(bytes:Uint8Array|string)=>new Bun.CryptoHasher('sha256').update(bytes).digest('hex')
+const crates=['backend','apps/orchard','apps/audit','crates/treasury-wallet','crates/treasury','crates/treasury-observer']
+const locks=['bun.lock','crates/identity/Cargo.lock','crates/discovery/Cargo.lock','crates/proofs/Cargo.lock',...crates.map(dir=>dir+'/Cargo.lock')]
+type Check={name:string,exit:number,durationMs:number,logDigest:string}
+const report={release,started:new Date(),platform:process.platform,bun:Bun.version,
+ locks:locks.map(name=>({name,sha256:sha(readFileSync(resolve(root,name)))})),checks:[] as Check[],passed:false}
+const save=()=>writeFileSync(resolve(out,'report.json'),JSON.stringify(report,null,2)+'\n',{mode:0o600})
+function run(name:string,...cmd:string[]){
+ const start=Date.now()
+ console.log('Running',name)
+ const r=Bun.spawnSync(cmd,{cwd:root,env,stdin:'ignore',timeout:1800000})
+ const log=Buffer.concat([r.stdout,r.stderr])
+ writeFileSync(resolve(out,name+'.log'),log,{mode:0o600})
+ report.checks.push({name,exit:r.exitCode,durationMs:Date.now()-start,logDigest:sha(log)})
+ save()
+ if(!r.success)throw Error(name+' failed. See '+resolve(out,name+'.log'))
+ console.log('Passed',name)
+}
+const bun=(name:string,...args:string[])=>run(name,process.execPath,'--no-env-file',...args)
+save()
+bun('build','run','build')
+bun('types','run','typecheck')
+for(const dir of crates){
+ const args=['--locked','--manifest-path',dir+'/Cargo.toml']
+ run('test-'+dir.split('/').at(-1),'cargo','+1.96.0','test',...args,
+    ...(dir==='crates/treasury-wallet'?['--features','fixture']:[]),
+    ...(release&&dir.startsWith('crates/treasury')?['--release']:[]))
+ run('build-'+dir.split('/').at(-1),'cargo','+1.96.0','build','--bins',...(release?['--release']:[]),...args)
+}
+run('identity-core','cargo','+1.96.0','test','--locked','--manifest-path','crates/identity/Cargo.toml')
+run('proofs-native','cargo','+1.96.0','test','--locked','--release','--manifest-path','crates/proofs/Cargo.toml')
+run('proofs-cli','cargo','+1.96.0','build','--locked','--release','--manifest-path','crates/proofs/Cargo.toml')
+bun('suite','run','test')
+bun('audit-vectors','run','test:audit')
+bun('runtime','scripts/fingerprint.ts','--check')
+bun('constraints','run','check:formal')
+bun('wallet','scripts/e2e.ts')
+run('mesh','cargo','+1.96.0','test','--locked','--manifest-path','crates/discovery/Cargo.toml')
+bun('portable','scripts/portable-e2e.ts')
+bun('storage','scripts/storage-e2e.ts')
+bun('lease','scripts/lease-e2e.ts')
+bun('marketplace','scripts/market-e2e.ts')
+bun('market-age','scripts/market-age-e2e.ts')
+bun('private-proof','scripts/proofs-e2e.ts')
+bun('keyboard','scripts/accessibility.ts')
+bun('peer-ui','apps/console/federation.e2e.ts')
+bun('orchard','run','test:orchard')
+bun('database-role','scripts/db-role-test.ts')
+bun('three-domains','scripts/decisive.ts','--race','--reserve',...(release?['--optimized']:[]))
+bun('fourth-domain','scripts/fourth-catalog.ts')
+bun('founding','scripts/founding-e2e.ts','--compose')
+bun('failover','scripts/ha.ts')
+bun('restore','scripts/recovery-pg-test.ts')
+if(release)bun('manifest','scripts/attest.ts','build')
+report.passed=true
+save()
+console.log('Qualification passed. Retain private logs at',out)

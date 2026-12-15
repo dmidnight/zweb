@@ -1,0 +1,317 @@
+//! A relay serves only authenticated event histories. Compare signed event bodies
+//! rather than signature bytes: a second signature is not a different branch.
+use serde_json::{json, Value};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, File},
+    io::Write,
+    path::PathBuf,
+};
+
+type Histories = BTreeMap<String, Value>;
+
+pub(crate) struct Cache {
+    dir: PathBuf,
+    max: usize,
+    local: Histories,
+    copies: Histories,
+    conflicts: BTreeSet<String>,
+}
+
+fn events(bundle: &Value) -> &[Value] {
+    bundle["events"].as_array().expect("verified events")
+}
+
+fn compatible(a: &Value, b: &Value) -> bool {
+    events(a)
+        .iter()
+        .zip(events(b))
+        .all(|(l, r)| l["raw"] == r["raw"])
+}
+
+fn pinned(bundle: &Value, head: &str) -> bool {
+    events(bundle).iter().any(|e| {
+        let body: Value = serde_json::from_str(e["raw"].as_str().unwrap()).unwrap();
+        body["d"] == head
+    })
+}
+
+fn io(e: std::io::Error) -> String {
+    format!("Replica storage: {e}")
+}
+
+impl Cache {
+    pub(crate) fn open(dir: PathBuf, max: usize) -> Result<Self, String> {
+        let dir = dir.join("kel-replicas");
+        fs::create_dir_all(&dir).map_err(io)?;
+        let mut this = Self {
+            dir,
+            max,
+            local: Histories::new(),
+            copies: Histories::new(),
+            conflicts: BTreeSet::new(),
+        };
+        for file in fs::read_dir(&this.dir).map_err(io)? {
+            let file = file.map_err(io)?;
+            if file.path().extension().is_none_or(|e| e != "json") {
+                continue;
+            }
+            if !file.file_type().map_err(io)?.is_file()
+                || file.metadata().map_err(io)?.len() > 2 * 1024 * 1024
+            {
+                return Err("Invalid replica file".into());
+            }
+            let mut rows: Vec<Value> = serde_json::from_slice(&fs::read(file.path()).map_err(io)?)
+                .map_err(|_| "Invalid replica file")?;
+            if !(1..=2).contains(&rows.len()) {
+                return Err("Invalid replica file".into());
+            }
+            for row in &rows {
+                web5_identity::verify(row)?;
+                if this.path(row["did"].as_str().unwrap()) != file.path() {
+                    return Err("Replica identifier mismatch".into());
+                }
+            }
+            let did = rows[0]["did"].as_str().unwrap().to_owned();
+            if rows.len() == 2 {
+                if compatible(&rows[0], &rows[1]) {
+                    return Err("Invalid fork evidence".into());
+                }
+                this.conflicts.insert(did);
+            } else if this.copies.len() < max {
+                this.copies.insert(did, rows.pop().unwrap());
+            }
+        }
+        Ok(this)
+    }
+
+    // Only called with a verified KERI prefix. Hex filenames avoid collisions
+    // between case-sensitive identifiers on case-insensitive filesystems.
+    fn path(&self, did: &str) -> PathBuf {
+        use sha2::{Digest, Sha256};
+        self.dir
+            .join(format!("{:x}.json", Sha256::digest(did.as_bytes())))
+    }
+
+    fn persist(&self, did: &str, rows: &[&Value]) -> Result<(), String> {
+        let path = self.path(did);
+        let temp = path.with_extension("pending");
+        let mut out = File::create(&temp).map_err(io)?;
+        let data = serde_json::to_vec(rows).map_err(|_| "Replica encoding failure")?;
+        out.write_all(&data).map_err(io)?;
+        out.sync_all().map_err(io)?;
+        fs::rename(temp, path).map_err(io)?;
+        File::open(&self.dir)
+            .and_then(|dir| dir.sync_all())
+            .map_err(io)
+    }
+
+    fn quarantine(&mut self, did: &str, a: &Value, b: &Value) -> Result<(), String> {
+        if self.get(did).is_some() || self.copies.len() + self.conflicts.len() < self.max {
+            self.conflicts.insert(did.to_owned());
+            self.copies.remove(did);
+            self.persist(did, &[a, b])?;
+        }
+        Err("conflicted".into())
+    }
+
+    pub(crate) fn sync(&mut self, bundles: Vec<Value>) -> Result<(), String> {
+        let mut updated = Histories::new();
+        for bundle in bundles {
+            let did = bundle["did"]
+                .as_str()
+                .ok_or("Missing published DID")?
+                .to_owned();
+            if self.conflicts.contains(&did) {
+                continue;
+            }
+            if self.local.get(&did) != Some(&bundle) {
+                web5_identity::verify(&bundle)?;
+            }
+            if let Some(prior) = self.get(&did) {
+                if !compatible(prior, &bundle) {
+                    let prior = prior.clone();
+                    self.quarantine(&did, &prior, &bundle)?;
+                } else if events(prior).len() > events(&bundle).len() {
+                    return Err("stale".into());
+                }
+            }
+            if updated.insert(did, bundle).is_some() {
+                return Err("Duplicate publication".into());
+            }
+        }
+        // Once this node is the publishing wallet, the wallet is the only
+        // source for this DID. Do not resurrect old replicas after withdrawal.
+        for did in updated.keys().filter(|d| !self.local.contains_key(*d)) {
+            let path = self.path(did);
+            // A late result, or a later lookup after restarting, must not
+            // re-enroll a withdrawn wallet publication in the public cache.
+            let marker = path.with_extension("owned");
+            if !marker.try_exists().map_err(io)? {
+                File::create_new(marker)
+                    .and_then(|file| file.sync_all())
+                    .map_err(io)?;
+            }
+            if path.try_exists().map_err(io)? {
+                fs::remove_file(path).map_err(io)?;
+            }
+        }
+        self.copies.retain(|did, _| !updated.contains_key(did));
+        self.local = updated;
+        Ok(())
+    }
+
+    pub(crate) fn get(&self, did: &str) -> Option<&Value> {
+        if self.conflicts.contains(did) {
+            return None;
+        }
+        self.local.get(did).or_else(|| self.copies.get(did))
+    }
+    pub(crate) fn dids(&self) -> Vec<String> {
+        self.local
+            .keys()
+            .chain(self.copies.keys())
+            .filter(|d| !self.conflicts.contains(*d))
+            .cloned()
+            .collect()
+    }
+    pub(crate) fn replicas(&self) -> Vec<String> {
+        self.copies.keys().cloned().collect()
+    }
+
+    pub(crate) fn select(
+        &mut self,
+        did: &str,
+        candidates: Vec<Value>,
+        pin: Option<String>,
+        replicate: bool,
+    ) -> Result<Value, String> {
+        if self.conflicts.contains(did) {
+            return Err("conflicted".into());
+        }
+        let mut best = self.get(did).cloned();
+        let mut providers = 0;
+        for candidate in candidates {
+            if candidate["did"] != did || web5_identity::verify(&candidate).is_err() {
+                continue;
+            }
+            providers += 1;
+            if let Some(prior) = &best {
+                if !compatible(prior, &candidate) {
+                    self.quarantine(did, prior, &candidate)?;
+                }
+                if events(prior).len() >= events(&candidate).len() {
+                    continue;
+                }
+            }
+            best = Some(candidate);
+        }
+        let bundle = best.ok_or("unavailable")?;
+        if pin.is_some_and(|p| !pinned(&bundle, &p)) {
+            return Err("stale".into());
+        }
+        if replicate
+            && !self.local.contains_key(did)
+            && (self.copies.contains_key(did)
+                || self.copies.len() + self.conflicts.len() < self.max)
+            && self.copies.get(did) != Some(&bundle)
+            && !self
+                .path(did)
+                .with_extension("owned")
+                .try_exists()
+                .map_err(io)?
+        {
+            self.persist(did, &[&bundle])?;
+            self.copies.insert(did.into(), bundle.clone());
+        }
+        let version = events(&bundle).len();
+        let event: Value =
+            serde_json::from_str(events(&bundle)[version - 1]["raw"].as_str().unwrap()).unwrap();
+        Ok(
+            json!({"bundle":bundle,"providers":providers,"head":event["d"],"version":version,"status":"self-certified","freshness":"unknown"}),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn temp() -> PathBuf {
+        std::env::temp_dir().join(format!("zweb-replicas-{}", libp2p::PeerId::random()))
+    }
+
+    fn fixture() -> (String, Value, Value) {
+        let second: Value =
+            serde_json::from_str(include_str!("../../identity/fixtures/keripy.json")).unwrap();
+        let mut first = second.clone();
+        first["events"].as_array_mut().unwrap().pop();
+        (first["did"].as_str().unwrap().into(), first, second)
+    }
+
+    #[test]
+    fn restart_pin_and_withdrawal() {
+        let dir = temp();
+        let (did, first, second) = fixture();
+        let mut cache = Cache::open(dir.clone(), 1).unwrap();
+        let pin = web5_identity::verify(&second).unwrap()["head"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(
+            cache
+                .select(&did, vec![first.clone()], Some(pin.clone()), true)
+                .unwrap_err(),
+            "stale"
+        );
+        assert!(cache.get(&did).is_none());
+        let result = cache
+            .select(
+                &did,
+                vec![Value::Null, second.clone(), first.clone()],
+                Some(pin),
+                true,
+            )
+            .unwrap();
+        assert_eq!(result["providers"], 2);
+        assert_eq!(result["version"], 2);
+        let mut cache = Cache::open(dir.clone(), 1).unwrap();
+        assert_eq!(
+            cache.select(&did, vec![first], None, true).unwrap()["bundle"],
+            second
+        );
+        cache.sync(vec![second.clone()]).unwrap();
+        assert!(cache.replicas().is_empty());
+        assert!(cache.sync(vec![Value::Null]).is_err());
+        assert_eq!(cache.get(&did), Some(&second));
+        cache.sync(vec![]).unwrap();
+        assert!(cache.dids().is_empty());
+        let mut cache = Cache::open(dir.clone(), 1).unwrap();
+        cache.select(&did, vec![second], None, true).unwrap();
+        assert!(cache.dids().is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn conflicting_successors_remain_quarantined() {
+        let dir = temp();
+        let (did, first, second) = fixture();
+        let mut cache = Cache::open(dir.clone(), 1).unwrap();
+        let mut point = [0x66; 32];
+        point[0] = 0x58;
+        let fork = web5_identity::rotate(&first, &[2; 32], &point).unwrap();
+        cache.sync(vec![second.clone()]).unwrap();
+        assert_eq!(
+            cache.select(&did, vec![fork], None, false).unwrap_err(),
+            "conflicted"
+        );
+        assert!(cache.get(&did).is_none());
+        let mut cache = Cache::open(dir.clone(), 1).unwrap();
+        cache.sync(vec![second.clone()]).unwrap();
+        assert!(cache.dids().is_empty());
+        assert_eq!(
+            cache.select(&did, vec![second], None, true).unwrap_err(),
+            "conflicted"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

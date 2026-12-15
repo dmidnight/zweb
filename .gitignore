@@ -1,0 +1,27 @@
+node_modules/
+.env*
+!.env.example
+.DS_Store
+coverage/
+dist/
+*.pem
+
+.local/
+*.tsbuildinfo
+
+# Private receiver material
+*.ivk
+*.uivk
+*.ufvk
+.cookie
+
+/crates/identity/target/
+/crates/discovery/target/
+
+# Local legacy artwork and private custody files
+/apps/desktop/Web5.icns
+*.fvk
+*.sk
+*.seed
+*.pczt
+*.key

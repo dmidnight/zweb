@@ -1,0 +1,19 @@
+.lease{max-width:840px;overflow-wrap:anywhere}
+.lease .card{padding:clamp(16px,3vw,24px)}
+.lease .row{flex-wrap:wrap}
+.lease h2 svg{color:var(--teal);margin-right:4px}
+.lease p,.lease small{color:#52637b;line-height:1.6}
+.lease label{display:grid;gap:6px;font-weight:500;min-width:0}
+.lease input{width:100%;font-size:16px;font-weight:400}
+.lease input[type=number]{width:112px}
+.lease-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:16px;background:#f4f8fa;border-radius:9px;padding:16px}
+.lease-grid strong{display:block;font-size:16px;font-weight:600}
+.lease-grid small{font-size:13px}
+.lease .on,.lease [role=status]{background:#e2f6ef;color:#075e51}
+.lease [role=alert],.lease [role=status],.lease .lease-caution{border-radius:8px;padding:12px}
+.lease [role=alert]{color:#922038;background:#fff0f2}
+.lease .lease-caution{color:#724610;background:#fff4da}
+.lease code,.lease pre{font:13px/1.55 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;background:#f4f7fa;border-radius:8px;padding:12px;user-select:all}
+.lease summary{font-weight:500;color:var(--teal)}
+.lease button+p{margin-top:9px}
+@media(max-width:540px){.lease .btn{min-height:42px}.lease-grid{gap:10px}}

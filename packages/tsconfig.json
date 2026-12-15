@@ -1,0 +1,6 @@
+{
+ "extends":"../apps/console/tsconfig.json",
+ "compilerOptions":{"target":"ES2024"},
+ "include":["**/*.ts"],
+ "exclude":["storage", "**/node_modules"]
+}

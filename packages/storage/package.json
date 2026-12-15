@@ -1,0 +1,6 @@
+{
+  "name": "@web5-local/storage",
+  "private": true,
+  "type": "module",
+  "version": "1.4.0"
+}

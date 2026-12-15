@@ -1,0 +1,67 @@
+# Explicit opt-in. Bring an independently maintained Zebra and an external
+# incoming viewing key. The base stack has no wallet or node dependencies.
+services:
+  orchard-init:
+    image: postgres:17-alpine
+    entrypoint: ["/bin/sh","-ec"]
+    network_mode: none
+    read_only: true
+    volumes:
+      - orchardipc:/orchard
+    command: ["chown 1000:1000 /orchard && chmod 0700 /orchard"]
+  orchard:
+    image: web5-orchard:local
+    build:
+      context: .
+      dockerfile: apps/orchard/Dockerfile
+    init: true
+    depends_on:
+      orchard-init:
+        condition: service_completed_successfully
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 48
+    restart: unless-stopped
+    environment:
+      WEB5_ORCHARD_SOCKET: /orchard/receiver.sock
+      WEB5_ORCHARD_IVK_FILE: /run/issuer.ivk
+    volumes:
+      - orchardipc:/orchard
+      - type: bind
+        source: ${WEB5_ORCHARD_IVK_FILE:?Supply an absolute path to the external Orchard incoming viewing key file}
+        target: /run/issuer.ivk
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD","web5-orchard","check"]
+      interval: 8s
+      timeout: 5s
+      retries: 4
+  web:
+    depends_on:
+      orchard:
+        condition: service_healthy
+    environment:
+      WEB5_ZEC_ZATS: "${WEB5_ZEC_ZATS:-}"
+      ZWEB_LISTING_ZATS: "${ZWEB_LISTING_ZATS:-}"
+      ZWEB_LEASE_ZATS: "${ZWEB_LEASE_ZATS:-}"
+      WEB5_ZEC_CONFIRMATIONS: "${WEB5_ZEC_CONFIRMATIONS:-10}"
+      WEB5_ORCHARD_SOCKET: /orchard/receiver.sock
+      WEB5_ZEBRA_RPC_URL: http://zebra:8232
+      WEB5_ZEBRA_COOKIE_FILE: /run/zebra-rpc/.cookie
+    networks: [default, zebra]
+    volumes:
+      - orchardipc:/orchard:ro
+      - zebracookie:/run/zebra-rpc:ro
+networks:
+  zebra:
+    external: true
+    name: ${WEB5_ZEBRA_NETWORK:-web-miner_default}
+volumes:
+  orchardipc:
+  zebracookie:
+    external: true
+    name: ${WEB5_ZEBRA_COOKIE_VOLUME:-web-miner_zebra-rpc}

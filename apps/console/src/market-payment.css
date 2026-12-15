@@ -1,0 +1,12 @@
+.market-payment{overflow-wrap:anywhere;padding:clamp(16px,3vw,22px);gap:12px}
+.market-payment .row{flex-wrap:wrap}
+.market-payment h3 svg{color:var(--teal);margin-right:4px}
+.market-payment .btn{text-decoration:none}
+.market-payment p,.market-payment small{color:#52637b;line-height:1.55}
+.market-payment label{font-weight:500}
+.market-payment input[name=transaction]{display:block;margin-top:6px;width:100%;font-size:16px;font-weight:400}
+.market-payment code{font:13px/1.55 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;background:#f4f7fa;border-radius:8px;padding:12px;user-select:all}
+.market-payment [role=alert],.market-payment [role=status],.market-payment .payment-warning{border-radius:8px;padding:12px}
+.market-payment [role=status]{background:#e2f6ef;color:#075e51}
+.market-payment [role=alert]{color:#922038;background:#fff0f2}
+.market-payment .payment-warning{color:#724610;background:#fff4da}

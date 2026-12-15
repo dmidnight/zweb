@@ -1,0 +1,62 @@
+{
+  "profile": "process/1",
+  "object": "release",
+  "objective": "Reduce elapsed time to a verified fix without increasing reopened defects.",
+  "actions": [
+    {
+      "id": "implement",
+      "role": "developer",
+      "kind": "agent",
+      "requires": [],
+      "independentOf": [],
+      "evidence": [
+        "candidate"
+      ]
+    },
+    {
+      "id": "test",
+      "role": "runner",
+      "kind": "system",
+      "requires": [
+        "implement"
+      ],
+      "independentOf": [
+        "implement"
+      ],
+      "evidence": [
+        "clean-build"
+      ]
+    },
+    {
+      "id": "review",
+      "role": "reviewer",
+      "kind": "agent",
+      "requires": [
+        "implement"
+      ],
+      "independentOf": [
+        "implement"
+      ],
+      "evidence": [
+        "independent-verdict"
+      ]
+    },
+    {
+      "id": "authorize",
+      "role": "owner",
+      "kind": "person",
+      "requires": [
+        "test",
+        "review"
+      ],
+      "independentOf": [
+        "implement",
+        "review"
+      ],
+      "evidence": [
+        "signed-release"
+      ],
+      "effect": "deploy"
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+{
+  "name": "@web5-local/simulator",
+  "private": true,
+  "type": "module",
+  "version": "1.4.0"
+}

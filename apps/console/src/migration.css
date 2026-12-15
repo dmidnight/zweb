@@ -1,0 +1,8 @@
+.migration .card{padding:20px;overflow-wrap:anywhere}
+.migration label{display:grid;grid-template-columns:minmax(0,1fr);gap:5px}
+.migration pre,.migration code{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}
+.migration pre{max-height:30vh;overflow:auto;background:#f6f8fa;padding:12px}
+.migration details{border-top:1px solid #dfe4e9;padding:10px 0}
+.migration summary{font-weight:500;color:#087768}
+.migration .row{flex-wrap:wrap}
+.migration [role=alert]{color:#94272b}

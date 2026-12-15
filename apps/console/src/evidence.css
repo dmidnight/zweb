@@ -1,0 +1,36 @@
+.ev-root { font-size:14px; line-height:1.5; grid-template-columns:minmax(0,1fr) }
+.ev-root * { min-width:0 }
+.ev-root svg { flex-shrink:0 }
+.ev-root .page-head, .ev-root .row { flex-wrap:wrap; gap:8px }
+.ev-root h2 { display:flex; align-items:center; gap:9px; font-size:17px; margin:0 }
+.ev-root h2 svg { color:#087768 }
+.ev-between { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap }
+.ev-panel { padding:20px; overflow-wrap:anywhere }
+.ev-split, .ev-keys { display:grid; grid-template-columns:2fr 3fr; gap:16px; align-items:start }
+.ev-keys { grid-template-columns:1fr 1fr; gap:24px }
+.ev-root pre,.ev-root code,.ev-seq { font:12px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; overflow-wrap:anywhere; white-space:pre-wrap }
+.ev-root pre { background:#f3f6f8; padding:14px; border-radius:8px; margin:0; max-height:320px; overflow:auto }
+.ev-field strong,.ev-root label { font-weight:600; font-size:13px }
+.ev-field code { display:block; color:#495c71; user-select:all; margin-top:3px }
+.ev-field button { color:#476175; background:none; border:0; cursor:pointer; padding:3px; display:flex; align-items:center; gap:4px; font-size:12px }
+.ev-field button:hover { color:#087768 }
+.ev-find { position:relative; margin-top:14px }
+.ev-find svg { position:absolute; left:10px; top:50%; transform:translateY(-50%); color:#738296 }
+.ev-find input { padding-left:34px; width:100% }
+.ev-list { max-height:600px; overflow:auto; border-radius:0 0 10px 10px }
+.ev-list button { background:transparent; color:inherit; display:grid; align-items:center; text-align:left; width:100%; grid-template-columns:40px 1fr auto; gap:8px; border:none; border-top:1px solid #e5eaef; padding:14px 16px; cursor:pointer; overflow-wrap:anywhere }
+.ev-list button:hover { background:#f7fafb }
+.ev-list button[aria-pressed=true] { background:#ebf8f5; color:#08665c; box-shadow:inset 3px 0 #087768 }
+.ev-list small,.ev-seq { display:block; font-size:12px; color:#566a7d }
+.ev-list small { margin-top:4px }
+.ev-root fieldset { padding:0; border:0; display:grid; grid-template-columns:repeat(3,1fr); gap:14px; margin:0 }
+.ev-root label input { display:block; width:100%; margin-top:5px }
+.ev-report { background:#eaf8f4; color:#096759; border-radius:7px; padding:12px; overflow-wrap:anywhere }
+.ev-report.ev-fail { background:#fff1f1; color:#9c2929 }
+.ev-report.ev-caution { background:#fff6df; color:#774e0c }
+.ev-report .ev-field { margin-top:10px }
+@media(max-width:900px) {
+ .ev-split,.ev-keys,.ev-root fieldset { grid-template-columns:minmax(0,1fr); gap:14px }
+ .ev-list { max-height:210px }
+ .ev-panel { padding:15px }
+}

@@ -1,0 +1,76 @@
+{
+  "profile": "process/1",
+  "object": "purchase",
+  "objective": "Reduce verified lifecycle cost per installed unit without increasing downtime.",
+  "actions": [
+    {
+      "id": "quote",
+      "role": "buyer",
+      "kind": "person",
+      "requires": [],
+      "independentOf": [],
+      "evidence": [
+        "supplier-quote"
+      ]
+    },
+    {
+      "id": "forecast",
+      "role": "analyst",
+      "kind": "agent",
+      "requires": [
+        "quote"
+      ],
+      "independentOf": [
+        "quote"
+      ],
+      "evidence": [
+        "cost-model"
+      ]
+    },
+    {
+      "id": "reconcile",
+      "role": "controller",
+      "kind": "system",
+      "requires": [
+        "quote"
+      ],
+      "independentOf": [
+        "quote"
+      ],
+      "evidence": [
+        "ledger-match"
+      ]
+    },
+    {
+      "id": "approve",
+      "role": "director",
+      "kind": "person",
+      "requires": [
+        "forecast",
+        "reconcile"
+      ],
+      "independentOf": [
+        "quote",
+        "forecast"
+      ],
+      "evidence": [
+        "signed-order"
+      ],
+      "effect": "send-order"
+    },
+    {
+      "id": "measure",
+      "role": "auditor",
+      "kind": "person",
+      "requires": [
+        "approve"
+      ],
+      "independentOf": [
+        "approve"
+      ],
+      "evidence": [
+        "observed-cost"
+      ]
+    }
+  ]
+}

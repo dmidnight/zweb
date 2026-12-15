@@ -1,0 +1,24 @@
+.net-view{max-width:820px;overflow-wrap:anywhere}
+.net-view .card{padding:clamp(16px,3vw,26px)}
+.net-view .net-icon{display:grid;place-items:center;width:42px;height:42px;background:#def3ee;border-radius:11px;color:var(--teal)}
+.net-view p,.net-view .eyebrow{color:#53657a}
+.net-view dl{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));margin:0;background:#f4f7fa;border-radius:9px;padding:14px 0}
+.net-view dl div{padding:0 clamp(8px,2vw,22px)}
+.net-view dl div+div{border-left:1px solid var(--line)}
+.net-view dt{color:#53657a;font-size:13px}
+.net-view dd{margin:0;font-size:22px;font-weight:600}
+.net-view label,.net-view summary{font-weight:600}
+.net-view input{display:block;margin-top:6px;width:100%;font:14px/1.4 ui-monospace,monospace}
+.net-view details{border-top:1px solid var(--line);padding-top:12px}
+.net-view details p{margin-top:10px}
+.net-view :not(p)>code{display:block;margin-top:6px;user-select:all;font:13px/1.5 ui-monospace,monospace}
+.net-view pre{margin:0;padding:14px;background:#f4f7fa;white-space:pre-wrap;overflow-wrap:anywhere;max-height:400px;overflow:auto;border-radius:8px}
+.net-view .net-success{color:#066454}
+.net-view [role=alert]{color:#a1262e}
+.net-view .net-links{display:flex;flex-wrap:wrap;gap:10px 18px;font-size:13px}
+@media(max-width:520px){
+  .net-view .page-head{gap:12px}
+  .net-view dt{font-size:12px}
+  .net-view input{font-size:16px}
+  .net-view .btn{min-height:40px}
+}

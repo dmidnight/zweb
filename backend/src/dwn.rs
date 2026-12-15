@@ -1,0 +1,479 @@
+//! Tenant-scoped opaque ciphertext objects with signed commit receipts.
+//! The public discovery cache is never consulted for data authorization.
+use crate::{common::*, custody, lease};
+
+const PURPOSE: &str = "dwn-receipt";
+const MAX: i64 = 524288;
+const MAX_IDS: usize = 16384;
+const TTL: i64 = 900_000;
+
+struct Signer {
+    public: V,
+    key: Option<V>,
+    kid: String,
+}
+impl Signer {
+    fn load(store: &Store) -> Result<Self> {
+        if custody::enabled() {
+            let record = custody::current(PURPOSE)?;
+            Ok(Self {
+                public: public_jwk(&record["publicKey"]),
+                kid: text(&record["kid"]).into(),
+                key: None,
+            })
+        } else {
+            let key = store.read_key(PURPOSE)?;
+            Ok(Self {
+                public: public_jwk(&key),
+                kid: String::new(),
+                key: Some(key),
+            })
+        }
+    }
+    fn sign(&self, body: &V) -> Result<V> {
+        let raw = canonical(body);
+        let signature = match &self.key {
+            Some(key) => sign_es256(key, raw.as_bytes())?,
+            None => custody::sign_bytes(PURPOSE, raw.as_bytes(), &self.kid)?,
+        };
+        check(
+            verify_es256(&self.public, raw.as_bytes(), &signature),
+            503,
+            "Storage signer mismatch.",
+        )?;
+        Ok(json!({"body":body,"publicKeyJwk":self.public,"signature":signature}))
+    }
+}
+
+fn fields(input: &V, allowed: &[&str]) -> Result<()> {
+    require(
+        input
+            .as_object()
+            .is_some_and(|m| m.keys().all(|k| allowed.contains(&k.as_str()))),
+        "Unexpected storage parameter.",
+    )
+}
+fn object_id(v: &V) -> Result<&str> {
+    let id = text(v);
+    require(
+        id.strip_prefix("sha256:").is_some_and(|s| {
+            s.len() == 64
+                && s.bytes()
+                    .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        }),
+        "Invalid record digest.",
+    )?;
+    Ok(id)
+}
+fn opaque(input: &V) -> Result<(String, i64)> {
+    fields(input, &["ciphertext"])?;
+    let value = text(&input["ciphertext"]);
+    check(value.len() <= 699051, 413, "Ciphertext exceeds 512 KiB.")?;
+    let raw = unb64(value)?;
+    require(
+        (48..=MAX).contains(&(raw.len() as i64)) && b64(&raw) == value,
+        "Expected 48 to 524288 ciphertext bytes in unpadded base64url.",
+    )?;
+    Ok((
+        format!("sha256:{}", hex::encode(sha256(&raw))),
+        raw.len() as i64,
+    ))
+}
+fn records<'a>(db: &'a V, user: &str) -> &'a [V] {
+    arr(&db["dwn"][user]["records"])
+}
+fn used(db: &V, user: &str) -> i64 {
+    records(db, user)
+        .iter()
+        .filter(|x| x["deleted"] != true)
+        .map(|x| num(&x["bytes"]))
+        .sum()
+}
+fn view(row: &V) -> V {
+    json!({"id":row["id"],"bytes":row["bytes"],"seq":row["seq"],"createdAt":row["createdAt"],"deleted":row["deleted"],"receipt":row["receipt"]})
+}
+fn head(db: &V, user: &str) -> i64 {
+    num(&db["dwn"][user]["head"])
+}
+fn list(db: &V, user: &str, input: &V, signer: &Signer) -> Result<V> {
+    fields(input, &["after", "limit"])?;
+    let cursor = input
+        .get("after")
+        .unwrap_or(&json!(0))
+        .as_i64()
+        .unwrap_or(-1);
+    let limit = input
+        .get("limit")
+        .unwrap_or(&json!(100))
+        .as_i64()
+        .unwrap_or(-1);
+    require(
+        cursor >= 0 && (1..=100).contains(&limit),
+        "Invalid page cursor or size.",
+    )?;
+    let end = head(db, user);
+    check(
+        cursor <= end,
+        409,
+        "Cursor exceeds this wallet's storage history.",
+    )?;
+    let mut page = records(db, user)
+        .iter()
+        .filter(|row| num(&row["seq"]) > cursor);
+    let items: Vec<V> = page.by_ref().take(limit as usize).map(view).collect();
+    let next = items.last().map_or(cursor, |row| num(&row["seq"]));
+    Ok(
+        json!({"items":items,"cursor":next,"more":page.next().is_some(),"head":end,
+        "usedBytes":used(db,user),"quotaBytes":lease::quota(db,user),"publicKeyJwk":signer.public}),
+    )
+}
+fn read(db: &V, user: &str, input: &V) -> Result<V> {
+    fields(input, &["id"])?;
+    let id = object_id(&input["id"])?;
+    let row = find(&db["dwn"][user]["records"], "id", id)
+        .filter(|x| x["deleted"] != true)
+        .ok_or_else(|| err(404, "Record not found."))?;
+    let data = json!({"ciphertext":row["ciphertext"]});
+    let (digest, size) = opaque(&data)?;
+    check(
+        digest == id && row["bytes"] == size,
+        503,
+        "Stored ciphertext does not match its digest.",
+    )?;
+    Ok(merge(&view(row), &data))
+}
+
+fn capacity(db: &V, user: &str, size: i64, limit: i64) -> Result<()> {
+    check(
+        used(db, user)
+            .checked_add(size)
+            .is_some_and(|sum| sum <= limit),
+        413,
+        "Insufficient storage capacity. Renew the lease or remove records.",
+    )?;
+    check(
+        records(db, user).len() < MAX_IDS,
+        409,
+        "Storage record history limit reached.",
+    )
+}
+
+struct Commit<'a> {
+    user: &'a str,
+    origin: &'a str,
+    signer: &'a Signer,
+    quota: i64,
+}
+impl Commit<'_> {
+    fn change(&self, db: &mut V, id: &str, write: Option<(&str, i64)>, approval: V) -> Result<V> {
+        let user = self.user;
+        let index = records(db, user).iter().position(|r| r["id"] == id);
+        let old = index.map(|i| &records(db, user)[i]);
+        let deleted = write.is_none();
+        let at = now();
+        let (bytes, created) = match (old, write) {
+            (Some(row), Some(_)) => {
+                check(
+                    row["deleted"] != true,
+                    409,
+                    "Record retired. Re-encrypt before uploading again.",
+                )?;
+                return Ok(view(row));
+            }
+            (Some(row), None) if row["deleted"] == true => return Ok(view(row)),
+            (Some(row), None) => (num(&row["bytes"]), text(&row["createdAt"]).to_string()),
+            (None, None) => return Err(err(404, "Record not found.")),
+            (None, Some((_, size))) => {
+                capacity(db, user, size, self.quota)?;
+                (size, at.clone())
+            }
+        };
+        let seq = head(db, user) + 1;
+        let mut row =
+            json!({"id":id,"bytes":bytes,"createdAt":created,"deleted":deleted,"seq":seq});
+        let body = merge(
+            &row,
+            &json!({"profile":"zweb.storage/1","origin":self.origin,"at":at,"account":user}),
+        );
+        row["receipt"] = self.signer.sign(&body)?;
+        let result = view(&row);
+        if let Some((ciphertext, _)) = write {
+            row["ciphertext"] = json!(ciphertext)
+        }
+        row["approval"] = approval;
+        let tenant = &mut db["dwn"][user];
+        if let Some(i) = index {
+            tenant["records"].as_array_mut().unwrap().remove(i);
+            if let Some(grants) = tenant["grants"].as_array_mut() {
+                grants.retain(|g| g["id"] != id)
+            }
+        }
+        // Keep the latest row for each immutable ID in sequence order. A
+        // tombstone moves to the end so scanners cannot miss concurrent deletes.
+        push(&mut tenant["records"], row);
+        tenant["head"] = json!(seq);
+        Ok(result)
+    }
+}
+
+fn grant(db: &mut V, r: &Request, user: &str, signer: &Signer, approval: V) -> Result<V> {
+    fields(&r.input, &["id", "bytes"])?;
+    let id = object_id(&r.input["id"])?;
+    let size = num(&r.input["bytes"]);
+    require((48..=MAX).contains(&size), "Invalid object size.")?;
+    if let Some(old) = find(&db["dwn"][user]["records"], "id", id) {
+        check(
+            old["deleted"] != true && old["bytes"] == size,
+            409,
+            "Record retired or size mismatch.",
+        )?;
+    } else {
+        capacity(db, user, size, lease::quota(db, user))?;
+    }
+    let grants = &mut db["dwn"][user]["grants"];
+    if let Some(rows) = grants.as_array_mut() {
+        rows.retain(|g| num(&g["until"]) > millis() && g["id"] != id)
+    }
+    check(arr(grants).len() < 64, 429, "Too many live upload grants.")?;
+    let secret = token(32);
+    let until = millis() + TTL;
+    let scope =
+        json!({"id":id,"bytes":size,"origin":r.origin,"account":user,"publicKeyJwk":signer.public});
+    push(
+        grants,
+        merge(
+            &scope,
+            &json!({"hash":hash(&json!(secret)),"until":until,"approval":approval}),
+        ),
+    );
+    Ok(merge(
+        &scope,
+        &json!({"token":secret,"expiresAt":iso(until)}),
+    ))
+}
+fn bearer<'a>(db: &'a V, r: &Request) -> Result<&'a V> {
+    let denied = || err(403, "Upload grant unavailable.");
+    let secret = r
+        .header("authorization")
+        .strip_prefix("Bearer ")
+        .filter(|s| s.len() == 43)
+        .ok_or_else(denied)?;
+    let digest = hash(&json!(secret));
+    db["dwn"]
+        .as_object()
+        .into_iter()
+        .flat_map(|m| m.values())
+        .filter_map(|t| find(&t["grants"], "hash", &digest))
+        .find(|g| g["origin"] == r.origin && num(&g["until"]) > millis())
+        .ok_or_else(denied)
+}
+pub fn handle(r: &mut Request) -> Result<V> {
+    let path = r.path.as_str();
+    if path == "/api/dwn/deliver" {
+        check(
+            r.header("cookie").is_empty(),
+            403,
+            "Send the upload grant without cookies.",
+        )?;
+        bearer(&r.store.read()?, r)?;
+        let (id, bytes) = opaque(&r.input)?;
+        let signer = Signer::load(&r.store)?;
+        return r.store.update(|db| {
+            let g = bearer(db, r)?;
+            check(
+                g["id"] == id && g["bytes"] == bytes && g["publicKeyJwk"] == signer.public,
+                403,
+                "Delivery outside upload grant.",
+            )?;
+            let user = text(&g["account"]).to_string();
+            let approval = g["approval"].clone();
+            Commit {
+                user: &user,
+                origin: &r.origin,
+                signer: &signer,
+                quota: lease::quota(db, &user),
+            }
+            .change(
+                db,
+                &id,
+                Some((text(&r.input["ciphertext"]), bytes)),
+                approval,
+            )
+        });
+    }
+    let user = text(&r.user["id"]);
+    if path == "/api/dwn/read" || path == "/api/dwn/list" {
+        let db = r.store.read()?;
+        r.check_user(&db)?;
+        if path == "/api/dwn/read" {
+            return read(&db, user, &r.input);
+        }
+        return list(&db, user, &r.input, &Signer::load(&r.store)?);
+    }
+    check(
+        matches!(
+            path,
+            "/api/dwn/write" | "/api/dwn/delete" | "/api/dwn/grant" | "/api/dwn/revoke"
+        ),
+        404,
+        "Unknown storage operation.",
+    )?;
+    r.authorize(&mut r.store.read()?)?;
+    let signer = Signer::load(&r.store)?;
+    r.store.update(|db| {
+        let approval = r.authorize(db)?;
+        let commit = Commit {
+            user,
+            origin: &r.origin,
+            signer: &signer,
+            quota: lease::quota(db, user),
+        };
+        match path {
+            "/api/dwn/write" => {
+                let (id, bytes) = opaque(&r.input)?;
+                commit.change(
+                    db,
+                    &id,
+                    Some((text(&r.input["ciphertext"]), bytes)),
+                    approval,
+                )
+            }
+            "/api/dwn/grant" => grant(db, r, user, &signer, approval),
+            _ => {
+                fields(&r.input, &["id"])?;
+                let id = object_id(&r.input["id"])?;
+                if path == "/api/dwn/delete" {
+                    return commit.change(db, id, None, approval);
+                }
+                if let Some(a) = db["dwn"][user]["grants"].as_array_mut() {
+                    a.retain(|g| g["id"] != id)
+                }
+                Ok(json!({"revoked":true}))
+            }
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn signer() -> Signer {
+        let key = gen_jwk();
+        Signer {
+            public: public_jwk(&key),
+            kid: String::new(),
+            key: Some(key),
+        }
+    }
+    fn sample(n: u8) -> (String, String) {
+        let blob = b64(&[n; 80]);
+        let (id, _) = opaque(&json!({"ciphertext":blob})).unwrap();
+        (id, blob)
+    }
+    #[test]
+    fn immutable_objects_and_expiry() -> Result<()> {
+        let key = signer();
+        let uid = token(32);
+        let c = Commit {
+            user: &uid,
+            signer: &key,
+            origin: "https://node.test",
+            quota: 80,
+        };
+        let mut db = json!({});
+        let (id, data) = sample(2);
+        let item = c.change(&mut db, &id, Some((&data, 80)), V::Null)?;
+        let r = &item["receipt"];
+        assert!(verify_es256(
+            &key.public,
+            canonical(&r["body"]).as_bytes(),
+            text(&r["signature"])
+        ));
+        assert_eq!(read(&db, &uid, &json!({"id":id}))?["ciphertext"], data);
+        assert_eq!(
+            read(&db, "other", &json!({"id":id})).unwrap_err().status,
+            404
+        );
+        assert_eq!(used(&db, &uid), 80);
+        let expired = Commit { quota: 0, ..c };
+        assert_eq!(
+            expired.change(&mut db, &id, Some((&data, 80)), V::Null)?,
+            item
+        );
+        let (other, blob) = sample(3);
+        assert_eq!(
+            expired
+                .change(&mut db, &other, Some((&blob, 80)), V::Null)
+                .unwrap_err()
+                .status,
+            413
+        );
+        assert_eq!(head(&db, &uid), 1);
+        let tomb = expired.change(&mut db, &id, None, V::Null)?;
+        assert_eq!(expired.change(&mut db, &id, None, V::Null)?, tomb);
+        assert_eq!(head(&db, &uid), 2);
+        assert_eq!(used(&db, &uid), 0);
+        assert_eq!(read(&db, &uid, &json!({"id":id})).unwrap_err().status, 404);
+        assert_eq!(
+            c.change(&mut db, &id, Some((&data, 80)), V::Null)
+                .unwrap_err()
+                .status,
+            409
+        );
+        assert!(!db.to_string().contains(&data));
+        Ok(())
+    }
+    #[test]
+    fn pagination_and_stale_cursors() -> Result<()> {
+        let key = signer();
+        let uid = token(32);
+        let c = Commit {
+            user: &uid,
+            signer: &key,
+            origin: "https://node.test",
+            quota: 240,
+        };
+        let mut db = json!({});
+        for i in 0..3 {
+            let (id, data) = sample(i);
+            c.change(&mut db, &id, Some((&data, 80)), V::Null)?;
+        }
+        let first = list(&db, &uid, &json!({"limit":1}), &key)?;
+        assert_eq!(first["cursor"], 1);
+        assert_eq!(first["more"], true);
+        assert!(!first.to_string().contains("ciphertext"));
+        c.change(&mut db, &sample(0).0, None, V::Null)?;
+        let tail = list(&db, &uid, &json!({"after":1}), &key)?;
+        assert_eq!(tail["cursor"], 4);
+        assert_eq!(tail["more"], false);
+        assert_eq!(tail["items"][2]["deleted"], true);
+        assert_eq!(tail["usedBytes"], 160);
+        assert_eq!(
+            list(&db, &uid, &json!({"after":5}), &key)
+                .unwrap_err()
+                .status,
+            409
+        );
+        assert!(list(&db, &uid, &json!({"limit":0}), &key).is_err());
+        assert!(list(&db, &uid, &json!({"account":uid}), &key).is_err());
+        Ok(())
+    }
+    #[test]
+    fn strict_wire_boundary() {
+        assert!(opaque(&json!({"ciphertext":b64(&[0;47])})).is_err());
+        assert!(opaque(&json!({"ciphertext":"..."})).is_err());
+        assert!(opaque(&json!({"ciphertext":sample(1).1,"name":"test"})).is_err());
+        assert_eq!(
+            opaque(&json!({"ciphertext":b64(&vec![0;MAX as usize])}))
+                .unwrap()
+                .1,
+            MAX
+        );
+        assert_eq!(
+            opaque(&json!({"ciphertext":b64(&vec![0;MAX as usize+1])}))
+                .unwrap_err()
+                .status,
+            413
+        );
+    }
+}

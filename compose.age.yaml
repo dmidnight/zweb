@@ -1,0 +1,13 @@
+# Pin one shared public age-credential key. No issuer private keys on this node.
+services:
+  web:
+    environment:
+      ZWEB_PROOF_BIN: /usr/local/bin/zweb-proofs
+      ZWEB_AGE_ISSUER_FILE: /run/age-issuer.json
+    volumes:
+      - type: bind
+        source: ${ZWEB_AGE_ISSUER_FILE:?Provide an absolute path to public.json}
+        target: /run/age-issuer.json
+        read_only: true
+        bind:
+          create_host_path: false

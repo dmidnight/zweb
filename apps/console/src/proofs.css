@@ -1,0 +1,12 @@
+.zk-view{max-width:800px;overflow-wrap:anywhere}
+.zk-view .card{padding:clamp(16px,3vw,26px)}
+.zk-view fieldset{border:0;margin:0;padding:0;min-width:0}
+.zk-view .row{flex-wrap:wrap}
+.zk-view label,.zk-view summary{font-weight:600}
+.zk-view input,.zk-view select{display:block;width:100%;margin-top:6px;min-width:0;max-width:100%;font-weight:400}
+.zk-view input[type=file]{padding:10px;background:#f4f7fa;border-radius:8px}
+.zk-view .zk-review{background:#edf7f5;padding:16px;border-radius:10px}
+.zk-view p{color:#53657a}
+.zk-view [role=alert]{color:#a1262e}
+.zk-view [role=status]{color:#066454}
+.zk-view details p{margin-top:12px}

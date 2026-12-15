@@ -1,0 +1,81 @@
+{
+  "profile": "process/1",
+  "object": "process-change",
+  "objective": "Improve a process under its current publication rules with independent human approval.",
+  "actions": [
+    {
+      "id": "revise",
+      "role": "designer",
+      "kind": "agent",
+      "requires": [],
+      "independentOf": [],
+      "evidence": [
+        "draft-revision"
+      ]
+    },
+    {
+      "id": "compare",
+      "role": "compiler",
+      "kind": "system",
+      "requires": [
+        "revise"
+      ],
+      "independentOf": [],
+      "evidence": [
+        "semantic-diff"
+      ]
+    },
+    {
+      "id": "simulate",
+      "role": "runner",
+      "kind": "system",
+      "requires": [
+        "compare"
+      ],
+      "independentOf": [],
+      "evidence": [
+        "comparison-report"
+      ]
+    },
+    {
+      "id": "review",
+      "role": "reviewer",
+      "kind": "person",
+      "requires": [
+        "simulate"
+      ],
+      "independentOf": [
+        "revise"
+      ],
+      "evidence": [
+        "independent-verdict"
+      ]
+    },
+    {
+      "id": "approve",
+      "role": "publisher",
+      "kind": "person",
+      "requires": [
+        "review"
+      ],
+      "independentOf": [
+        "revise"
+      ],
+      "evidence": [
+        "signed-packet"
+      ]
+    },
+    {
+      "id": "activate",
+      "role": "registry",
+      "kind": "system",
+      "requires": [
+        "approve"
+      ],
+      "independentOf": [],
+      "evidence": [
+        "activation-check"
+      ]
+    }
+  ]
+}

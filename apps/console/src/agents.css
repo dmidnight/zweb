@@ -1,0 +1,33 @@
+.agents {overflow-wrap:anywhere}
+.agents .card{padding:20px}
+.agents .row{flex-wrap:wrap}
+.agents .agents-icon{background:#def3ee;color:#087768;border-radius:9px;padding:9px}
+.agents .agents-label{display:grid;gap:6px;min-width:0;font-weight:500}
+.agents .agents-label input,.agents .agents-label select{width:100%;font-weight:400}
+.agents fieldset{padding:12px 14px;min-width:0;border:1px solid var(--line);border-radius:9px}
+.agents legend{padding:0 5px;font-weight:500}
+.agents .agents-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px 16px}
+.agents .agents-check{display:flex;align-items:flex-start;gap:7px;min-width:0;cursor:pointer}
+.agents input[type=checkbox]{accent-color:var(--teal);margin:4px 0 0;flex:none}
+.agents .agents-grid small{display:block}
+.agents details{font-size:13px}
+.agents code{background:#f3f6f8;padding:6px 9px;display:block;border-radius:6px;font-size:12px;margin-top:4px;word-break:break-all}
+.agents .agents-fields{display:grid;grid-template-columns:minmax(90px,135px) minmax(0,1fr);gap:9px;margin:0}
+.agents dt{color:#536479}
+.agents dd{margin:0}
+.agents .agents-good{color:#086451;background:#e7f7f0;border-color:#c8ecdf}
+.agents .agents-warning,.agents [role=alert]{background:#fff4e1;color:#803e03;border:1px solid #f0d0a4;padding:10px;border-radius:8px}
+.agents [role=status]{color:var(--teal)}
+.agents dialog{border:0;padding:24px;color:inherit;border-radius:12px;width:min(630px,96vw);max-height:90dvh;overflow-y:auto}
+.agents dialog::backdrop{background:#0f203c66}
+.agents .agents-buttons{justify-content:flex-end;border-top:1px solid var(--line);padding-top:14px}
+.agents .agents-line{border-top:1px solid var(--line);padding-top:13px}
+.agents .agents-title{display:flex;align-items:center;gap:10px;min-width:0}
+.agents .agents-title>div{min-width:0}
+@media(max-width:600px){
+ .agents .agents-grid{grid-template-columns:minmax(0,1fr)}
+ .agents dialog,.agents .card{padding:15px}
+ .agents .agents-fields{grid-template-columns:minmax(0,1fr);gap:3px}
+ .agents dd+dt{margin-top:7px}
+ .agents input:not([type=checkbox]),.agents select{font-size:16px}
+}

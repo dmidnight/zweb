@@ -1,0 +1,112 @@
+{
+  "profile": "release-join/1",
+  "initial": {
+    "object": "package",
+    "revision": 4,
+    "candidate": {"version": 3, "digest": "build-a", "policy": "rules-2", "author": "dev"},
+    "assignments": {
+      "dev": {"kind":"agent", "role":"developer", "scope":"package", "controller":"one", "epoch":1, "from":0, "until":90},
+      "ci": {"kind":"system", "role":"runner", "scope":"package", "controller":"two", "epoch":2, "from":5, "until":40},
+      "peer": {"kind":"agent", "role":"reviewer", "scope":"package", "controller":"three", "epoch":4, "from":0, "until":40},
+      "owner": {"kind":"person", "role":"owner", "scope":"package", "controller":"four", "epoch":3, "from":0, "until":40}
+    },
+    "streams": {"review":0, "test-a":0, "test-b":0}
+  },
+  "commands": {
+    "a": {"action":"test-a","principal":"ci","epoch":2,"expected":0,"version":3,"digest":"build-a","policy":"rules-2","outcome":"pass","validUntil":25},
+    "b": {"action":"test-b","principal":"ci","epoch":2,"expected":0,"version":3,"digest":"build-a","policy":"rules-2","outcome":"pass","validUntil":35},
+    "review": {"action":"review","principal":"peer","epoch":4,"expected":0,"version":3,"digest":"build-a","policy":"rules-2","outcome":"accept","validUntil":35},
+    "approve": {"action":"authorize","principal":"owner","epoch":3,"expected":4,"version":3,"digest":"build-a","policy":"rules-2","outcome":"approve","support":["test-a:1","review:1"]}
+  },
+  "cases": [
+    {
+      "name": "test and review commit independently at inclusive start",
+      "steps": [[5,"a"],[5,"review"],[10,"approve"]],
+      "expect": ["accepted","accepted","accepted"],
+      "events": ["test-a:1","review:1","package:5"],
+      "currentApproval": ["test-a:1","review:1"]
+    },
+    {
+      "name": "reverse order and competing branch select lowest true ID",
+      "steps": [[5,"review"],[6,"b"],[7,"a"],[10,"approve"]],
+      "expect": ["accepted","accepted","accepted","accepted"],
+      "events": ["review:1","test-b:1","test-a:1","package:5"],
+      "currentApproval": ["test-a:1","review:1"]
+    },
+    {
+      "name": "absent coverage stays unknown unless another true test supports the join",
+      "initialStreams": {"test-a":null},
+      "steps": [[5,"review"],[7,"approve"],[8,"b"],[10,"approve",{"support":["test-b:1","review:1"]}]],
+      "expect": ["accepted","unknown","accepted","accepted"],
+      "events": ["review:1","test-b:1","package:5"],
+      "currentApproval": ["test-b:1","review:1"]
+    },
+    {
+      "name": "return is an accepted review outcome and dominates unknown test coverage",
+      "initialStreams": {"test-a":null},
+      "steps": [[5,"review",{"outcome":"return"}],[6,"approve"]],
+      "expect": ["accepted","denied"],
+      "events": ["review:1"],
+      "currentApproval": null
+    },
+    {
+      "name": "assignment end and evidence end are both exclusive",
+      "steps": [[5,"a"],[6,"review"],[25,"approve"],[40,"b"]],
+      "expect": ["accepted","accepted","denied","denied"],
+      "events": ["test-a:1","review:1"],
+      "currentApproval": null
+    },
+    {
+      "name": "attempt version, authority epoch and candidate pin must all match",
+      "steps": [[5,"a"],[6,"a"],[7,"review",{"epoch":3}],[8,"review",{"version":2}],[9,"review",{"digest":"build-b"}],[10,"review",{"policy":"rules-1"}],[11,"approve",{"expected":3}]],
+      "expect": ["accepted","stale","stale","stale","stale","stale","stale"],
+      "events": ["test-a:1"],
+      "currentApproval": null
+    },
+    {
+      "name": "a different assignment scope cannot confer review rights",
+      "assignmentChanges": {"peer":{"scope":"other"}},
+      "steps": [[5,"review"],[6,"approve"]],
+      "expect": ["denied","denied"],
+      "events": [],
+      "currentApproval": null
+    },
+    {
+      "name": "unavailable controller data cannot establish independence",
+      "assignmentChanges": {"peer":{"controller":null}},
+      "steps": [[5,"review"]],
+      "expect": ["unknown"],
+      "events": [],
+      "currentApproval": null
+    },
+    {
+      "name": "a second identity controlled by the author is not independent",
+      "assignmentChanges": {"peer":{"controller":"one"}},
+      "steps": [[5,"review"]],
+      "expect": ["denied"],
+      "events": [],
+      "currentApproval": null
+    },
+    {
+      "name": "a new branch cannot silently substitute support for a prepared approval",
+      "steps": [[5,"b"],[6,"review"],[7,"a"],[8,"approve",{"support":["test-b:1","review:1"]}]],
+      "expect": ["accepted","accepted","accepted","stale"],
+      "events": ["test-b:1","review:1","test-a:1"],
+      "currentApproval": null
+    },
+    {
+      "name": "a later result on an unselected branch leaves the signed selection intact",
+      "steps": [[5,"b"],[6,"review"],[7,"approve",{"support":["test-b:1","review:1"]}],[8,"a"]],
+      "expect": ["accepted","accepted","accepted","accepted"],
+      "events": ["test-b:1","review:1","package:5","test-a:1"],
+      "currentApproval": ["test-b:1","review:1"]
+    },
+    {
+      "name": "a corrected supporting result invalidates approval despite another passing test",
+      "steps": [[5,"a"],[6,"b"],[7,"review"],[8,"approve"],[9,"a",{"expected":1,"outcome":"fail"}]],
+      "expect": ["accepted","accepted","accepted","accepted","accepted"],
+      "events": ["test-a:1","test-b:1","review:1","package:5","test-a:2"],
+      "currentApproval": null
+    }
+  ]
+}

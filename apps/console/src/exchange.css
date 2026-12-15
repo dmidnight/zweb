@@ -1,0 +1,31 @@
+.dcx {font-size:14px;overflow-wrap:anywhere}
+.dcx .dcx-layout {display:grid;grid-template-columns:minmax(235px, .8fr) minmax(0,1.55fr);gap:18px;align-items:start}
+.dcx .stack {min-width:0}
+.dcx .card {padding:22px;min-width:0}
+.dcx h2,.dcx h3 {margin:0;color:#172338;display:flex;align-items:center;gap:7px;font-weight:600;font-size:18px;line-height:1.3}
+.dcx h3 {font-size:15px}
+.dcx p {color:#526378;line-height:1.6;margin:9px 0 14px}
+.dcx .dcx-icon {display:grid;place-items:center;width:42px;height:42px;color:#087768;background:#e1f5ef;border-radius:12px;margin-bottom:18px}
+.dcx dl {display:grid;grid-template-columns:1fr auto;gap:8px;margin:14px 0}
+.dcx dd {text-align:right;margin:0;font-weight:600}
+.dcx dt {color:#526378}
+.dcx label {display:grid;gap:6px;font-weight:600;margin:18px 0 10px}
+.dcx label select,.dcx input {width:100%;min-width:0;max-width:100%;font-weight:400}
+.dcx .dcx-offer .btn {width:100%;white-space:normal}
+.dcx .dcx-heading,.dcx .dcx-buttons {display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:space-between}
+.dcx .dcx-blank {text-align:center;color:#087768;max-width:300px;margin:75px auto}
+.dcx .dcx-blank h3 {display:block;margin-top:15px}
+.dcx ol {display:flex;list-style:none;gap:10px;padding:0;margin:18px 0;color:#637489;flex-wrap:wrap;justify-content:space-between}
+.dcx li {display:flex;align-items:center;gap:5px}
+.dcx li[data-done=true] {color:#087768;font-weight:600}
+.dcx .dcx-panel,.dcx .dcx-result {background:#f6f8fb;padding:16px;border-radius:9px}
+.dcx .dcx-result {margin-top:14px;background:#f1f8f7}
+.dcx .dcx-panel p {margin:0;font-size:13px}
+.dcx .dcx-link {width:100%;display:flex;gap:8px;justify-content:space-between;flex-wrap:wrap;align-items:center;background:transparent;color:#425670;text-align:left;border:0;border-top:1px solid #e5ebf0;padding:11px 4px;cursor:pointer}
+.dcx .dcx-link:first-of-type {margin-top:12px}
+.dcx .dcx-link[aria-pressed=true],.dcx .dcx-link:hover {color:#087768;background:#f5fafa}
+.dcx .dcx-error {color:#a41c34}
+.dcx details {margin-top:18px}
+.dcx summary {cursor:pointer;color:#12695f;font-weight:600}
+.dcx pre {font-size:12px;text-align:left;white-space:pre-wrap;overflow:auto;padding:14px;max-height:280px;background:#f5f8fa;border-radius:8px}
+@media(max-width:850px){.dcx .dcx-layout {grid-template-columns:minmax(0,1fr)}.dcx .card{padding:16px}.dcx .dcx-blank{margin:26px auto}.dcx .btn{white-space:normal;height:auto}}

@@ -1,0 +1,41 @@
+name: Wallet acceptance
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  wallet:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      COMPOSE_PROJECT_NAME: wallet-check
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: |
+          rustup toolchain install 1.96.0 --profile minimal
+          bun install --frozen-lockfile
+          sudo apt-get update
+          sudo apt-get install -y z3
+          bunx --bun playwright install --with-deps chromium webkit
+      - run: bun run check:release --release
+      - name: Verify fresh Compose deployment
+        run: |
+          docker compose up --build -d --wait --wait-timeout 240
+          curl -fsS http://localhost:4180/api/ready
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:4180/metrics)" = 404
+          docker compose restart web
+          curl -fsS --retry 8 --retry-all-errors --retry-delay 2 http://localhost:4180/api/ready
+          bun scripts/attest.ts build "$(docker inspect --format '{{.Image}}' "$(docker compose ps -q web)")"
+          mkdir release-evidence
+          cp .local/release/{manifest.json,sbom.cdx.json} .local/qualification/report.json release-evidence/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: unsigned-build-evidence
+          path: release-evidence/
+          if-no-files-found: error
+      - if: always()
+        run: docker compose down --volumes

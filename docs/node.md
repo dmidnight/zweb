@@ -1,0 +1,67 @@
+# Zweb node specification
+
+Zweb is a working title. Release surfaces use the configured product name. Existing cryptographic transcripts, service identifiers, volume names, commands and import formats keep their compatibility identifiers. A public name requires separate clearance.
+
+## One deployment
+
+One Rust wallet service hosts tenant storage, a libp2p swarm, a Kademlia provider directory, KERI event exchange and optional replication. Running storage gives an operator a reason to keep discovery online. A node's durable peer identity is independent of tenant signing keys. Node operators choose separate resource budgets for public traffic, cached histories and private storage. Controllers choose whether to publish. No network authority flows from a tenant to a router or vice versa. The existing signer and checkpoint witness keep separate keys and trust boundaries.
+
+The base deployment remains private and loopback-only. Networked deployments use explicit bootstrap multiaddresses, persisted peers and independent seeds. Suitable reachable nodes serve DHT queries. Restricted clients can query without advertising inbound service. Private overlays and offline operation must remain possible. TCP and QUIC, local discovery, address confirmation, stale-peer eviction, bounded concurrency, request timeouts, per-peer limits, cache limits and operator bandwidth ceilings protect availability. Mobile clients can delegate retrieval to a gateway while verifying events locally. Bootstrap peers have no authority over returned answers.
+
+## Discovery and replication
+
+The [credential marketplace](marketplace.md) shares the swarm and publishes signed, expiring issuer offers under separate discovery keys. Catalog payloads, public identity histories and private application data have distinct storage and validation rules.
+
+Derive a stable provider key by SHA-256 over UTF-8 of zweb.discovery.v1 followed by a zero byte and the complete canonical DID. Use a dedicated Kademlia protocol and bounded request-response protocol. Store peer advertisements separately from KERI history. A resolver accepts only a matching DID with a valid inception and unbroken signed succession. Ask multiple independent providers, prefer compatible extensions, preserve a trusted prefix, reject rollback and quarantine competing branches. A self-certified result has unknown global freshness. Fresh witness checks require an independently pinned quorum. No route or cache entry grants authority.
+
+Public history may be served by independent replicas. Eligible nodes renew advertisements and retrieve verified changes, including while the original device sleeps. Losing all copies ends availability, not ownership. Restoring the public log allows republication. Withdrawal stops local advertising and cannot retract third-party copies. Private identities have no announcement. Unlisted sharing requires a separate high-entropy capability and no public DID announcement. Discovery can reveal requests, timing and network addresses. Explicit service configuration, signed by the controller and bound to the current identity state, designates authorized data endpoints. Serving a history never authorizes a peer to receive personal records.
+
+## Tenant storage and delivery
+
+The node accepts client-encrypted records with authenticated scope, immutable identifiers, integrity checks, explicit read and write authority, quotas and idempotent retries. Keep secrets, content names and recipient metadata inside encrypted envelopes when possible. Separate tenant storage and access checks from the public routing cache. The recipient controls decryption material independently of the node. Support fan-out across independently chosen providers and require a configured number of distinct verifiable acknowledgments. Delivery, acceptance, replication and evidence of ongoing retention are different promises. Support encrypted inboxes, resumable synchronization and subscriptions with revocation. Avoid publication of private service relationships. Preserve encrypted exports when switching providers.
+
+## Resource economics
+
+Basic discovery and verification require no token. An operator can lease prepaid capacity for renewable terms through x402 v2 using a shielded ZEC receiver, an exact price and a quote bound to the wallet and service. Settle once per lease term. An early renewal extends the existing term. After lapse a new payment starts a fresh term. Expiry returns capacity to the free allowance while preserving reads and deletion. Delegation is revocable, price-bound, cycle-limited and time-limited. Each renewal needs its own invoice and payment, authorized by a wallet outside the node. Ordinary record operations enforce that allowance locally without a blockchain transaction. Never credit from the payer's transaction ID alone. Enforce unique invoice receivers, canonical chain evidence, confirmation depth, expiry, replay protection and atomic exactly-once allocation. Keep quote metadata off chain. Never require an encrypted memo to route a payment. Do not fall back to transparent transfers or custodial facilitators.
+
+Tachyon is a target settlement pool. Activation requires a reviewed chain upgrade, compatible scanning and wallet APIs, verifiable receiver binding, confirmed payment evidence and reorganization tests. A receiver adapter must fail closed on unknown or inactive pools. Until then use the supported Ironwood verifier. Never assume a launch date, final memo semantics, throughput or instantaneous settlement. Test quote bursts, confirmation backlogs and admission limits separately from storage throughput.
+
+## Acceptance
+
+Demonstrate discovery from only a DID through a third routing node, rotation with unchanged lookup address, provider outage, rollback and fork rejection, recovery after restart and trusted bootstrap removal. Test encrypted storage across isolated accounts, quota exhaustion, repeated delivery, cross-tenant denial and independent decryption. Verify actual 402 challenges, pending payments, repeated settlement, unsupported pool rejection and disabled-by-default pricing. Test the browser, local node, packaged desktop and Compose deployment without changing existing private publication choices. Document which checks used controlled peers and chain fixtures. Public network reach, interoperability with other DWN implementations and viral-scale load require separate measured evidence.
+
+## Running a node
+
+From the repository root use one command per deployment. The native and Compose profiles have separate storage. Keep the same data directory or Compose project and volumes when upgrading.
+
+| Command | Result |
+| --- | --- |
+| `bun run compose:node` | Starts the database, isolated signer, witness and wallet with the network overlay. |
+| `bun run node` | Builds and starts the native services. Set PORT and ZWEB_LISTEN to avoid collisions with another local stack. |
+| `docker compose up --build` | Starts the base wallet without a peer listener. |
+
+Open **Network** at <http://localhost:4180/#/network> to inspect the local peer. The network commands default to loopback TCP and QUIC on port 4001. No public bootstrap list ships with the application. To connect two native nodes on one host, start the first with `ZWEB_MODE=server bun run node`. Copy its peer ID and substitute it for PEER_ID below. Use a clean, separate directory for the second wallet.
+
+```sh
+PORT=4181 DATA_DIR="$PWD/.local/second/wallet" \
+  ZWEB_MODE=server ZWEB_LISTEN=/ip4/127.0.0.1/tcp/4002 \
+  ZWEB_BOOTSTRAP=/ip4/127.0.0.1/tcp/4001/p2p/PEER_ID bun run node
+```
+
+On the first wallet select **DID & keys**, **Publish mirror**, then **Announce to network**. Approve each action with the passkey. On the second wallet open **Network** and resolve the DID. The DID holder need not supply a URL or history. The resolver needs a path into the same overlay and at least one available provider. Verify a saved head or independently witnessed checkpoint before relying on recency.
+
+For a reachable Compose peer, bind ZWEB_BIND_IP to the intended host interface, map ZWEB_PORT for TCP and UDP, and provide reachable IP multiaddresses in ZWEB_EXTERNAL. Keep wallet HTTP private. Use multiple independent ZWEB_BOOTSTRAP peers and inspect [transport configuration and budgets](../crates/discovery/README.md). ZWEB_REPLICATE=1 opts a serving node into caching verified public histories it resolves. Neither a named overlay nor a bootstrap list enforces private membership. Use network isolation for a restricted deployment.
+
+## Paying for capacity
+
+A lease grants a byte allowance until a recorded time. A customer with five days left on a 30-day term gets 35 days after a confirmed renewal. Renewing two days after a lapse gives 30 days from settlement. An expired account can still read, export and delete data. Each provider sets and collects its own rate. A multi-provider delivery needs room on each destination.
+
+Follow the [lease configuration](resource-leases.md) and [renewal wallet contract](renew-agent.md). To combine a configured receiver with peer discovery use `docker compose -f compose.yaml -f compose.node.yaml -f compose.zec.yaml up --build`. This needs an external Zebra network, cookie volume, viewing key and operator price. Keep spending keys off the provider. Payment never authorizes access to a record or publication of an identity.
+
+The [Tachyon design](https://tachyon.z.cash/book/revisit.html) describes optional opaque payment data committed by the transaction and encrypted at the payment layer. This does not establish a general-purpose wallet memo API. The invoice design needs neither a human memo nor the payer's DID on chain. Track the [protocol roadmap](https://tachyon.z.cash/roadmap/) separately from the availability of production scanning and payment libraries.
+
+## Implementation boundaries
+
+The browser writes to its own [encrypted store](dwn.md). The [delivery SDK](../packages/dwn/README.md) takes explicitly pinned providers, scoped grants and an acknowledgment threshold. Synchronization uses polling. Controller-signed service discovery, unlisted history links, automatic cross-device fan-out and dedicated mobile gateways remain design goals. Never infer storage destinations from a discovery result. The storage and shielded x402 profiles are project-specific.
+
+Local tests cover controlled peers, replica failover, rotation, two-provider writes and recurring leases with isolated payment fixtures. They establish neither public availability nor settlement on mainnet. The response byte budget applies to history payloads only. Use infrastructure-level traffic controls for total bandwidth. Measure storage, confirmation queues and network load before offering capacity at scale.

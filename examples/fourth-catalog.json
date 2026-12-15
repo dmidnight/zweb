@@ -1,0 +1,39 @@
+{
+  "profile": "process/1",
+  "object": "catalog-entry",
+  "objective": "Release a museum catalog entry only after a second reader checks the caption and the collection record is matched.",
+  "actions": [
+    {
+      "id": "caption",
+      "role": "designer",
+      "kind": "person",
+      "requires": [],
+      "independentOf": [],
+      "evidence": ["caption-manuscript"]
+    },
+    {
+      "id": "proofread",
+      "role": "reviewer",
+      "kind": "person",
+      "requires": ["caption"],
+      "independentOf": ["caption"],
+      "evidence": ["editorial-check"]
+    },
+    {
+      "id": "catalog-match",
+      "role": "reviewer",
+      "kind": "person",
+      "requires": [],
+      "independentOf": [],
+      "evidence": ["collection-register"]
+    },
+    {
+      "id": "release",
+      "role": "publisher",
+      "kind": "person",
+      "requires": ["proofread", "catalog-match"],
+      "independentOf": ["proofread"],
+      "evidence": ["editorial-decision"]
+    }
+  ]
+}

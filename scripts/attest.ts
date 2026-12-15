@@ -1,0 +1,124 @@
+// Bun-only release tool. The compatibility imports are built into Bun.
+import {createPrivateKey,createPublicKey,sign,verify} from 'node:crypto'
+import {readFileSync,readdirSync,writeFileSync,mkdirSync,lstatSync,existsSync} from 'node:fs'
+import {resolve,join} from 'node:path'
+
+const root=resolve(import.meta.dir,'..')
+const vaultCrates=['treasury','treasury-wallet','treasury-observer'].map(name=>({
+  dir:'crates/'+name, binary:'crates/'+name+'/target/release/zweb-'+name
+}))
+const crates=[...vaultCrates.map(c=>c.dir),'crates/identity','crates/discovery','crates/proofs','backend','apps/audit','apps/orchard']
+const digest=(bytes:Uint8Array|string)=>new Bun.CryptoHasher('sha256').update(bytes).digest('hex')
+const read=(p:string)=>readFileSync(resolve(root,p))
+function run(...cmd:string[]){
+  const result=Bun.spawnSync(cmd,{cwd:root,stdin:'ignore'})
+  if(!result.success)throw Error(cmd[0]+' failed')
+  return result.stdout.toString().trim()
+}
+function list(dir:string):string[]{
+  return readdirSync(join(root,dir),{withFileTypes:true}).flatMap(entry=>{
+    if(entry.name.startsWith('.')||['node_modules','target','pkg'].includes(entry.name))return []
+    const path=dir+'/'+entry.name
+    if(entry.isSymbolicLink())throw Error('Symlink inside release inputs')
+    if(entry.isDirectory())return list(path)
+    return /(?:\.(?:js|wasm|tsx?|woff2?|css|html|json|svg|rs|sh|sql|toml|lock|smt2|lean|yml|digest|jsonl|icns|plist)|Dockerfile)$/.test(path)?[path]:[]
+  })
+}
+function files(paths:string[]){
+  return paths.sort().map(name=>({name,digest:{sha256:digest(read(name))}}))
+}
+type Crate={name:string,version:string,source?:string,checksum?:string}
+type Component={type:'library','bom-ref':string,name:string,version:string,purl:string,hashes:{alg:string,content:string}[]}
+function inventory(){
+  const entries=new Map<string,Component>()
+  function add(kind:'cargo'|'npm',name:string,version:string,alg:string,content:string){
+    if(!name||!version||!/^[a-f0-9]+$/.test(content))throw Error('Invalid dependency record')
+    const purl='pkg:'+kind+'/'+name.replace('@','%40')+'@'+version
+    const prior=entries.get(purl)
+    if(prior&&prior.hashes[0]?.content!==content)throw Error('Conflicting integrity for '+purl)
+    entries.set(purl,{type:'library','bom-ref':purl,name,version,purl,hashes:[{alg,content}]})
+  }
+  for(const {dir,binary} of vaultCrates){
+    const {name,version}=(Bun.TOML.parse(read(dir+'/Cargo.toml').toString()) as {package:Crate}).package
+    add('cargo',name,version,'SHA-256',digest(read(binary)))
+  }
+  for(const dir of crates){
+    const lock=Bun.TOML.parse(read(dir+'/Cargo.lock').toString()) as {package:Crate[]}
+    for(const c of lock.package){
+      if(!c.source)continue
+      if(!c.source.startsWith('registry+')||!c.checksum||c.checksum.length!==64)throw Error('Unsupported crate source '+c.name)
+      add('cargo',c.name,c.version,'SHA-256',c.checksum)
+    }
+  }
+  const bun=Bun.JSONC.parse(read('bun.lock').toString()) as {packages:Record<string,[string,...unknown[]]>}
+  for(const row of Object.values(bun.packages)){
+    const key=row[0],sep=key.lastIndexOf('@')
+    const version=key.slice(sep+1)
+    if(version.startsWith('workspace:'))continue
+    const sri=String(row.at(-1))
+    const sum=Buffer.from(sri.slice(7),'base64')
+    if(sep<1||!sri.startsWith('sha512-')||sum.length!==64)throw Error('Unsupported Bun source '+key)
+    add('npm',key.slice(0,sep),version,'SHA-512',sum.toString('hex'))
+  }
+  return JSON.stringify({bomFormat:'CycloneDX',specVersion:'1.5',version:1,
+    components:[...entries.keys()].sort().map(id=>entries.get(id))},null,2)+'\n'
+}
+function paths(){
+  const inputs=files(['package.json','bun.lock','compose.yaml','compose.node.yaml','compose.zec.yaml','compose.age.yaml','compose.vaults.yaml','compose.observer.yaml','Dockerfile','.dockerignore',
+    ...['tsconfig.json','bunfig.toml'].filter(name=>existsSync(resolve(root,name))),
+    ...[...vaultCrates.map(c=>c.dir),'backend','crates/identity','crates/discovery','crates/proofs','apps','packages','contracts','db','formal','examples','scripts','tools','.github/workflows']
+      .filter(dir=>existsSync(resolve(root,dir))).flatMap(list).filter(p=>!p.includes('/dist/'))])
+  const binaries=[...vaultCrates.map(c=>c.binary),'crates/proofs/target/release/zweb-proofs','backend/target/release/web5','apps/audit/target/release/web5-audit','apps/orchard/target/release/web5-orchard','apps/orchard/target/release/import-ivk']
+  const output=files([...list('apps/console/dist'),...binaries])
+  if(!output.some(row=>row.name==='apps/console/dist/index.html'))throw Error('Build the console first')
+  return {inputs,output}
+}
+function buildEvidence(image?:string){
+  if(image && !/^sha256:[a-f0-9]{64}$/.test(image))throw Error('Expected an OCI image ID')
+  const sbom=inventory()
+  const manifest={
+    profile:'web5.build-evidence/2',
+    commit:run('git','rev-parse','HEAD'),
+    dirty:!!run('git','status','--porcelain'),
+    build:{bun:Bun.version,cargo:run('cargo','+1.96.0','--version'),rustc:run('rustc','+1.96.0','--version'),platform:process.platform,arch:process.arch},
+    ...paths(),inventory:{name:'sbom.cdx.json',digest:{sha256:digest(sbom)}},
+    ...(image?{imageId:image}:{})
+  }
+  return {sbom,bytes:Buffer.from(JSON.stringify(manifest,null,2)+'\n')}
+}
+function main(){
+  const [command='build',argument]=Bun.argv.slice(2)
+  const dir=resolve(root,Bun.env.WEB5_RELEASE_DIR||'.local/release')
+  const path=join(dir,'manifest.json')
+  if(command==='verify'){
+    if(!argument)throw Error('Supply trusted Ed25519 public PEM path')
+    const publicKey=createPublicKey(read(argument))
+    const bytes=read(path)
+    if(publicKey.asymmetricKeyType!=='ed25519'||!verify(null,bytes,publicKey,read(path+'.sig')))throw Error('Invalid signature')
+    const manifest=JSON.parse(bytes.toString()) as ReturnType<typeof paths>&{profile:string,inventory:{digest:{sha256:string}},imageId?:string}
+    const sbom=read(join(dir,'sbom.cdx.json'))
+    if(manifest.profile!=='web5.build-evidence/2'||digest(sbom)!==manifest.inventory.digest.sha256||inventory()!==sbom.toString())
+      throw Error('Inventory mismatch')
+    const actual=paths()
+    if(JSON.stringify(actual)!==JSON.stringify({inputs:manifest.inputs,output:manifest.output}))throw Error('Release inputs or outputs changed')
+    console.log('Verified signed manifest, inventory and listed files. Compare image ID separately:',manifest.imageId??'omitted')
+    return
+  }
+  if(command!=='build')throw Error('Expected build [sha256:image-id] or verify public.pem')
+  const {sbom,bytes}=buildEvidence(argument)
+  const pem=Bun.env.WEB5_RELEASE_SIGNING_KEY_FILE
+  let signature:Buffer|undefined
+  if(pem){
+    const stat=lstatSync(resolve(root,pem))
+    if(!stat.isFile()||stat.mode&0o077)throw Error('Expected owner-only signing key file')
+    const key=createPrivateKey(read(pem))
+    if(key.asymmetricKeyType!=='ed25519')throw Error('Expected Ed25519 private key')
+    signature=sign(null,bytes,key)
+  }
+  mkdirSync(dir,{recursive:true,mode:0o700})
+  writeFileSync(join(dir,'sbom.cdx.json'),sbom)
+  writeFileSync(path,bytes)
+  writeFileSync(path+'.sig',signature??'')
+  console.log(signature?'Signed':'Unsigned','manifest SHA256',digest(bytes))
+}
+main()

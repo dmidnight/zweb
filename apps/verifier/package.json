@@ -1,0 +1,12 @@
+{
+  "name": "@web5-local/verifier",
+  "private": true,
+  "type": "module",
+  "version": "1.4.0",
+  "dependencies": {
+    "@simplewebauthn/server": "13.3.3"
+  },
+  "scripts": {
+    "test": "bun test"
+  }
+}

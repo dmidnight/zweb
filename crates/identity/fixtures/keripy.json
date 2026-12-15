@@ -1,0 +1,14 @@
+{
+  "profile": "web5.kel/1",
+  "did": "did:keri:IJCzo2J33pj7TTJ8p2pOUW_zOlJBY3pSb8XOmSTVqtGd",
+  "events": [
+    {
+      "raw": "{\"v\":\"KERI10JSON00012b_\",\"t\":\"icp\",\"d\":\"IJCzo2J33pj7TTJ8p2pOUW_zOlJBY3pSb8XOmSTVqtGd\",\"i\":\"IJCzo2J33pj7TTJ8p2pOUW_zOlJBY3pSb8XOmSTVqtGd\",\"s\":\"0\",\"kt\":\"1\",\"k\":[\"DIqI4910CfGV_VLbLTy6XXLKZwm_HZQSG_N0iAG0D29c\"],\"nt\":\"1\",\"n\":[\"IHEDCU4UEXW0LWb_kfY3_XGByfe7yzQqCxl7IaO_WZGa\"],\"bt\":\"0\",\"b\":[],\"c\":[],\"a\":[]}",
+      "sig": "ZQa3d31SYeliHZ6PgEva2j3WCljQzeeUUgDNiY_N33lO87hI5kXWD2NTe5J7eOC-owM982pBGj-9RLLkYHpuDA"
+    },
+    {
+      "raw": "{\"v\":\"KERI10JSON000160_\",\"t\":\"rot\",\"d\":\"IMNLya3M7pywGdRLEIp-VC2S4DYW_4BDDqedOBLtyHN4\",\"i\":\"IJCzo2J33pj7TTJ8p2pOUW_zOlJBY3pSb8XOmSTVqtGd\",\"s\":\"1\",\"p\":\"IJCzo2J33pj7TTJ8p2pOUW_zOlJBY3pSb8XOmSTVqtGd\",\"kt\":\"1\",\"k\":[\"DIE5dw6ofRdfVqNUZsNMfszLjYqRtO43ol32D1uPybOU\"],\"nt\":\"1\",\"n\":[\"IABXiQPAr0ONpcdGkRcVJU-NHzZlT612W0O0VxxQgBMT\"],\"bt\":\"0\",\"br\":[],\"ba\":[],\"a\":[]}",
+      "sig": "6P6NJIQKt44t3d8ZlS2OODLO6l-koCX3SlDvA5cOx-xXWupfZ5AGfBTRddxKKkLKxPbF2w132H5UkBiRxF2SDA"
+    }
+  ]
+}

@@ -1,0 +1,38 @@
+{
+  "profile": "illustrative-continuity/1",
+  "organization": "example-cooperative",
+  "constitution": "K1",
+  "procedure": "G1",
+  "publisher": "publisher",
+  "coverage": {
+    "stewards": ["steward-a","steward-b","steward-c"],
+    "routes": ["courier","mailbox"],
+    "monitor": "monitor",
+    "responseWindow": 14,
+    "maxTerm": 30,
+    "qualifier": "registrar",
+    "appointingOfficer": "director",
+    "registries": ["registry-a","registry-b"]
+  },
+  "founders": ["aria", "ben", "cy"],
+  "bodies": {
+    "board": {"aria": 1, "ben": 1, "cy": 1},
+    "members": {"dev": 3, "eli": 2, "flo": 1}
+  },
+  "rules": {
+    "replaceExecutive": [
+      {"body": "board", "quorum": [2,3], "approval": [2,3], "minControllers": 2}
+    ],
+    "amend": [
+      {"body": "board", "quorum": [2,3], "approval": [2,3], "minControllers": 2},
+      {"body": "members", "quorum": [2,3], "approval": [2,3], "minControllers": 2}
+    ]
+  },
+  "vacancy": {
+    "certifiers": ["secretary","auditor"],
+    "normal": "board",
+    "fallback": "members",
+    "fallbackPower": "restore-board-quorum",
+    "fallbackThreshold": {"body":"members","quorum":[2,3],"approval":[2,3],"minControllers":2}
+  }
+}
