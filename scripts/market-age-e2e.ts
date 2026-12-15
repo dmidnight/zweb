@@ -30,9 +30,9 @@ async function wallet(browser:Browser,url:string,name:string){
   await cdp.send('WebAuthn.enable')
   await cdp.send('WebAuthn.addVirtualAuthenticator',{options:{protocol:'ctap2',transport:'internal',
     hasResidentKey:true,hasUserVerification:true,isUserVerified:true,automaticPresenceSimulation:true}})
-  await page.goto(url)
+  await page.goto(url+'/workspace/')
   await page.getByLabel('Display name').fill(name)
-  await click(page,'Create wallet')
+  await click(page,'Create workspace account')
   await page.getByText('No organizations yet').waitFor()
   return page
 }
@@ -102,7 +102,7 @@ try{
   const {url}=service
   browser=await chromium.launch()
   async function market(page:Page){
-    await page.goto(url+'/#/market')
+    await page.goto(url+'/workspace/#/market')
     await page.getByRole('heading',{name:'Credential marketplace'}).waitFor()
   }
   async function run(page:Page,path:string,name:string){
@@ -133,7 +133,7 @@ try{
   assert.equal(paid.status(),200)
   assert.ok(paid.headers()['payment-response'])
   const h=await wallet(browser,url,'Proof holder')
-  await h.goto(url+'/#/proofs')
+  await h.goto(url+'/workspace/#/proofs')
  await click(h,'Enroll')
  await load(h,'Issuer offer','offer')
  await field(h,'Trusted issuer fingerprint').fill(pin)

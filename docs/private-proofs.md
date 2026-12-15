@@ -1,6 +1,6 @@
 # Private age proofs
 
-Use **Private proofs** in the wallet. This is a local file exchange with a dedicated issuer. No DWN, DCX server or payment is on the proving path. The issuer knows the original dates and authenticates the applicant. The verifier receives a fresh proof of eligibility. Holder secrets never need to leave the wallet. Keep both the wallet build and issuer software under your control. A compromised wallet host could replace the browser code.
+Open **Private proofs** in the hosted workspace (`/workspace/#/proofs`). This is a local file exchange with a dedicated issuer. No DWN, DCX server or payment is on the proving path. The issuer knows the original dates and authenticates the applicant. The verifier receives a fresh proof of eligibility. Holder secrets never need to leave the wallet. Keep both the wallet build and issuer software under your control. A compromised wallet host could replace the browser code.
 
 ## Prepare the issuer
 
@@ -27,7 +27,7 @@ The second command creates a fresh offer with a 15-minute lifetime. Send offer.j
 bun scripts/proofs.ts issue /private/issuer /private/issued.json < /private/verified-input.json
 ```
 
-The browser seals both private files with the wallet storage key using AES-256-GCM and a fresh random 96-bit nonce per file. It authenticates the profile `zweb.age.file/1`, wallet origin, wallet ID and file purpose (`state` or `credential`). Use the same wallet at the same origin to open the files. [Link another device](wallet-recovery.md#link-another-device) and confirm access to the files before clearing browser data. Anyone with access to the wallet’s storage key and the files can open them. Issuer and verifier exchange files have separate privacy requirements. In particular, protect issued.json in transit and at rest.
+The browser seals both private files with the wallet storage key using AES-256-GCM and a fresh random 96-bit nonce per file. It authenticates the profile `zweb.age.file/1`, wallet origin, wallet ID and file purpose (`state` or `credential`). Use the same wallet at the same origin to open the files. [Link another workspace profile](wallet-recovery.md#link-hosted-workspace-profiles) and confirm access to the files before clearing browser data. Anyone with access to the wallet’s storage key and the files can open them. Issuer and verifier exchange files have separate privacy requirements. In particular, protect issued.json in transit and at rest.
 
 ## Request and verify
 
@@ -69,7 +69,7 @@ bun scripts/age-status.ts init /private/status-key
 bun scripts/age-status.ts active /private/status-key /private/public.json /publish/status.json
 ```
 
-Deliver the printed status signer fingerprint independently. Refresh the signed status every minute while authorized. Disable the refresh job before publishing a suspension using `suspend` in place of `active`. The operator mirrors only the signed snapshot into a trusted directory, replacing it atomically. When using containers mount the directory read-only so file replacements are visible. Set all three variables on the wallet process.
+Deliver the printed status signer fingerprint independently. Refresh the signed status every minute while authorized. Disable the refresh job before publishing a suspension using `suspend` in place of `active`. The operator mirrors only the signed snapshot into a trusted directory, replacing it atomically. When using containers mount the directory read-only so file replacements are visible. Set all three variables on the workspace process.
 
 ```sh
 export ZWEB_AGE_REVOCATION=issuer

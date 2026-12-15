@@ -19,7 +19,7 @@ type Request=ReturnType<typeof reviewIntent>|ReturnType<typeof reviewLocator>
 const titles={
   publish:'Sign the public locator',
   bind:'Authorize this signing group',
-  approve:'Approve this wallet action',
+  approve:'Approve this workspace action',
   recover:'Authorize passkey replacement'
 }
 type Props={request:Request,finish:(proofs?:WitnessedProof[])=>void}
@@ -54,7 +54,7 @@ function ProofDialog({request,finish}:Props){
         {request.action!=='publish'&&<code>{request.userId}</code>}<code>{request.digest}</code>
         <pre>{JSON.stringify(JSON.parse(request.raw),null,2)}</pre>
       </details>
-      <p>Check the wallet, action and identity on the signing device. Sign the exact file once per required signer, saving each proof separately.</p>
+      <p>Check the service, action and identity on the signing device. Sign the exact file once per required signer, saving each proof separately.</p>
       <code className="witnessed-cli">zweb-authority sign KEYFILE intent.json &gt; proof.json</code>
       <div><button type="button" className="btn" disabled={expired} onClick={()=>downloadIntent(request.raw)}><Download size={16}/>Download intent</button></div>
       <label>Public proof files
@@ -105,14 +105,14 @@ export async function signLocator(raw:unknown,binding:WitnessedBinding){
 }
 
 export function chooseRecovery(current:WitnessedBinding){
-  if(!current?.did||!current.head)throw Error('Missing signing group. Stop and check your wallet.')
+  if(!current?.did||!current.head)throw Error('Missing signing group. Stop and check your workspace account.')
   return modal<Proposal|null>(finish=><div className="stack">
     <h2 id="witnessed-title">Who will approve your recovery?</h2>
     <AuthorityDetails pin={current}/>
     <button type="button" className="btn primary" onClick={()=>finish(null)}>Use current signers</button>
     <details><summary>Lost access to your signing keys?</summary>
       <div className="stack">
-        <p>Use a witnessed recovery from your recovery group. Compare the new head with an independent copy before sending the public history to your wallet.</p>
+        <p>Use a witnessed recovery from your recovery group. Compare the new head with an independent copy before sending the public history to this workspace.</p>
         <HistorySelector recovery current={current} submit={async proposal=>finish(proposal)}/>
       </div>
     </details>

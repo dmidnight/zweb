@@ -1,0 +1,113 @@
+/* Scope every layout rule to the local client, including its locked state. */
+.lw-logo{display:flex;align-items:center;gap:8px;font-size:24px;letter-spacing:-1px;font-weight:600;overflow-wrap:anywhere;line-height:1.15}
+.lw-logo img{flex:none}
+.lw-workspace{display:inline-flex;align-items:center;gap:4px;text-decoration:none;font-weight:500;white-space:nowrap}
+.lw-workspace:hover,.lw-extras button:hover{text-decoration:underline}
+.lw-error,.lw-identity [role=alert]{color:#952e29;background:#fff1ef;border-radius:9px;padding:12px 14px;overflow-wrap:anywhere}
+.lw-entry{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));min-height:100vh;min-height:100svh;background:#fff}
+.lw-entry>section{display:grid;grid-template-rows:auto 1fr auto;grid-template-columns:minmax(0,1fr);padding:clamp(24px,4vw,60px) 8% 30px}
+.lw-entry form{width:min(100%,398px);margin:auto;padding:50px 0}
+.lw-entry h1{font-size:clamp(30px,3vw,42px);letter-spacing:-1.4px;line-height:1.12;text-wrap:balance}
+.lw-intro{font-size:16px;color:#4e6274;margin:14px 0 28px;line-height:1.55}
+.lw-entry .btn{width:100%;min-height:48px;font-size:16px;border-radius:10px}
+.lw-entry .btn+.btn,.lw-prompt,.lw-prompt+.btn{margin-top:12px}
+.lw-prompt{font-size:13px;color:#4e6274}
+.lw-entry .btn.primary:disabled{opacity:.7}
+.lw-field{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;margin:15px 0}
+.lw-field label{font-weight:500}
+.lw-field strong{font-size:20px;overflow-wrap:anywhere}
+.lw-field input#lw-name,.lw-field select{padding:10px 13px;min-height:48px;font-size:16px;width:100%;border-radius:10px}
+.lw-field code{font-size:12px;color:#41586b;overflow-wrap:anywhere}
+.lw-rule{display:flex;align-items:center;gap:14px;margin:24px 0 18px;color:#526679;font-size:13px}
+.lw-rule:before,.lw-rule:after{content:"";height:1px;flex:1;background:#dce5e8}
+.lw-extras{display:flex;flex-wrap:wrap;justify-content:space-evenly;gap:4px;margin-top:8px}
+.lw-extras button{font-weight:500;color:#066959;min-height:42px}
+.lw-entry footer,.lw-frame footer{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:4px 7px;color:#586e7c;font-size:13px}
+.lw-entry aside{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px;border-radius:24px;margin:16px 16px 16px 0;padding:24px;color:#093e38;background:radial-gradient(circle at 1px 1px,#0e715925 .8px,transparent 1.1px) 0 0/18px 18px,radial-gradient(ellipse at 55% 35%,#f4fff8,transparent 61%),linear-gradient(145deg,#d3f0eb,#b1ebdc)}
+.lw-entry aside>div{text-align:center;max-width:370px}
+.lw-entry aside h2{font-size:26px;line-height:1.25;letter-spacing:-.65px}
+.lw-entry aside p{margin-top:10px;font-size:16px;color:#255c54;line-height:1.58}
+.lw-art{width:min(100%,550px);height:auto}
+.lw-pair{width:min(100%,720px);margin:auto;padding:clamp(14px,4vw,28px);overflow-wrap:anywhere}
+.lw-pair>.card{padding:clamp(14px,3vw,28px);margin-top:24px}
+.lw-pair .row{flex-wrap:wrap}
+.lw-pair [role=alert]{color:#952e29}
+.lw-frame{display:flex;min-height:100vh;min-height:100svh;flex-direction:column}
+.lw-frame>header{background:#fff;border-bottom:1px solid var(--line)}
+.lw-top,.lw-frame>header nav,.lw-frame>main{margin:0 auto;width:min(1080px,92%)}
+.lw-top{display:flex;align-items:center;gap:16px;min-height:70px;padding-block:12px}
+.lw-top .lw-logo{margin-right:auto}
+.lw-top .btn{flex:none}
+.lw-state,.lw-lock,.lw-offline,.lw-verified,.lw-online{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:500}
+.lw-state,.lw-lock{color:#45586b;text-decoration:none}
+.lw-state:hover{text-decoration:underline}
+.lw-lock{margin-bottom:12px}
+.lw-offline{color:#8e5314}
+.lw-verified,.lw-online{color:#06675c}
+.lw-name{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:40%}
+.lw-frame>header nav{display:flex;align-items:stretch;gap:clamp(18px,3vw,44px);margin-bottom:-1px}
+.lw-frame>header nav a{display:flex;gap:8px;align-items:center;justify-content:center;font-size:15px;padding:12px 0;min-height:48px;text-decoration:none;color:#4e6276;font-weight:500;border-bottom:3px solid transparent}
+.lw-frame>header nav a[aria-current]{color:#056e5d;border-color:currentColor}
+.lw-frame>header nav a:hover{color:#056e5d}
+.lw-frame>header nav small{display:none}
+.lw-frame>main{padding:28px 0 42px;flex:1;overflow-wrap:anywhere;outline:none;min-width:0}
+.lw-frame>main>.z-storage{margin:auto}
+.lw-frame footer{padding:6px 0 28px}
+.lw-identity{max-width:920px;margin:auto}
+.lw-id-card,.lw-document>div,.lw-document details{padding:clamp(16px,3vw,26px)}
+.lw-id-card{position:relative;isolation:isolate;overflow:hidden;display:flex;flex-direction:column;gap:14px;border-radius:16px;background:radial-gradient(ellipse at top right,#118b77,#086458 60%,#07514a);color:#fff}
+.lw-id-card:after{content:"";position:absolute;inset:0;z-index:-1;background:repeating-radial-gradient(circle at 94% -28%,transparent,transparent 12px,#c1ffee1d 12.5px,#c1ffee1d 13px,transparent 13.5px);mask-image:linear-gradient(to left,#000,transparent 68%)}
+.lw-id-card code,.lw-head code{font-size:clamp(12px,1.5vw,15px);line-height:1.6;overflow-wrap:anywhere;user-select:all}
+.lw-id-name{display:flex;align-items:center;flex-wrap:wrap;gap:6px 14px}
+.lw-id-name b{font-size:22px;line-height:1.24;letter-spacing:-.4px}
+.lw-id-name>span{font-size:12px;padding:3px 9px;border-radius:20px;border:1px solid #b8ebdd77;color:#ddf9f2}
+.lw-id-card .row{flex-wrap:wrap}
+.lw-id-card .btn{color:#094e45;border:none;min-height:34px;padding-inline:12px}
+.lw-id-card [role=status]{font-size:13px}
+.lw-shortcuts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.lw-shortcuts a{display:flex;align-items:center;gap:14px;padding:18px 20px;text-decoration:none;transition:background-color .1s}
+.lw-shortcuts a:hover{background:#f0fbf7}
+.lw-shortcuts a>svg:first-child{box-sizing:content-box;background:#e2f7f1;padding:10px;border-radius:11px}
+.lw-shortcuts a>span{flex:1;color:inherit}
+.lw-shortcuts b{display:block;font-size:16px;color:#172338}
+.lw-shortcuts small{font-size:13px;color:#4a6477}
+.lw-document .stack{gap:12px}
+.lw-document>div>p,.lw-document details p{color:#4c6074;max-width:72ch}
+.lw-head{display:grid;gap:4px}
+.lw-head code{font-size:13px;color:#42586a}
+.lw-document details{border-top:1px solid var(--line);padding-block:0}
+.lw-document details[open]{padding-bottom:18px}
+.lw-document summary{font-weight:500;color:#075e51;padding:14px 0}
+.lw-document pre{white-space:pre-wrap;margin:0 0 14px;padding:16px;background:#f3f7fa;border-radius:8px;max-height:380px;overflow:auto;font-size:13px;line-height:1.5;overflow-wrap:anywhere}
+@media(max-width:790px){
+  .lw-entry{grid-template-columns:minmax(0,1fr);background:white;grid-template-rows:1fr auto}
+  .lw-entry>section{padding:24px max(22px,6%) 20px}
+  .lw-entry form{padding:42px 0 26px}
+  .lw-entry aside{flex-direction:row;border-radius:14px;margin:0 12px 12px;padding:16px;gap:10px}
+  .lw-entry aside>div{text-align:left;max-width:356px}
+  .lw-entry aside h2{font-size:16px;letter-spacing:-.2px}
+  .lw-entry aside p{margin-top:5px;font-size:13px;line-height:1.43}
+  .lw-art{width:26%;max-width:126px;flex:none}
+  .lw-frame>header nav{gap:0;justify-content:space-between}
+  .lw-frame>header nav a{font-size:14px;gap:6px}
+}
+@media(max-width:640px){
+  .lw-frame>header nav{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));width:100%}
+  .lw-frame>header nav a{flex-direction:column;padding-block:8px;gap:4px}
+  .lw-frame>header nav a span,.lw-top .lw-name{display:none}
+  .lw-frame>header nav small{display:block;font-size:12px}
+  .lw-top{gap:10px;min-height:56px}
+  .lw-top .btn{padding:7px 8px;font-size:13px;min-height:40px}
+  .lw-top .lw-logo,.lw-pair .lw-logo{font-size:21px}
+  .lw-top .lw-state,.lw-state span{font-size:12px;line-height:1.18;text-align:center}
+  .lw-frame>main{padding:20px 0 32px}
+  .lw-id-card{gap:12px}
+  .lw-shortcuts{grid-template-columns:minmax(0,1fr);gap:10px}
+  .lw-shortcuts a{padding:13px;gap:12px}
+  .lw-id-name b{font-size:20px}
+}
+@media(max-width:370px){
+  .lw-art{display:none}
+  .lw-entry aside>div{text-align:center}
+  .lw-state svg{display:none}
+}

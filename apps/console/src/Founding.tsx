@@ -143,7 +143,7 @@ export default function Founding({user,api,command,created}:FoundingProps){
    {mode==='list'&&<>
     <div className="card stack">
      <h2>Found an organization together</h2>
-     <p>Prepare a shared agreement, invite the other founders and collect a passkey signature from each wallet. A proposal has no operational authority.</p>
+     <p>Prepare a shared agreement and invite the other founders. Each founder signs with their workspace passkey. A proposal has no operational authority.</p>
      <div className="row">
       <button className="btn primary" disabled={busy} onClick={()=>reset('new')}><Plus size={16}/>New proposal</button>
       <button className="btn" disabled={busy} onClick={()=>reset('join')}>Join founding</button>
@@ -176,7 +176,7 @@ export default function Founding({user,api,command,created}:FoundingProps){
        {!active&&<p>{expired?'Expired':'Consent deadline'} · {new Date(draft.packet.expiresAt).toLocaleString()}</p>}
      </div>
      <div><b>Agreement fingerprint</b><code>{draft.digest}</code></div>
-     <p className="muted">Compare the fingerprint and wallet IDs with each founder over a separate trusted channel.</p>
+     <p className="muted">Compare the fingerprint and workspace account IDs with each founder over a separate trusted channel.</p>
      <details><summary>Inspect the full founding packet</summary><pre>{JSON.stringify(draft.packet,null,2)}</pre></details>
      {!matched&&<p className="fn-error" role="alert">The packet and fingerprint do not match. Refresh before signing.</p>}
      {owner&&!active&&!committing&&!preview&&<div><button disabled={busy} className="btn" onClick={()=>reset('edit',draft)}>Revise terms</button></div>}
@@ -196,7 +196,7 @@ export default function Founding({user,api,command,created}:FoundingProps){
      </div>)}
     </section>
     {preview?<section className="card stack"><h2>Offered seat · {draft.seat?label[draft.seat]:'Unavailable'}</h2>
-      <p>Joining shares your display name and wallet ID with the group. You will review and sign the resulting packet separately.</p>
+      <p>Joining shares your display name and workspace account ID with the group. You will review and sign the resulting packet separately.</p>
       <div><button className="btn primary" disabled={busy||!matched||!draft.seat} onClick={()=>save('join')}>Sign and accept seat</button></div>
     </section>:active?<section className="card stack"><h2>Organization formed</h2>
       <div>Organization ID<code>{draft.realm}</code></div><div>Founding receipt<code>{draft.receipt}</code></div><div><button className="btn primary" disabled={busy} onClick={()=>run(async()=>created(await api('/api/org/read',{realm:draft.realm})))}>Open organization</button></div>
@@ -219,7 +219,7 @@ export default function Founding({user,api,command,created}:FoundingProps){
      <p>Changes to the roster or terms require fresh signatures. Withdrawing before activation cancels all invitations and resets every founder’s consent.</p>
      {expired&&<p className="fn-error">This agreement expired. The organizer can submit a revision to reopen it.</p>}
      {!enough&&<p className="muted">Complete the required seats before collecting consent.</p>}
-     {enough&&(!signed||ready)&&<label className="row"><input type="checkbox" checked={review} onChange={e=>ack(e.target.checked)}/>I reviewed the terms, wallet IDs, roles and fingerprint for this revision.</label>}
+     {enough&&(!signed||ready)&&<label className="row"><input type="checkbox" checked={review} onChange={e=>ack(e.target.checked)}/>I reviewed the terms, workspace account IDs, roles and fingerprint for this revision.</label>}
      <div className="row">
        {!signed&&<button className="btn primary" disabled={!review||busy||!matched||!enough||expired} onClick={()=>save('consent')}><Fingerprint size={16}/>Sign agreement</button>}
        {signed&&<button className="btn danger" disabled={busy||!matched} onClick={()=>save('withdraw')}>Withdraw consent</button>}

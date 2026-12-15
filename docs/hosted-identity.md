@@ -1,6 +1,6 @@
 # Hosted identity and signing key rotation
 
-A [DID wallet](did-wallet.md) owns its identity independently of any workspace. This page covers an optional hosted workspace alias. The workspace assigns its own private account ID. Signing in leaves it private. Neither the account ID nor the domain operator controls the personal DID. To publish a stable [did:web](https://w3c-ccg.github.io/did-method-web/) identifier, choose **My wallet → DID & keys → Hosted did:web → Create DID**. Each account can publish one hosted DID. The domain operator hosts the document and controls the signing service. Choose the domain carefully. The service cannot delete or transfer this DID or recover a lost hosted signing key.
+A [DID wallet](did-wallet.md) owns its identity independently of any workspace. This page covers an optional hosted workspace alias. The workspace assigns its own private account ID. Signing in leaves it private. Neither the account ID nor the domain operator controls the personal DID. To publish a stable [did:web](https://w3c-ccg.github.io/did-method-web/) identifier, open **Hosted identity** (`/workspace/#/web-identity`) and select **Create DID**. Each account can publish one hosted DID. The domain operator hosts the document and controls the signing service. Choose the domain carefully. The service cannot delete or transfer this DID or recover a lost hosted signing key.
 
 | Identifier | Who sees it | What changes when keys roll |
 | --- | --- | --- |

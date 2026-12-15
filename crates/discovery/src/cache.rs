@@ -24,7 +24,7 @@ fn events(bundle: &Value) -> &[Value] {
     bundle["events"].as_array().expect("verified events")
 }
 
-fn compatible(a: &Value, b: &Value) -> bool {
+pub(crate) fn compatible(a: &Value, b: &Value) -> bool {
     events(a)
         .iter()
         .zip(events(b))
@@ -193,17 +193,33 @@ impl Cache {
         self.copies.keys().cloned().collect()
     }
 
+    // Public directory entries contain a separately verified solo log. Use the
+    // longest compatible history without turning an expiring directory entry
+    // into an independent replica or counting it as a network response.
+    pub(crate) fn serving<'a>(
+        &'a self,
+        did: &str,
+        public: Option<&'a Value>,
+    ) -> Result<Option<&'a Value>, String> {
+        if self.conflicts.contains(did) {
+            return Err("conflicted".into());
+        }
+        match (self.get(did), public) {
+            (Some(solo), Some(log)) if !compatible(solo, log) => Err("conflicted".into()),
+            (Some(solo), Some(log)) if events(solo).len() > events(log).len() => Ok(Some(solo)),
+            (solo, log) => Ok(log.or(solo)),
+        }
+    }
+
     pub(crate) fn select(
         &mut self,
         did: &str,
         candidates: Vec<Value>,
         pin: Option<String>,
         replicate: bool,
+        public: Option<&Value>,
     ) -> Result<Value, String> {
-        if self.conflicts.contains(did) {
-            return Err("conflicted".into());
-        }
-        let mut best = self.get(did).cloned();
+        let mut best = self.serving(did, public)?.cloned();
         let mut versions = Vec::new();
         for candidate in candidates {
             if candidate["did"] != did || web5_identity::verify(&candidate).is_err() {
@@ -225,6 +241,7 @@ impl Cache {
             return Err("stale".into());
         }
         if replicate
+            && public != Some(&bundle)
             && !self.local.contains_key(did)
             && (self.copies.contains_key(did)
                 || self.copies.len() + self.conflicts.len() < self.max)
@@ -296,7 +313,7 @@ mod tests {
             .to_string();
         assert_eq!(
             cache
-                .select(&did, vec![first.clone()], Some(pin.clone()), true)
+                .select(&did, vec![first.clone()], Some(pin.clone()), true, None)
                 .unwrap_err(),
             "stale"
         );
@@ -307,13 +324,14 @@ mod tests {
                 vec![Value::Null, second.clone(), first.clone()],
                 Some(pin),
                 true,
+                None,
             )
             .unwrap();
         assert_eq!(result["providers"], 2);
         assert_eq!(result["version"], 2);
         assert_eq!(result["headProviders"], 1);
         let mut cache = Cache::open(dir.clone(), 1).unwrap();
-        let answer = cache.select(&did, vec![first], None, true).unwrap();
+        let answer = cache.select(&did, vec![first], None, true, None).unwrap();
         assert_eq!(answer["bundle"], second);
         assert_eq!(answer["providers"], 1);
         assert_eq!(answer["headProviders"], 0);
@@ -324,9 +342,30 @@ mod tests {
         cache.sync(vec![]).unwrap();
         assert!(cache.dids().is_empty());
         let mut cache = Cache::open(dir.clone(), 1).unwrap();
-        cache.select(&did, vec![second], None, true).unwrap();
+        cache.select(&did, vec![second], None, true, None).unwrap();
         assert!(cache.dids().is_empty());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn public_history_is_local_and_cannot_supersede_a_newer_or_forked_solo_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cache = Cache::open(dir.path().into(), 1).unwrap();
+        let (did, first, second) = fixture();
+        let answer = cache
+            .select(&did, vec![first.clone()], None, true, Some(&second))
+            .unwrap();
+        assert_eq!(answer["bundle"], second);
+        assert_eq!(answer["providers"], 1);
+        assert_eq!(answer["headProviders"], 0);
+        assert!(cache.replicas().is_empty());
+        assert!(cache.serving(&did, None).unwrap().is_none());
+
+        cache.sync(vec![second.clone()]).unwrap();
+        assert_eq!(cache.serving(&did, Some(&first)).unwrap(), Some(&second));
+        let next = web5_identity::public(&[4; 32]).unwrap();
+        let fork = web5_identity::rotate(&first, &[2; 32], &next).unwrap();
+        assert_eq!(cache.serving(&did, Some(&fork)).unwrap_err(), "conflicted");
     }
 
     #[test]
@@ -334,12 +373,12 @@ mod tests {
         let dir = temp();
         let (did, first, second) = fixture();
         let mut cache = Cache::open(dir.clone(), 1).unwrap();
-        cache.select(&did, vec![first], None, true).unwrap();
+        cache.select(&did, vec![first], None, true, None).unwrap();
         File::create(cache.path(&did).with_extension("owned")).unwrap();
         let mut cache = Cache::open(dir.clone(), 1).unwrap();
         assert!(cache.dids().is_empty());
         cache
-            .select(&did, vec![second.clone()], None, true)
+            .select(&did, vec![second.clone()], None, true, None)
             .unwrap();
         assert!(cache.dids().is_empty());
         cache.sync(vec![second]).unwrap();
@@ -356,7 +395,9 @@ mod tests {
         let fork = web5_identity::rotate(&first, &[2; 32], &next).unwrap();
         cache.sync(vec![second.clone()]).unwrap();
         assert_eq!(
-            cache.select(&did, vec![fork], None, false).unwrap_err(),
+            cache
+                .select(&did, vec![fork], None, false, None)
+                .unwrap_err(),
             "conflicted"
         );
         assert!(cache.get(&did).is_none());
@@ -364,7 +405,9 @@ mod tests {
         cache.sync(vec![second.clone()]).unwrap();
         assert!(cache.dids().is_empty());
         assert_eq!(
-            cache.select(&did, vec![second], None, true).unwrap_err(),
+            cache
+                .select(&did, vec![second], None, true, None)
+                .unwrap_err(),
             "conflicted"
         );
         fs::remove_dir_all(dir).unwrap();

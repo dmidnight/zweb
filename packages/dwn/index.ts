@@ -1,6 +1,7 @@
 // Content-addressed ciphertext with independently verifiable node receipts.
 import {sha256} from '@noble/hashes/sha256'
 import {bytesToHex} from '@noble/hashes/utils'
+import {verify} from '../pq/index.ts'
 const utf8=new TextEncoder()
 export type RecordItem={
  id:string,seq:number,bytes:number,createdAt:string,deleted:boolean,receipt:Receipt
@@ -40,19 +41,9 @@ export function fingerprint(key:StoragePublicKey){
  return 'sha256:'+bytesToHex(sha256(utf8.encode(JSON.stringify({alg,kty,pub}))))
 }
 
-type Verify=(publicKey:Uint8Array,message:Uint8Array,signature:Uint8Array)=>boolean
-let verifier:Promise<Verify>|undefined
-async function loadVerifier():Promise<Verify>{
- // Both the wallet and the Bun SDK consume the same Rust/WASM artifact.
- // URLs are fixed by this package and never provided by a remote node.
- const local=typeof Bun!=='undefined'
- const root=local?new URL('../../apps/console/public/assets/',import.meta.url).href:'/assets/'
- const module=await import(root+'device_signature.js')
- const wasm=local?await Bun.file(new URL('device_signature_bg.wasm',root)).arrayBuffer():root+'device_signature_bg.wasm'
- await module.default({module_or_path:wasm})
- return module.verify_device as Verify
-}
-export async function verifyReceipt(item:RecordItem,scope:Scope){
+// Use the wallet's bundled Rust verifier, including on the first offline
+// read. The synchronous form also works inside IndexedDB transactions.
+export function verifyReceiptSync(item:RecordItem,scope:Scope){
  const {body,publicKeyJwk,signature}=item.receipt
  check(fingerprint(publicKeyJwk)===fingerprint(scope.publicKeyJwk),'Storage provider key changed.')
  check(Object.keys(body).length===9&&body.profile==='zweb.storage/1'&&body.account===scope.account&&body.origin===scope.origin&&
@@ -62,10 +53,12 @@ export async function verifyReceipt(item:RecordItem,scope:Scope){
    Number.isFinite(Date.parse(body.createdAt))&&Number.isFinite(Date.parse(body.at)),
    'Storage receipt does not match this record.')
  check(typeof signature==='string'&&signature.length===4412,'Invalid storage receipt signature.')
- const verify=await (verifier??=loadVerifier().catch(error=>{verifier=undefined;throw error}))
  const message=JSON.stringify(body,Object.keys(body).sort())
  check(verify(decode(scope.publicKeyJwk.pub),utf8.encode(message),decode(signature)),'Invalid storage receipt signature.')
  return item
+}
+export async function verifyReceipt(item:RecordItem,scope:Scope){
+ return verifyReceiptSync(item,scope)
 }
 
 export type Provider=Scope&{write:(ciphertext:string,signal:AbortSignal)=>Promise<RecordItem>}

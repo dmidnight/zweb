@@ -1,0 +1,34 @@
+.lw-device-panel,.lw-enroll{overflow-wrap:anywhere;min-width:0}
+.lw-enroll.card,.lw-roster{padding:clamp(16px,3vw,26px)}
+.lw-enroll label{display:grid;gap:6px;font-weight:500;grid-template-columns:minmax(0,1fr)}
+.lw-enroll label input,.lw-enroll textarea{font-weight:400}
+.lw-enroll label.lw-discover,.lw-countdown{display:inline-flex;align-items:center;gap:7px}
+.lw-enroll .lw-discover{justify-self:start;cursor:pointer}
+.lw-enroll .lw-discover input{margin:0;accent-color:var(--teal);width:16px;height:16px}
+.lw-enroll textarea{font:13px/1.45 ui-monospace,monospace;overflow-wrap:anywhere}
+.lw-enroll textarea[readonly]{user-select:all}
+.lw-invite{display:grid;grid-template-columns:minmax(300px,360px) minmax(0,1fr);align-items:center;gap:22px}
+.lw-countdown{color:#315f56;font-size:13px;font-variant-numeric:tabular-nums}
+.lw-grant,.lw-caution,.lw-revoke,.lw-enroll [role=alert],.lw-device-panel>[role=alert]{padding:14px 16px;border-radius:9px}
+.lw-grant{display:grid;gap:8px;background:#edf8f5;color:#1c4742}
+.lw-grant svg,.lw-enroll [role=status] svg,.lw-device svg{color:var(--teal)}
+.lw-caution{background:#fff6df;color:#714a14}
+.lw-enroll [role=alert],.lw-device-panel>[role=alert],.lw-revoke{color:#892635;background:#fff0f1}
+.lw-enroll .lw-number{display:block;font:600 clamp(19px,6vw,28px)/1.5 ui-monospace,monospace;text-align:center;letter-spacing:.18em}
+.lw-enroll input.lw-number{width:14ch}
+.lw-enroll input[aria-invalid=true]{border-color:#aa3647}
+.lw-enroll output.lw-number{background:#edf8f5;color:#105c53;padding:16px;border-radius:9px}
+.lw-roster{gap:10px}
+.lw-roster .row{flex-wrap:wrap}
+.lw-device{display:grid;gap:10px;border-top:1px solid var(--line);padding-top:16px;margin-top:6px}
+.lw-device summary,.lw-grant summary{font-size:13px;color:#40566a}
+.lw-device summary code,.lw-grant summary code{margin-left:6px}
+.lw-id{display:block;font-size:13px;overflow-wrap:anywhere;user-select:all}
+details .lw-id{margin-top:8px}
+@media(max-width:990px){
+  .lw-invite{grid-template-columns:minmax(0,1fr);gap:14px}
+}
+@media(max-width:600px){
+  .lw-enroll .btn,.lw-device .btn{width:100%;min-height:44px}
+  .lw-enroll textarea,.lw-enroll input{font-size:16px}
+}

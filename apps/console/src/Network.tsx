@@ -98,7 +98,7 @@ export default function Network({user}:{user:{id:string}}){
   },[attempt,user.id])
   return <div className="net-view stack">
     <div className="page-head">
-      <div><div className="eyebrow">Personal wallet</div><h1>Discovery network</h1></div>
+      <div><div className="eyebrow">Hosted workspace</div><h1>Discovery network</h1></div>
       <button className="btn small" onClick={()=>retry(n=>n+1)} disabled={loading}><RefreshCw size={15}/>Refresh node</button>
     </div>
     {error&&<p role="alert">{error}</p>}

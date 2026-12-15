@@ -10,7 +10,7 @@ use unicode_normalization::UnicodeNormalization;
 const TTL: i64 = 28800;
 const DEVICE_PROFILE: &str = "zweb.device/1";
 fn denied() -> Error {
-    err(403, "Wallet verification failed. Start again.")
+    err(403, "Workspace verification failed. Start again.")
 }
 fn ensure(ok: bool) -> Result<()> {
     if ok { Ok(()) } else { Err(denied()) }
@@ -295,7 +295,7 @@ fn parse_proxy(value: &str) -> Result<Option<IpAddr>> {
 pub fn trusted_proxy() -> Result<Option<IpAddr>> {
     parse_proxy(&std::env::var("WEB5_TRUSTED_PROXY_IP").unwrap_or_default())
 }
-fn client_ip(r: &Request) -> Result<String> {
+pub(crate) fn client_ip(r: &Request) -> Result<String> {
     let remote = r.ip.parse::<IpAddr>().ok().map(|v| v.to_canonical());
     if remote.is_some() && remote == trusted_proxy()? {
         let error = || err(400, "Expected one proxy client IP.");
@@ -522,7 +522,7 @@ fn options(r: &Request, kind: &str, rp: &str) -> Result<V> {
             ensure(user["recovery"]["origin"] == r.origin)?;
             verify_wallet_proof(&user["recovery"]["key"], &message, &r.input["proof"])?;
             ticket["userId"] = user["id"].clone();
-            ticket["name"] = json!("Recovered wallet");
+            ticket["name"] = json!("Recovered workspace account");
             ticket["revision"] = user["recoveryRevision"].clone();
             ticket["confirmation"] = json!(token(32));
             ticket["expires"] = json!(millis() + 240000);
@@ -828,7 +828,7 @@ fn verify(r: &mut Request, kind: &str, rp: &str) -> Result<V> {
         check(
             cred["devicePublicKey"].is_string(),
             403,
-            "This passkey has no enrolled ML-DSA-65 key. Use another enrolled device or create a new wallet.",
+            "This passkey has no enrolled ML-DSA-65 key. Use another enrolled device to link this workspace account.",
         )?;
         ensure(cred["devicePublicKey"] == r.input["devicePublicKey"])?;
         Some(cred.clone())

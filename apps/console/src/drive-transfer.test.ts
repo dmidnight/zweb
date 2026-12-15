@@ -101,6 +101,31 @@ test('delete splits rows at 256, authorizes zero bytes and rejects duplicates',a
   expect(first.body.root).toBe(root)
 })
 
+test('local transfer binds one wallet consent to the full plan and omits hosted approval IDs',async()=>{
+  const digests:string[]=[],server=node(),signal=new AbortController().signal
+  const local={
+    confirm:async (digest:string)=>{digests.push(digest)},
+    send:async (action:string,body:Body)=>server.api('/api/dwn/transfer/'+action,body)
+  }
+  const file=new File(['private'],'secret')
+  const didScope={...scope,account:'did:zweb:solo:test'}
+  await expect(prepareDelete(didScope,ids(1),progress,signal,server)).rejects.toThrow('unlocked local wallet')
+  const write=await prepareUpload(await key(),didScope,[{file,path:'secret'}],progress,signal,local)
+  await Promise.all([write.send(),write.send()])
+  const remove=await prepareDelete(didScope,ids(513),progress,signal,local)
+  await remove.send()
+  const plans=server.calls.filter(c=>c.path===start)
+  expect(plans).toHaveLength(2)
+  expect(digests).toEqual(plans.map(({body})=>hash(['zweb.local.transfer/1',didScope.account,body])))
+  expect(server.calls.map(c=>c.path)).toEqual([start,part,start,part,part,part])
+  expect(JSON.stringify(server.calls)).not.toContain('approvalId')
+  expect(JSON.stringify(server.calls)).not.toContain('secret')
+  expect(server.approvals).toHaveLength(0)
+  const canceled=await prepareDelete(scope,ids(1),progress,signal,{...local,confirm:async()=>{throw Error('Declined')}})
+  await expect(canceled.send()).rejects.toThrow('Declined')
+  expect(server.calls).toHaveLength(6)
+})
+
 test('abort during encryption or passkey approval sends no request to storage',async()=>{
   const pending=Promise.withResolvers<{approvalId:string}>()
   const server=node(),signal=new AbortController()

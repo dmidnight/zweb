@@ -33,7 +33,7 @@ bun scripts/factory-operator.ts keygen review /private/path/review.key
 
 Each command prints separate ML-DSA-65 signing and ML-KEM-768 recipient public keys in unpadded base64url. Preserve case. Exchange these values over authenticated channels. The local key file holds separate signing and exchange secrets in plaintext. Never send it to a broker. Key generation refuses overwrite.
 
-1. Print the process with `bun scripts/factory-operator.ts definition "$(git rev-parse HEAD)"`. In the wallet process editor use the objective and exact actions printed, simulate, independently review, approve and activate. Open a case. Check that the final authorization has **no external effect**.
+1. Print the process with `bun scripts/factory-operator.ts definition "$(git rev-parse HEAD)"`. In the hosted workspace (`/workspace/`), open the process editor and use the objective and exact actions printed, simulate, independently review, approve and activate. Open a case. Check that the final authorization has **no external effect**.
 2. In Agents, grant only **Perform case steps** for this specific case. Use the signing public key, short expiry, zero cost cap, provider `local`, no mission or account and distinct controllers. Assign `implement` to an agent with role `developer`, `test` to a system with role `runner` and `review` to an agent with role `reviewer`. The owner who authorizes must be independent of the builder and reviewer.
 3. Each operator constructs a private policy file with mode 0600. Authenticate the case definition, role, origin, exact commit and all six public keys independently before creating it. The exchange key is pinned here outside wallet enrollment. Replace all placeholders:
 

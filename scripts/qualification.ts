@@ -28,25 +28,28 @@ export const crates=['backend','apps/orchard','apps/audit','crates/treasury-wall
 export const mandatory = [
   'build','types',...crates.flatMap(dir=>['test-'+dir.split('/').at(-1),'build-'+dir.split('/').at(-1)]),
   'identity-core','device-signature','pq-signature','pq-kem','authority-build','authority-suite','candidate-profiles','proofs-native','proofs-cli','suite','audit-vectors','runtime','constraints','wallet',
-  'pq-wallet','pq-payments','pq-dwn','mesh','portable','recovery-wallet','device-link','storage','transfer','dwn-replication','lease','marketplace','market-age',
+  'pq-wallet','pq-payments','pq-dwn','mesh','portable','recovery-wallet','device-link',
+  'local-records','control-recovery','edge','directory','provider-wallet','native-wallet','cross-origin-wallet','edge-lease',
+  'storage','transfer','dwn-replication','lease','marketplace','market-age',
   'private-proof','keyboard','peer-ui','orchard','database-role','three-domains','fourth-domain',
   'founding','custody-drill','factory','failover','restore','image','zakura','manifest'
 ]
 export const gateChecks:Record<string,string[]> = {
-  A01:['suite','runtime'], A02:['three-domains'], A03:['three-domains','factory'], A04:['suite','factory'],
-  A05:['three-domains','suite'], A06:['audit-vectors','three-domains'], A07:['test-backend','storage','transfer'],
+  A01:['suite','runtime'], A02:['three-domains'], A03:['three-domains','factory','edge','native-wallet'], A04:['suite','factory'],
+  A05:['three-domains','suite'], A06:['audit-vectors','three-domains','directory','local-records'], A07:['test-backend','storage','transfer','control-recovery','native-wallet'],
   A08:['peer-ui','marketplace','market-age'], A09:['failover','restore','custody-drill'], A10:['keyboard','wallet'],
   A11:['suite','factory'], A12:['suite','portable'], A13:['fourth-domain'], A14:['suite','wallet'],
   A15:['suite','runtime'], A16:['suite','test-backend'], A17:['founding','custody-drill'], A18:['suite','founding'],
-  A19:['suite','recovery-wallet','device-link'], A20:['suite','restore'], A21:['marketplace','lease','test-treasury','test-treasury-observer'],
-  A22:['suite','audit-vectors'], A23:['test-audit','audit-vectors'], A24:['suite'], A25:['suite'], A26:['suite'],
+  A19:['suite','recovery-wallet','device-link','control-recovery'], A20:['suite','restore'], A21:['marketplace','lease','edge-lease','test-treasury','test-treasury-observer'],
+  A22:['suite','audit-vectors','edge','directory','native-wallet'], A23:['test-audit','audit-vectors'], A24:['suite'], A25:['suite'], A26:['suite'],
   A27:['test-backend','restore'], A28:['runtime','manifest'], A29:['suite','constraints'], A30:['suite'],
   A31:['suite','constraints'], A32:['suite'],
-  identity:['identity-core','portable','recovery-wallet','device-link','wallet','storage'],
-  independence:['mesh','dwn-replication','peer-ui','custody-drill'],
-  settlement:['zakura','orchard','marketplace','lease','test-treasury-wallet','test-treasury','test-treasury-observer'],
+  identity:['identity-core','portable','recovery-wallet','device-link','wallet','storage','control-recovery','native-wallet','directory','cross-origin-wallet'],
+  independence:['mesh','dwn-replication','peer-ui','custody-drill','edge','directory','provider-wallet','native-wallet','local-records','cross-origin-wallet'],
+  settlement:['zakura','orchard','marketplace','lease','edge-lease','test-treasury-wallet','test-treasury','test-treasury-observer'],
   factory:['factory','three-domains'], privacy:['private-proof','proofs-native','market-age'],
-  operations:['failover','restore','database-role'], security:['authority-suite','candidate-profiles','pq-wallet','pq-payments','pq-dwn','device-link','transfer','runtime','image','device-signature','pq-signature','pq-kem','manifest']
+  operations:['failover','restore','database-role'], security:['authority-suite','candidate-profiles','pq-wallet','pq-payments','pq-dwn','device-link','transfer','runtime','image','device-signature','pq-signature','pq-kem','manifest',
+    'local-records','control-recovery','edge','directory','native-wallet','cross-origin-wallet','edge-lease']
 }
 export const fieldGaps:Record<string,string> = {
   identity:'Physical device loss, independent recovery custodians, reissuance and authority continuity.',

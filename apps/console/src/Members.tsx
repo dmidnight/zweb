@@ -119,7 +119,7 @@ function Directory({workspace:w,user,command,refresh}:Props){
           <button aria-label="Close" disabled={busy} onClick={()=>dialog.current?.close()}><X size={18}/></button>
         </div>
         <p className="muted">{w.name}</p>
-        {token?<><p>Share this single-use code privately with the intended wallet owner. It expires in 24 hours. Closing this dialog hides the code permanently.</p>
+        {token?<><p>Share this single-use code privately with the person you invited. It expires in 24 hours. Closing this dialog hides the code permanently.</p>
           <Roles roles={roles}/>
           <input ref={code} aria-label="Invitation code" readOnly value={token} type={visible?'text':'password'}/>
           <div className="row">
@@ -127,14 +127,14 @@ function Directory({workspace:w,user,command,refresh}:Props){
             <button className="btn" onClick={()=>setVisible(!visible)}>{visible?'Hide':'Reveal'}</button>
             <button disabled={busy} className="btn" onClick={()=>dialog.current?.close()}>Done</button>
           </div>
-        </>:!review?<><p>Select the roles this wallet needs.</p>
+        </>:!review?<><p>Select the roles the new member needs.</p>
           <div className="members-grid">{w.allowedRoles.map(r=><label className="row" key={r}>
             <input type="checkbox" checked={roles.includes(r)} onChange={e=>setRoles(e.target.checked?[...roles,r]:roles.filter(v=>v!==r))}/>{r}
           </label>)}</div>
           <button className="btn primary" disabled={!roles.length} onClick={()=>setReview(true)}>Review invitation</button>
         </>:<>
-          {action.type==='invite'&&<p>Any signed-in wallet with the code can claim these roles and view workspace records. The code expires after one use or 24 hours.</p>}
-          {action.type==='remove'&&<div><strong>{action.member.name}</strong><code>{action.member.id}</code><p>This wallet will lose access to this organization. Earlier activity and any copies already downloaded remain.</p></div>}
+          {action.type==='invite'&&<p>Anyone who has the code and an account on this service can claim these roles and view workspace records. The code expires after one use or 24 hours.</p>}
+          {action.type==='remove'&&<div><strong>{action.member.name}</strong><code>{action.member.id}</code><p>This workspace account will lose access to the organization. Earlier activity and any copies already downloaded remain.</p></div>}
           {action.type==='revoke'&&<div><p>This code will stop working immediately.</p><code>{action.invitation.digest}</code></div>}
           <Roles roles={roles}/>
           {head!==w.book.head&&<p role="alert">Workspace changed. Close this dialog and review the latest records.</p>}

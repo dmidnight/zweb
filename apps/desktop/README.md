@@ -1,30 +1,42 @@
 # Zweb desktop for macOS
 
-Run `bun run desktop` from the repository root. The launcher uses an installed Chrome, Brave, Edge or Chromium application in `/Applications`. It opens the console in an app window with its own browser profile and supports the browser's normal WebAuthn prompt. Use **Quit** in that profile to end the desktop session. Some browsers stay open after their last window closes.
+Run `bun run desktop` from a checkout with the locked Bun dependencies installed, or open a [packaged application](#package-a-local-application). The Mac launcher opens an isolated app window using Chrome, Brave, Edge or Chromium installed in `/Applications`. Use **Quit** in that profile to end the session. Some browsers stay open after closing the last window.
+
+The wallet runs from static files on this Mac. Creating an identity, unlocking it and opening local records work without a running node, workspace account or internet connection. The launcher serves the client at `http://localhost:4280` so the browser can use persistent storage and WebAuthn. This listener has no identity, storage, relay or login API. It closes with the app.
 
 ## First use
 
-**New wallet.** Enter your display name and choose **Create wallet**. The wallet asks for a built-in passkey by default. On a supported Mac, approve the browser prompt with Touch ID or your screen lock. If the browser cannot create one, check your Mac’s screen lock and passkey provider settings. To enroll with an external authenticator, select **Use a phone or security key instead** before creating the wallet.
+**Create a new DID.** Enter a display name and choose **Create wallet**. Approve the built-in passkey prompt with Touch ID or the Mac screen lock. Check the Mac’s screen lock and passkey provider settings if the browser cannot create one. Use **DID & keys** to check your identifier and **Devices** to enroll another device while you still have access.
 
-**Wallet created in a browser.** Leave that wallet service running. Open the app on the same Mac for localhost, or [select the same HTTPS origin](#connect-to-an-https-wallet) for a remote service. In the signed-in browser, choose **Passkeys → Set up another device**. In the app, choose **Link this device** and follow the [linking steps](../../docs/wallet-recovery.md#link-another-device). Enter the comparison number shown in the app back in the browser and approve. The app creates its own passkey and signing key. Both profiles can sign in and open the same files.
+**Use a DID from another device.** Select **Devices → Show pairing QR** on the enrolled device. Choose **Link this device** on the new one. Scan the QR or paste the invitation, check the DID and compare the information shown on both devices. Review the requested rights before approving. Follow the [pairing instructions](../../docs/wallet-recovery.md#link-another-device) for verification and recovery limits. A synced passkey alone cannot recreate the local keys.
 
-**Returning to this profile.** Choose **Sign in with passkey** when a local signing key is present. A synced passkey alone cannot restore the profile. Keep a second physical device enrolled where possible. Two profiles on one Mac are vulnerable to loss of that Mac. The [optional kit](../../docs/wallet-recovery.md#prepare-a-kit) can replace all passkeys if every profile is lost.
+The devices can run different clients at different origins. Pairing requires a relay both devices can reach. The suggested `http://localhost:4180` is useful with a running node and two profiles on one Mac. Choose a reachable HTTPS relay to pair a Mac and a phone. On a phone, `localhost` refers to the phone. Choose storage providers independently. Enroll a second physical device for protection against loss of the first.
 
-## Connect to an HTTPS wallet
+**Return to this device.** Choose **Unlock wallet**. Keep the browser profile, desktop home and wallet port unchanged. If you previously used a workspace account, use [workspace mode](#open-an-existing-local-workspace) to access it.
 
-If the wallet runs on a trusted HTTPS service, use its exact origin each time you launch the app. Replace the example below with your server’s lowercase DNS name. Include a nonstandard port when applicable. Omit any credentials, path, trailing slash, query or fragment.
-
-```sh
-ZWEB_DESKTOP_ORIGIN=https://wallet.example.org bun run desktop
-```
-
-To launch a packaged build from the repository root, use
+## Open an existing local workspace
 
 ```sh
-ZWEB_DESKTOP_ORIGIN=https://wallet.example.org apps/desktop/dist/Zweb.app/Contents/MacOS/Zweb
+bun run desktop --workspace
+# Or launch the packaged application
+apps/desktop/dist/Zweb.app/Contents/MacOS/Zweb --workspace
 ```
 
-The launcher requires a trusted TLS certificate, a Zweb wallet response from `/api/health`, a ready response from `/api/ready` and HTML at `/`. It stops on failure or redirect. Each origin has a separate profile. Changing the origin cannot migrate an account or its keys. Without this setting the launcher uses localhost, which always refers to the current Mac.
+This opens `http://localhost:4180/workspace/` using the original workspace profile. The launcher reuses a healthy local service, including Compose. If none is listening, it starts a local workspace with a private SQLite database, signer and witness. On quit it stops only services it started. Compose PostgreSQL, the browser launcher's SQLite database and the desktop SQLite database are separate. Start the deployment containing your existing account before opening it.
+
+The **Hosted workspace** link inside the local wallet opens the suggested node in the current profile. It requires a running node and does not switch to an existing desktop workspace profile. Use `--workspace` for that profile. [Workspace profile linking](../../docs/wallet-recovery.md#link-hosted-workspace-profiles) and workspace recovery kits apply only to that application.
+
+## Connect to an HTTPS workspace
+
+For an existing hosted account, supply its exact origin. Use its lowercase DNS name and any nonstandard port. Omit credentials, path, trailing slash, query and fragment.
+
+```sh
+ZWEB_DESKTOP_ORIGIN=https://workspace.example.org bun run desktop
+# Or launch the packaged application
+ZWEB_DESKTOP_ORIGIN=https://workspace.example.org apps/desktop/dist/Zweb.app/Contents/MacOS/Zweb
+```
+
+This setting explicitly opens `/workspace/`. The launcher checks the TLS certificate, Zweb profile at `/api/health`, readiness at `/api/ready` and HTML at `/workspace/`. A failed check or redirect stops launch. Each HTTPS origin has its own profile. Omit the setting to return to the local wallet.
 
 ## Package a local application
 
@@ -36,13 +48,13 @@ bun run test:desktop
 open apps/desktop/dist/Zweb.app
 ```
 
-The build compiles the TypeScript host with Bun, packages the optimized Rust service executable and console assets, and checks the macOS ad hoc signature. The application runs without a separate Bun or Rust installation. It requires the browser above. The local signature has no verified publisher identity. External distribution requires a developer signature and notarization. The smoke check uses a disposable local home, an ephemeral loopback port and the packaged binaries. It does not create a wallet or exercise the passkey prompt.
+The build bundles the static client, Bun launcher and optional Rust workspace executable. A packaged app requires the browser above and can run without a separate Bun or Rust installation. The macOS signature is ad hoc and has no verified publisher identity. External distribution requires a developer signature and notarization.
+
+The packaged smoke test checks isolated startup, port collisions, opt-in SQLite and hosted HTTPS behavior in a disposable home. After packaging, `bun run apps/desktop/check-window.ts` checks whether the browser reports a built-in user-verifying authenticator on localhost. It also creates a disposable DID with a virtual authenticator and verifies that the same DID unlocks after an offline reload without contacting a node. Neither test requests a personal passkey. Verify the actual prompt and cross-device pairing on the intended hardware.
 
 ## Storage and trust
 
-* By default the launcher connects to a healthy Zweb service already listening on localhost port 4180, including a local Compose deployment. Otherwise it starts the packaged server, signer and witness on this Mac. On quit it stops only the services it launched.
-* The desktop's private SQLite database is separate from Compose PostgreSQL and the browser launcher's SQLite database. To keep using a wallet enrolled on Compose, keep that deployment running. Switching databases at the same address will not move the account. The desktop browser profile has its own session cookies and device keys.
-* Use `PORT` to select a different local service. A changed port creates a new browser profile. The default data directory is `~/Library/Application Support/Zweb Desktop`. A private absolute path in `WEB5_DESKTOP_HOME` selects a different profile and local data directory. Keep the whole directory private. Preserve the signer and witness stores with the wallet.
-* Only use the desktop on a trusted host. Verify the origin before linking. Health checks cannot establish the integrity of the code served by a wallet operator. No RPC credentials, viewing keys or environment secrets are passed to the browser by the launcher.
-
-After packaging, `bun run apps/desktop/check-window.ts` briefly opens a separate test profile and checks that the browser reports a built-in user-verifying authenticator on localhost. It uses a disposable loopback page, never requests a passkey and closes the window automatically. With the console and debug server built, use `bun --no-env-file scripts/link-e2e.ts --mac` to test linking with the app window and `bun run test:recovery` for registration and kit recovery. Both use virtual authenticators. Verify the actual passkey prompt on the intended Mac separately.
+* The launcher stores profiles in `~/Library/Application Support/Zweb Desktop`. Set `WEB5_DESKTOP_HOME` to a private absolute path to use a different directory. Keep the entire directory private. Clearing the profile or site data can destroy local key material.
+* `ZWEB_DESKTOP_PORT` sets the wallet port and selects its profile, defaulting to `profile-wallet-4280`. The launcher must own both IPv4 and IPv6 loopback listeners. If either is occupied, quit the conflicting process before opening this wallet. Switching to another port opens a different origin and profile.
+* `PORT` sets the local node suggestion and selects the local workspace in workspace mode. The default workspace retains `profile-4180` and its private `service` directory. Changing this node setting leaves the local wallet profile alone. Preserve workspace signer and witness stores with the workspace database.
+* Use a trusted Mac and browser. Verify the app source before creating or linking a wallet. Service health checks cannot establish the integrity of code a workspace operator serves. The launcher passes a restricted environment to the browser without RPC credentials or viewing keys.

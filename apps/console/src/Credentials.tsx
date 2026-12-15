@@ -155,7 +155,7 @@ export default function Credentials({user,api,command}:CredentialProps){
     <div className="page-head"><h1>Credentials</h1><button className="btn small" disabled={pending} onClick={()=>run(load)}><RefreshCw size={15}/>Refresh</button></div>
     {error&&<p className="dcxl-error" role="alert">{error}</p>}
     {notice&&<p className="dcxl-good" role="status">{notice}</p>}
-    {!data&&pending&&<p>Opening wallet…</p>}
+    {!data&&pending&&<p>Opening workspace credentials…</p>}
     {data&&<>
       {!source&&<section className="card stack dcxl-intro">
         <Fingerprint size={30}/>

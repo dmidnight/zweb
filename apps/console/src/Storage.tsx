@@ -1,9 +1,14 @@
 import {useCallback,useEffect,useMemo,useRef,useState,type ChangeEvent,type DragEvent} from 'react'
 import {CheckCircle2,CloudUpload,Download,FileText,FolderOpen,HardDrive,LockKeyhole,NotebookPen,RefreshCw,Search,ShieldCheck,Trash2,Upload} from 'lucide-react'
 import {fingerprint,type RecordItem} from '../../../packages/dwn/index.ts'
+import {deviceKey} from '../../../packages/wallet/authority.ts'
 import SealedFiles from './SealedFiles'
 import {NewNote,OpenNote} from './ClientVault'
 import {storageKey} from './device-keys'
+import type {Wallet} from './local-vault'
+import {replicaStatus,sync as syncProviders} from './replicas'
+import {localDrive} from './drive-local'
+import {withLocalMutation} from './drive-lock'
 import {downloadName,droppedFiles,maxRecords,pickedFiles,type Source} from './drive-files'
 import {batch,deletionIds,downloadChunks,downloadFile,encryptedChunks,readRecord,streamFiles,syncDrive,type Drive,type Entry} from './drive-sync'
 import {prepareDelete,prepareUpload,retryableTransferError,type Transfer} from './drive-transfer'
@@ -49,7 +54,7 @@ function Usage({data}:{data:Drive}) {
   const hosted=data.storageMode==='hosted'&&data.quotaBytes!==null
   return <div className="z-drive-usage">
     <div className="page-head">
-      <span className="row"><HardDrive size={16}/>{hosted?'Hosted':'Self-hosted'} · {size(data.usedBytes)}{hosted&&' of '+size(data.quotaBytes!)} used</span>
+      <span className="row"><HardDrive size={16}/>{data.source?'This device':hosted?'Hosted':'Self-hosted'} · {size(data.usedBytes)}{hosted&&' of '+size(data.quotaBytes!)} used</span>
       {hosted&&<a href="#/lease">Storage plan</a>}
     </div>
     {hosted&&<progress aria-label="Storage used" max={Math.max(1,data.quotaBytes!)} value={data.usedBytes}/>}
@@ -57,17 +62,29 @@ function Usage({data}:{data:Drive}) {
 }
 function count(n:number,noun='item') {return n+' '+noun+(n===1?'':'s')}
 
-export default function Storage({user}:{user:{id:string}}) {
-  return <WalletDrive key={user.id} account={user.id}/>
+type StorageProps={user:{id:string}}|{wallet:Wallet,refresh?:()=>void}
+
+export default function Storage(props:StorageProps) {
+  if('user' in props)return <WalletDrive key={props.user.id} account={props.user.id}/>
+  const {wallet,refresh}=props
+  return <WalletDrive key={wallet.did} account={wallet.did} wallet={wallet} updated={refresh}/>
 }
 
-function WalletDrive({account}:{account:string}) {
+function WalletDrive({account,wallet,updated}:{account:string,wallet?:Wallet,updated?:()=>void}) {
+  const source=useMemo(()=>wallet?localDrive(wallet):undefined,[wallet])
+  const device=useMemo(()=>wallet&&!wallet.locked?deviceKey(wallet.seed):undefined,[wallet])
+  const rights=wallet?.authority.events.at(-1)?.body.devices.find(d=>d.key===device)?.rights
+  const mayAdd=!wallet||!!rights?.includes('write')
+  const mayDelete=!wallet||!!rights?.includes('delete')
+  const fileKey=()=>source?source.key():storageKey(account)
   const [data,set]=useState<Drive>()
   const [busy,pending]=useState(false)
   const [error,report]=useState('')
   const [network,warn]=useState('')
   const [notice,say]=useState('')
   const [syncing,sync]=useState(false)
+  const [provider,setProvider]=useState({busy:!!wallet,message:'Checking replicas…',error:false})
+  const providerEpoch=useRef(0),providerActive=useRef(false)
   const [dragging,drag]=useState(false)
   const [query,search]=useState('')
   const [shown,showMore]=useState(pageSize)
@@ -86,7 +103,7 @@ function WalletDrive({account}:{account:string}) {
     const generation=++epoch.current
     syncActive.current=true;sync(true)
     try {
-      const next=await syncDrive(account,await storageKey(account),previous,deleted)
+      const next=await syncDrive(account,await fileKey(),previous,deleted,source)
       if(generation!==epoch.current)return
       if(current.current&&next.cursor<current.current.cursor)throw Error('Stale storage snapshot.')
       current.current=next
@@ -100,16 +117,44 @@ function WalletDrive({account}:{account:string}) {
       if(generation===epoch.current){syncActive.current=false;sync(false)}
     }
   }
+
+  // Show local results as soon as they are verified. Only the latest request
+  // can update the sync status. A transfer confirms its own receipt set from
+  // the pre-transfer cursor, so never supersede it.
+  async function replicate() {
+    if(!wallet||wallet.locked||!active.current)return
+    const generation=++providerEpoch.current
+    const authority=wallet.authority
+    providerActive.current=true
+    setProvider({busy:true,message:'Checking replicas…',error:false})
+    let message:string,error=false
+    try {message=await syncProviders(wallet)}
+    catch(e) {error=true;message='Provider sync failed. '+errorMessage(e)}
+    if(generation!==providerEpoch.current)return
+    if(wallet.authority!==authority)updated?.()
+    if(!wallet.locked&&!working.current&&!job.current&&!syncActive.current&&
+      wallet.authority.events.at(-1)?.body.services.length)await refresh()
+    if(generation!==providerEpoch.current)return
+    providerActive.current=false
+    setProvider({busy:false,message,error})
+  }
+  async function load() {
+    if(await refresh())void replicate()
+    else if(wallet&&!providerActive.current&&active.current)
+      setProvider({busy:false,message:'Waiting for local storage.',error:true})
+  }
   useEffect(()=>{
     active.current=true
-    void refresh()
-    const timer=setInterval(()=>{if(!document.hidden&&!syncActive.current&&!working.current&&!job.current)void refresh()},30000)
+    void load()
+    const timer=setInterval(()=>{
+      if(!document.hidden&&!wallet?.locked&&!syncActive.current&&!providerActive.current&&!working.current&&!job.current)void load()
+    },30000)
     return ()=>{
-      active.current=false;clearInterval(timer);epoch.current++
+      active.current=false;clearInterval(timer);epoch.current++;providerEpoch.current++
       job.current?.controller.abort()
       void job.current?.transfer?.cancel().catch(()=>{})
     }
-  },[account])
+  },[account,wallet])
 
   async function run(fn:()=>Promise<void>) {
     if(working.current||!active.current)return
@@ -138,12 +183,12 @@ function WalletDrive({account}:{account:string}) {
     let committed=false
     task.resume=async()=>{
       try {
-        if(!committed)await transfer.send()
+        if(!committed)await (wallet?withLocalMutation(wallet,transfer.send):transfer.send())
         if(signal.aborted)return
         committed=true
         say('Verifying storage receipts…')
         await confirm(transfer.ids)
-        if(!signal.aborted)job.current=undefined
+        if(!signal.aborted){job.current=undefined;void replicate()}
       } catch(error) {
         if(signal.aborted)return
         // Retry the same plan on transport failure. Once published, retry
@@ -177,7 +222,7 @@ function WalletDrive({account}:{account:string}) {
       say('Reading your selection…')
       const files=Array.isArray(sources)?sources:await droppedFiles(sources,signal)
       total=files.length
-      return prepareUpload(await storageKey(account),data.scope,files,say,signal)
+      return prepareUpload(await fileKey(),data.scope,files,say,signal,source)
     },async ids=>{
       // Replay from the pre-transfer cursor on retry. A prior page might
       // have omitted an earlier receipt while advancing to a later one.
@@ -199,7 +244,7 @@ function WalletDrive({account}:{account:string}) {
   const full=!!data&&data.storageMode==='hosted'&&data.quotaBytes!==null&&data.usedBytes>=data.quotaBytes
   const task=job.current
   const locked=busy||!!network||!!task
-  const cannotAdd=locked||full
+  const cannotAdd=locked||full||!mayAdd
   function drop(event:DragEvent) {
     event.preventDefault();drag(false)
     if(!cannotAdd)void run(()=>upload(event.dataTransfer))
@@ -223,11 +268,11 @@ function WalletDrive({account}:{account:string}) {
     const parts:Blob[]=[]
     try {
       for await (const chunk of chunks) {
-        if(!active.current)throw new DOMException('Wallet closed.','AbortError')
+        if(!active.current||wallet?.locked)throw new DOMException('Wallet closed.','AbortError')
         if(writer)await writer.write(chunk)
         else parts.push(new Blob([chunk])) // Snapshot before the next read wipes the bytes.
       }
-      if(!active.current)throw new DOMException('Wallet closed.','AbortError')
+      if(!active.current||wallet?.locked)throw new DOMException('Wallet closed.','AbortError')
       if(writer)await writer.close()
       else save(name,new Blob(parts,{type}))
     } catch(error) {
@@ -246,7 +291,7 @@ function WalletDrive({account}:{account:string}) {
       }
     }
     async function* content() {
-      const key=await storageKey(account)
+      const key=await fileKey()
       if(chosen.length===1)yield* downloadChunks(key,drive,chosen[0])
       else yield* zipChunks(archive(key))
     }
@@ -268,8 +313,8 @@ function WalletDrive({account}:{account:string}) {
       if(!after||ids.some(id=>after.records.has(id)))throw Error('Could not verify every deletion receipt. Sync records and check your file list.')
       select(new Set());say('Deleted '+count(chosen.length)+'.')
     }
-    if(ids.length>maxRecords) {
-      await start('delete',signal=>prepareDelete(data.scope,ids,say,signal),verify)
+    if(source||ids.length>maxRecords) {
+      await start('delete',signal=>prepareDelete(data.scope,ids,say,signal,source),verify)
     } else {
       try {await batch(data.scope,{delete:ids})}
       catch(error){if(active.current)await refresh();throw error}
@@ -278,24 +323,29 @@ function WalletDrive({account}:{account:string}) {
   }
   async function view(entry:Entry) {
     if(!data)return
-    const text=await (await downloadFile(await storageKey(account),data,entry)).text()
-    if(!document.hidden&&active.current)show({id:entry.item.id,text})
+    const text=await (await downloadFile(await fileKey(),data,entry)).text()
+    if(!document.hidden&&active.current&&!wallet?.locked)show({id:entry.item.id,text})
   }
   return <div className="stack z-storage">
     <div className="page-head">
-      <div><div className="eyebrow">Personal wallet</div><h1>Encrypted storage</h1></div>
-      <button className="btn" disabled={syncing||busy||stopping} onClick={()=>refresh()}><RefreshCw size={16}/>{syncing?'Syncing…':'Sync records'}</button>
+      <div><div className="eyebrow">{wallet?'Personal wallet':'My workspace'}</div><h1>Encrypted storage</h1></div>
+      <button className="btn" disabled={syncing||provider.busy||busy||stopping} onClick={()=>load()}><RefreshCw size={16}/>{syncing||provider.busy?'Syncing…':'Sync records'}</button>
     </div>
-    {network&&<p role="alert">{network} <a href="#/security">Wallet security</a></p>}
+    {wallet&&<p role={provider.error?'alert':'status'} aria-label="Provider sync" data-syncing={provider.busy}
+      data-pending={!provider.busy&&!provider.error&&replicaStatus(wallet).pending}>
+      {provider.message} <a href="#/network">Manage providers</a>
+    </p>}
+    {network&&<p role="alert">{network} <a href="#/security">{wallet?'Wallet security':'Workspace security'}</a></p>}
     {data&&<>
       <section className={'card stack z-drive'+(dragging?' is-dragging':'')} onDragOver={e=>{
         if(e.dataTransfer.types.includes('Files')){e.preventDefault();e.dataTransfer.dropEffect=cannotAdd?'none':'copy';drag(!cannotAdd)}
       }} onDragLeave={e=>{if(!e.currentTarget.contains(e.relatedTarget as Node|null))drag(false)}} onDrop={drop}>
         <Usage data={data}/>
-        <div className="z-drive-drop">
+        {mayAdd?<div className="z-drive-drop">
           <CloudUpload size={32} strokeWidth={1.6}/>
           <div><h2>{dragging?'Drop to encrypt':<><span className="z-drive-desktop">Drop files or folders here</span><span className="z-drive-touch">Choose files or folders</span></>}</h2>
-            <p>Approve the whole selection once. Your wallet uploads large files in encrypted chunks.</p></div>
+            <p>Approve the whole selection once. Large files are stored in encrypted chunks.
+              {wallet&&!!wallet.authority.events.at(-1)?.body.services.length&&' Your providers receive encrypted copies.'}</p></div>
           <div className="row">
             <input type="file" multiple hidden id="drive-files" ref={picker} aria-label="Choose files" disabled={cannotAdd} onChange={choose}/>
             <input type="file" multiple hidden id="drive-folder" ref={el=>{folder.current=el;el?.setAttribute('webkitdirectory','')}} aria-label="Choose folder" disabled={cannotAdd} onChange={choose}/>
@@ -303,12 +353,15 @@ function WalletDrive({account}:{account:string}) {
             <button className="btn" disabled={cannotAdd} onClick={()=>folder.current?.click()}><FolderOpen size={16}/>Add folder</button>
             <button className="btn" disabled={cannotAdd||draft} onClick={()=>compose(true)}><NotebookPen size={16}/>New note</button>
           </div>
-        </div>
+        </div>:<p>This device can read files. Use a device with write permission to add files or notes.</p>}
+        {mayAdd&&!mayDelete&&<p>This device can add files and notes. Deleting them requires separate permission.</p>}
         {full&&<p role="alert">You’ve used your available storage. Update your storage plan or delete items to upload more.</p>}
         <div className="z-drive-trust">
           <LockKeyhole size={16}/>
-          <p>Your wallet encrypts names and contents here. Your node sees sizes and activity.
-            {' '}<a href="#/security">Back up your wallet</a> before clearing browser data or changing devices.</p>
+          {wallet?<p>Your wallet encrypts names and contents here. Providers can see sizes and activity.
+            {' '}<a href="#/security">Link a second device</a> and verify a synced copy before clearing this device.</p>:
+            <p>This browser encrypts names and contents here. Your node sees sizes and activity.
+              {' '}<a href="#/security">Back up your workspace keys</a> before clearing browser data or changing devices.</p>}
         </div>
         {draft&&<NewNote save={file=>void run(()=>upload([{file,path:file.name,kind:'note'}],true))}
           disabled={cannotAdd} close={()=>compose(false)}/>}
@@ -325,7 +378,7 @@ function WalletDrive({account}:{account:string}) {
         <div className="page-head">
           <h2>Files and notes <span>{entries.length}</span></h2>
           {!!entries.length&&<label className="z-drive-search"><Search size={16}/><input type="search" aria-label="Search files and notes" autoComplete="off" spellCheck={false}
-            placeholder="Search this wallet" value={query} disabled={busy||!!task} onChange={e=>{search(e.target.value);showMore(pageSize);select(new Set());ask(false);closeNote()}}/></label>}
+            placeholder={wallet?'Search this wallet':'Search this workspace'} value={query} disabled={busy||!!task} onChange={e=>{search(e.target.value);showMore(pageSize);select(new Set());ask(false);closeNote()}}/></label>}
         </div>
         {!entries.length?<p>Your encrypted files and notes will appear here.</p>:!visible.length?<p>No matching names.</p>:<>
           <div className="page-head z-drive-actions">
@@ -334,11 +387,11 @@ function WalletDrive({account}:{account:string}) {
               {chosen.length?chosen.length+' selected':visible.length>shown?'Select all '+visible.length:'Select all'}</label>
             <div className="row">
               <button className="btn small" disabled={locked||!chosen.length} onClick={()=>run(download)}><Download size={15}/>Download</button>
-              <button className="btn small danger" disabled={locked||!chosen.length} onClick={()=>ask(true)}><Trash2 size={15}/>Delete</button>
+              {mayDelete&&<button className="btn small danger" disabled={locked||!chosen.length} onClick={()=>ask(true)}><Trash2 size={15}/>Delete</button>}
             </div>
           </div>
-          {confirm&&<div className="stack z-drive-confirm">
-            <p>Delete {count(chosen.length)} from this node? This cannot be undone. Signed deletion receipts remain in the log.</p>
+          {mayDelete&&confirm&&<div className="stack z-drive-confirm">
+            <p>Delete {count(chosen.length)} from {wallet?'this device and its synced replicas':'this node'}? This cannot be undone. Signed deletion receipts remain in the log.</p>
             <div className="row">
               <button className="btn danger" disabled={locked} onClick={()=>run(remove)}>Confirm delete</button>
               <button className="btn" disabled={busy} onClick={()=>ask(false)}>Cancel</button>
@@ -375,11 +428,14 @@ function WalletDrive({account}:{account:string}) {
         </>}
       </section>
       <details className="card"><summary><ShieldCheck size={16}/> Storage signing key</summary>
-        <p>This browser remembers the first key it sees for this wallet. Compare the fingerprint with your node before relying on its receipts.</p>
+        <p>{wallet?'This wallet signs local receipts for this origin. Providers sign their own receipts with separate keys.':
+          'This browser remembers the first key it sees for this workspace. Compare the fingerprint with your node before relying on its receipts.'}</p>
         <code>{fingerprint(data.scope.publicKeyJwk)}</code>
       </details>
-      <SealedFiles scope={data.scope} records={data.packages} disabled={locked} full={full} refresh={async()=>{await refresh()}}
-        read={(item:RecordItem)=>readRecord(data.scope,item)} save={save}/>
+      {/* Replica sync authenticates drive manifests with the wallet file key.
+          Store standalone sealed packages as encrypted files in local wallets. */}
+      {!wallet&&<SealedFiles scope={data.scope} records={data.packages} disabled={locked} full={full} refresh={load}
+        read={(item:RecordItem)=>readRecord(data.scope,item)} save={save}/>}
     </>}
   </div>
 }

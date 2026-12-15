@@ -107,7 +107,7 @@ function Transfer({state,send,navigate,book,user}:Props) {
           <p>Issuer fingerprint · <code>{hash(book.publicKey)}</code></p>
           <p>Share the head and fingerprint separately. The encrypted journal includes all recorded member and case data. External files and provider access must be transferred separately.</p>
           <label>Recipient code<textarea rows={3} spellCheck={false} disabled={busy} value={code} onChange={e=>{setCode(e.target.value.trim());setRecipientPin('')}}/></label>
-          {recipientPin?<><p>Check this fingerprint with the recipient over a separate channel. Only that wallet or offline receiver can open this copy.</p>
+          {recipientPin?<><p>Check this fingerprint with the recipient over a separate channel. Opening this copy requires the corresponding private key.</p>
             <code>{recipientPin}</code>
             <button className="btn primary" disabled={busy} onClick={()=>doAction(async()=>{
               download(await seal({source:realm,book},code,'exit',exit.destination),'encrypted-exit')
@@ -223,7 +223,7 @@ function Transfer({state,send,navigate,book,user}:Props) {
       })}
       <section className="card stack">
         <h2>Export review archive</h2>
-        <p>Your wallet encrypts the selected snapshot, discrepancies, links and receipts for you. Review copies cannot authorize a transfer.</p>
+        <p>Your browser encrypts the selected snapshot, discrepancies, links and receipts for you. Review copies cannot authorize a transfer.</p>
         <div><button className="btn" disabled={busy||!actor.roles.some((r:string)=>['owner','publisher','reconciler'].includes(r))} onClick={()=>doAction(async()=>{
           download(await seal(b,await ownCode(),'review',realm),'encrypted-review')
         })}><Download size={15}/> Download encrypted copy</button></div>

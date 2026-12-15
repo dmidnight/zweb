@@ -107,9 +107,9 @@ async function wallet(browser:Browser,origin:string,name:string){
     await page.locator('dialog').waitFor({state:'hidden'})
   }
   const fits=async()=>assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1))
-  await page.goto(origin)
+  await page.goto(origin+'/workspace/')
   await page.getByLabel('Display name').fill(name)
-  await click('Create wallet')
+  await click('Create workspace account')
   await button('New organization').waitFor()
   async function enroll(){
     await nav('Credentials')

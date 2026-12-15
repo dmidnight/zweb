@@ -2,7 +2,7 @@
 
 Run `bun apps/verifier/interval.ts evidence.json trusted.json` with Bun 1.4. This command answers two narrow questions under a fixed exclusive-seat rule. Was the named actor eligible for a specific duty immediately before a particular decision group? Does that same appointment and authority generation remain eligible at the supplied cutoff?
 
-The inputs are external attestations. This format is separate from the application’s wallet journal. A passkey signature, membership snapshot, old export or a list of selected appointment receipts cannot supply this evidence. The wallet service currently has no producer for these independent declarations. The verifier never fetches a missing proof. The [executable test vectors](interval.test.ts) generate test-only signatures.
+The inputs are external attestations. This format is separate from the application’s wallet journal. A passkey signature, membership snapshot, old export or a list of selected appointment receipts cannot supply this evidence. The workspace service currently has no producer for these independent declarations. The verifier never fetches a missing proof. The [executable test vectors](interval.test.ts) generate test-only signatures.
 
 ## Trust and use
 

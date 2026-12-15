@@ -17,6 +17,19 @@ These are checks of individual constraints. They do not prove a distributed serv
 
 ## Wallet evidence
 
+The command `bun run test:wallet` runs the [same wallet exercises](../scripts/wallet-acceptance.ts) as the complete release check. The following table defines the scope of each local result.
+
+| Check | Evidence |
+| --- | --- |
+| local-records | Encrypted IndexedDB storage, tampering, multipart selection and record pagination |
+| control-recovery | Fresh virtual passkey, offline restore and controller rotation |
+| edge | Independent signed requests, role limits, rollback, replay and provider restart |
+| directory | Three local peers, verified routing, enrollment and withdrawal |
+| provider-wallet | Private settings catch-up, selective publication, retries and user consent |
+| native-wallet | QR image scan, provider and app loss, verified file recovery, replacement and device revocation |
+| cross-origin-wallet | Two TLS client sites with different WebAuthn relying parties and an independent relay on loopback |
+| edge-lease | DID-authorized capacity, repeated payments and corrections against a synthetic local receiver |
+
 For the [wallet independence exercise](acceptance.md#wallet-independence), test the [DID wallet](did-wallet.md) with independent clients and provider stores. Retain the build identities, verified history and service heads, device public key fingerprints, authorization scope, receipt checks, before and after content digests and denial results in the protected review packet. Document which endpoints were unreachable and prove the replacement client could start without the original host. Record the last authority update each provider actually observed. Show what happens to an offline replica that missed a revocation.
 
 Separate simulated authenticators, distinct profiles on one machine, physical devices and independently implemented clients in the results. Only the corresponding test supports each claim. Exclude QR payloads, secret keys, reusable capabilities, private record contents and live endpoint inventories from published evidence.

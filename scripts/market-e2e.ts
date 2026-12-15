@@ -40,9 +40,9 @@ async function wallet(browser:Browser,url:string,name:string){
   await cdp.send('WebAuthn.enable')
   await cdp.send('WebAuthn.addVirtualAuthenticator',{options:{protocol:'ctap2',transport:'internal',
     hasResidentKey:true,hasUserVerification:true,isUserVerified:true,automaticPresenceSimulation:true}})
-  await page.goto(url)
+  await page.goto(url+'/workspace/')
   await page.getByLabel('Display name').fill(name)
-  await click(page,'Create wallet')
+  await click(page,'Create workspace account')
   await page.getByText('No organizations yet').waitFor()
   return page
 }
@@ -110,7 +110,7 @@ await Bun.write(${JSON.stringify(sink)},await Bun.stdin.text())
     return (await res.json() as {offers:Offer[]}).offers
   }
   async function market(page:Page){
-    await page.goto(url+'/#/market')
+    await page.goto(url+'/workspace/#/market')
     await page.getByRole('heading',{name:'Credential marketplace'}).waitFor()
   }
   async function run(page:Page,path:string,name:string){
@@ -256,7 +256,7 @@ await Bun.write(${JSON.stringify(sink)},await Bun.stdin.text())
   assert.deepEqual(found.key,unsigned.key)
   await checkDiscovery(other.url,token,url,offer,offerId,beneficiary)
   assert.equal((await status(remote)).listingZats,null)
-  await remote.goto(other.url+'/#/market')
+  await remote.goto(other.url+'/workspace/#/market')
   await field(remote,'Search by credential type').fill(credentialType)
   await click(remote,'Search')
   const fingerprint=field(remote,'Trusted key fingerprint')
@@ -266,7 +266,7 @@ await Bun.write(${JSON.stringify(sink)},await Bun.stdin.text())
   assert.equal(await visit.count(),0)
   await fingerprint.fill(hash(unsigned.key))
   await click(remote,'Check and save key')
-  assert.equal(await visit.getAttribute('href'),url+'/#/market')
+  assert.equal(await visit.getAttribute('href'),url+'/workspace/#/market')
   console.log('Verified paid publication and discovery on an independent peer.')
 
   await market(holder)
@@ -396,7 +396,7 @@ await Bun.write(${JSON.stringify(sink)},await Bun.stdin.text())
   const observerSignature=sign({profile:'zweb.vault.settlement/1',digest:item.digest,...receipt})
   assert.ok(!(await approved(owner,spendPath+'reconcile',{...item,...receipt,signature:observerSignature})).ok(),'Accepted unmined sweep')
   await writeFile(join(dir,'sweep.confirmed'),'fixture')
-  await owner.goto(url+'/#/treasuries')
+  await owner.goto(url+'/workspace/#/treasuries')
   await click(owner,'Payments')
   await owner.locator('summary',{hasText:'exported'}).click()
   await field(owner,'Transaction ID').fill(receipt.transaction)

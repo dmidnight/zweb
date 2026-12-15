@@ -139,7 +139,7 @@ function Session({api,command}:SessionProps){
         {!data.enabled&&<p className="fed-warning">Exchange is disabled. Your operator must configure an HTTPS origin and allow at least one partner origin.</p>}
         {card?<><p>Share this public card with a partner you know. Both sides must verify their partner independently.</p>
           <Identity card={card}/>
-          <p>Partners verify this signing DID and your ML-KEM-768 encryption key against the root fingerprint. Rotation changes both keys and the DID. Your <a href="#/identity">wallet DID</a> has its own key.</p>
+          <p>Partners verify this signing DID and your ML-KEM-768 encryption key against the root fingerprint. Rotation changes both keys and the DID. Your <a href="#/identity">portable DID</a> has its own key.</p>
           <div className="row">
             <button className="btn" disabled={pending} onClick={()=>run(async()=>{
               const {origin,alias,pin,did,sequence}=card
@@ -150,7 +150,7 @@ function Session({api,command}:SessionProps){
           </div>
           <Json title="View card JSON" value={{origin:card.origin,alias:card.alias,pin:card.pin,did:card.did,sequence:card.sequence}}/>
         </>:<><p>Create a public connection card to exchange limited credential claims with trusted partners.</p>
-          {data.enabled&&<div><button className="btn primary" disabled={disabled} onClick={()=>confirm('Create connection card','enable',{},'Set up the alias, root and transport identifier used for this wallet’s exchanges.')}>Create connection card</button></div>}</>}
+          {data.enabled&&<div><button className="btn primary" disabled={disabled} onClick={()=>confirm('Create connection card','enable',{},'Set up the alias, root and transport identifier for this workspace account.')}>Create connection card</button></div>}</>}
       </section>
       {card&&<>
         <section className="card stack">
@@ -171,7 +171,7 @@ function Session({api,command}:SessionProps){
           <h2><ArrowUpRight size={20}/> Share a claim</h2>
           {!data.credentials.length?<p className="muted">Request an active credential in Credentials first.</p>:<form className="stack" onSubmit={e=>{
             e.preventDefault()
-            if(partner&&credential)confirm('Send claim','send',{peerId,credentialId,purpose:purpose.trim()},'Disclose '+credential.type+' expiring '+time(credential.expiresAt)+' for “'+purpose.trim()+'”. The recipient receives an attestation of type and expiry. Your full JWT stays in your wallet.',partner)
+            if(partner&&credential)confirm('Send claim','send',{peerId,credentialId,purpose:purpose.trim()},'Disclose '+credential.type+' expiring '+time(credential.expiresAt)+' for “'+purpose.trim()+'”. The recipient receives an attestation of type and expiry. This workspace service keeps the full JWT.',partner)
           }}>
             <label>Partner<select required value={peerId} onChange={e=>selectPeer(e.target.value)}><option value="">Select partner</option>{active.map(p=><option value={p.id} key={p.id}>{p.origin} · {p.alias}</option>)}</select></label>
             <label>Credential<select required value={credentialId} onChange={e=>selectItem(e.target.value)}><option value="">Select credential</option>{data.credentials.map(c=><option value={c.id} key={c.id}>{c.type} · {c.id}</option>)}</select></label>

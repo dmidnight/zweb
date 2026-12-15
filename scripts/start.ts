@@ -51,6 +51,21 @@ async function launch(mode:string,url:string) {
 
 async function main() {
   const mode = process.argv[2] ?? 'browser'
+  if (mode==='wallet') {
+    const {desktopPorts,serveClient}=await import('../apps/desktop/window-static.ts')
+    const {port,node}=desktopPorts({ZWEB_DESKTOP_PORT:process.env.ZWEB_WALLET_PORT??'4281',PORT:process.env.PORT})
+    const root=resolve(import.meta.dir,'..')
+    if (['react','qr'].some(name=>!existsSync(resolve(root,'node_modules',name,'package.json'))))
+      await execute(process.execPath,'--no-env-file','install','--frozen-lockfile')
+    await execute(process.execPath,'--no-env-file',resolve(root,'apps/console/build.ts'))
+    const client=serveClient(root,node,port)
+    const stop=()=>{void client.close()}
+    process.once('SIGINT',stop)
+    process.once('SIGTERM',stop)
+    console.log('Zweb standalone wallet at '+client.origin+'/')
+    await launch('browser',client.origin+'/')
+    return
+  }
   if (!['browser','simulator'].includes(mode)) throw Error('Unknown launch mode')
   const service = await launchLocal()
   if (!service.owned) console.log('Using the running Zweb server.')

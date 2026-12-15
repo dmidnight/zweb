@@ -28,9 +28,9 @@ async function wallet(name:string){
   await dev.send('WebAuthn.enable')
   await dev.send('WebAuthn.addVirtualAuthenticator',{options:{protocol:'ctap2',transport:'internal',
     hasResidentKey:true,hasUserVerification:true,isUserVerified:true,automaticPresenceSimulation:true}})
-  await page.goto(server.url)
+  await page.goto(server.url+'/workspace/')
   await page.getByLabel('Display name').fill(name)
-  await page.getByRole('button',{name:'Create wallet'}).click()
+  await page.getByRole('button',{name:'Create workspace account'}).click()
   await page.getByText('No organizations yet').waitFor({timeout:8000})
   async function post(path:string,body:Fields){
     const {status,result}=await page.evaluate(async ({path,body})=>{

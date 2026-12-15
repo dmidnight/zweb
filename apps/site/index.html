@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#060706">
 <meta name="referrer" content="no-referrer">
-<meta name="description" content="Explore the Zweb pilot. Try private age proofs, portable identity and encrypted files in a local wallet inspired by Zcash.">
+<meta name="description" content="Explore Zweb, a private pilot inspired by Zcash. Create a portable identity on your device, link a second device and choose where your encrypted files live.">
 <meta property="og:title" content="Zweb — Prove more. Reveal less.">
 <meta property="og:description" content="An experimental wallet for people and their agents, inspired by Zcash.">
 <meta property="og:image" content="https://dmidnight.github.io/zweb/portrait.png">
@@ -38,7 +38,7 @@
 <div class="heroText">
 <div class="label eyebrow"><b></b> Private pilot</div>
 <h1>Prove more.<br><em>Reveal less.</em></h1>
-<p>Inspired by Zcash, Zweb lets you prove your age, share credentials and encrypt files in your own wallet.</p>
+<p>Inspired by Zcash, Zweb puts your identity and encrypted files on your devices. You choose what to share.</p>
 <div class="actions"><a href="#how" class="primary">Explore Zweb <svg><use href="#arrow"/></svg></a>
 <button data-film class="watch"><span><svg><use href="#play"/></svg></span>Watch film <small>00:30</small></button></div>
 </div>
@@ -50,7 +50,7 @@
 <div class="label number">01 &nbsp; / &nbsp; Zero-knowledge proofs</div>
 <div class="split"><div>
 <h2>Keep your<br>birthday <em>yours.</em></h2>
-<p class="lead">A site asks if you’re 18 or older. A trusted issuer checks your birth date. Your wallet can then prove you qualify without showing the site your birthday.</p>
+<p class="lead">A site asks if you’re 18 or older. A trusted issuer checks your birth date. In Zweb’s proof experiment, you can show the site you qualify without sharing your birthday.</p>
 <button class="more" data-film><svg><use href="#play"/></svg> Watch the 30-second film</button>
 </div>
 <div class="demo">
@@ -68,9 +68,9 @@
 <div class="label number">02 &nbsp; / &nbsp; The network</div>
 <h2>A web you can <em>own.</em></h2>
 <div class="features">
-<article><svg viewBox="0 0 100 80" class="art" aria-hidden="true" id="rings"></svg><h3>Take your identity with you</h3><p>Create a portable identity in your wallet. Rotate your keys without changing your identifier. Publish it to connected peers only if you choose.</p><a href="https://github.com/dmidnight/zweb/blob/main/docs/wallet-identity.md">Identity guide <svg><use href="#external"/></svg></a></article>
-<article><svg viewBox="0 0 100 80" class="art" aria-hidden="true" id="stack"></svg><h3>Choose where your files live</h3><p>Encrypt files on your device and keep the keys. Host your own storage node for free or explore how a storage lease works.</p><a href="https://github.com/dmidnight/zweb/blob/main/docs/dwn.md">Private storage <svg><use href="#external"/></svg></a></article>
-<article><svg viewBox="0 0 100 80" class="art" aria-hidden="true" id="waves"></svg><h3>Find a credential</h3><p>Search for issuers or let an agent find one within your price limit. Shielded ZEC payments are experimental and off by default.</p><a href="https://github.com/dmidnight/zweb/blob/main/docs/marketplace.md">Credential marketplace <svg><use href="#external"/></svg></a></article>
+<article><svg viewBox="0 0 100 80" class="art" aria-hidden="true" id="rings"></svg><h3>Take your identity with you</h3><p>Create your identity offline. Link another device by QR code. Each device gets its own signing key and shares the same identifier.</p><a href="https://github.com/dmidnight/zweb/blob/main/docs/did-wallet.md">Identity guide <svg><use href="#external"/></svg></a></article>
+<article><svg viewBox="0 0 100 80" class="art" aria-hidden="true" id="stack"></svg><h3>Choose where your files live</h3><p>Keep encrypted files on one device or sync through storage nodes you choose. Run your own node for free. Publishing its address is optional.</p><a href="https://github.com/dmidnight/zweb/blob/main/docs/dwn.md">Private storage <svg><use href="#external"/></svg></a></article>
+<article><svg viewBox="0 0 100 80" class="art" aria-hidden="true" id="waves"></svg><h3>Find a credential</h3><p>Search for issuers in the hosted workspace or let an agent search within your budget. Shielded ZEC payments are experimental and off by default.</p><a href="https://github.com/dmidnight/zweb/blob/main/docs/marketplace.md">Credential marketplace <svg><use href="#external"/></svg></a></article>
 </div></div></section>
 <section id="origins" class="wrap part">
 <div class="label number">03 &nbsp; / &nbsp; Origins</div>
@@ -82,11 +82,13 @@
 <section id="start"><div class="wrap part">
 <div class="label number">04 &nbsp; / &nbsp; Get started</div>
 <h2>Run Zweb <em>yourself.</em></h2>
-<p class="lead">Start a local wallet with Docker Compose. You can create a passkey, explore credentials and host your own node without buying ZEC.</p>
+<p class="lead">Your wallet works without a hosted account. Try the <a href="https://github.com/dmidnight/zweb#run-the-wallet">browser or Mac app</a> on its own, or run a node alongside it with Docker Compose.</p>
 <div class="terminal"><pre><code id="commands">git clone https://github.com/dmidnight/zweb.git
 cd zweb
 docker compose -f compose.yaml -f compose.node.yaml up --build</code></pre><button id="copy">Copy</button></div>
-<p>Open <a href="http://localhost:4180/">localhost:4180</a> and create your wallet. Under Passkeys, choose <a href="https://github.com/dmidnight/zweb/blob/main/docs/wallet-recovery.md#link-another-device">Set up another device</a> to link a browser or the Mac app. Each gets its own post-quantum signing key. Independent review is pending. Use test data only and keep real funds out of the pilot.</p>
+<p>Open <a href="http://localhost:4180/">localhost:4180</a> and create a wallet with a passkey. Your identity stays private by default. The <a href="http://localhost:4180/workspace/">hosted workspace</a> has a separate account for organizations, credentials and proof experiments.</p>
+<p>To <a href="https://github.com/dmidnight/zweb#link-a-phone-browser-or-mac">link a phone</a>, choose a reachable HTTPS relay under Devices. Scan the QR code in the phone’s wallet and check the number before approving access. The relay carries encrypted messages only during pairing.</p>
+<p>Independent review is pending. Use test data only and keep real funds out of the pilot.</p>
 <a class="primary" href="https://github.com/dmidnight/zweb">View on GitHub <svg><use href="#external"/></svg></a>
 </div></section>
 </main>

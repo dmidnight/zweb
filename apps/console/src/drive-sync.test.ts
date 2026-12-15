@@ -2,7 +2,7 @@ import {test,expect} from 'bun:test'
 import {fixtureSigner} from '../../../scripts/fixture-signature.ts'
 import {chunkBytes,chunkPrefix,chunksPerPage,indexPrefix,manifestPrefix,prepareFile,type PlannedRecord} from '../../../packages/dwn/drive.ts'
 import {type RecordItem} from '../../../packages/dwn/index.ts'
-import {syncDrive,deletionGroups,deletionIds,downloadChunks,downloadFiles,encryptedChunks,encryptedBackup,type Entry} from './drive-sync'
+import {syncDrive,deletionGroups,deletionIds,downloadChunks,downloadFiles,encryptedChunks,encryptedBackup,type Entry,type LocalSource} from './drive-sync'
 
 const account='wallet-test',origin='https://drive.example'
 const key=()=>crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt'])
@@ -10,7 +10,7 @@ const key=()=>crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encr
 // Re-encrypt from the same slices on demand. Neither the fixture nor the
 // wallet reader needs to hold the full source or ciphertext in memory.
 async function withNode(plan:PlannedRecord[],run:(node:{
-  deleted:Set<string>,reads:string[][],corrupt:Set<string>
+  deleted:Set<string>,reads:string[][],corrupt:Set<string>,source:LocalSource,pins:Map<string,string>
 })=>Promise<void>){
   const signer=fixtureSigner()
   const publicKeyJwk={kty:'AKP',alg:'ML-DSA-65',pub:signer.publicKey} as const
@@ -48,11 +48,17 @@ async function withNode(plan:PlannedRecord[],run:(node:{
     return Response.json(id?records[0]:{items:records})
   }
   const pins=new Map<string,string>()
+  const source:LocalSource={
+    scope:()=>({account,origin,publicKeyJwk}),
+    list:async body=>(await fetch('/api/dwn/list',{body:JSON.stringify(body)})).json(),
+    read:async body=>(await fetch('/api/dwn/read',{body:JSON.stringify(body)})).json(),
+    readMany:async body=>(await fetch('/api/dwn/read',{body:JSON.stringify(body)})).json()
+  }
   const globals={fetch,location:{origin},localStorage:{getItem:pins.get.bind(pins),setItem:pins.set.bind(pins)}}
   const saved=Object.keys(globals).map(name=>[name,Object.getOwnPropertyDescriptor(globalThis,name)] as const)
   try {
     for(const [name,value] of Object.entries(globals))Object.defineProperty(globalThis,name,{value,configurable:true})
-    await run({deleted,reads,corrupt})
+    await run({deleted,reads,corrupt,source,pins})
   } finally {
     for(const [name,descriptor] of saved) {
       if(descriptor)Object.defineProperty(globalThis,name,descriptor)
@@ -60,6 +66,33 @@ async function withNode(plan:PlannedRecord[],run:(node:{
     }
   }
 }
+
+test('local drive pins the wallet receipt key and keeps every read off the hosted API',async()=>{
+  const aes=await key()
+  const plan=await prepareFile(aes,account,new File(['private'],'note'),'note','note')
+  await withNode(plan,async({source,pins,deleted})=>{
+    let requests=0
+    Object.defineProperty(globalThis,'fetch',{configurable:true,value:()=>{requests++;throw Error('Network disabled')}})
+    await expect(syncDrive('did:zweb:solo:test',aes)).rejects.toThrow('unlocked local wallet')
+    pins.set('zweb.storage.pin/'+account,'unrelated-hosted-key')
+    const initial=await syncDrive(account,aes,undefined,undefined,source)
+    const drive=await syncDrive(account,aes,initial)
+    const [entry]=drive.files.values()
+    expect(entry.path).toBe('note')
+    for await(const {blob} of downloadFiles(aes,drive,[entry]))expect(await blob.text()).toBe('private')
+    expect((await encryptedBackup(drive,entry)).id).toBe(entry.item.id)
+    const wrongKey={...source,scope:()=>({...source.scope(),publicKeyJwk:{
+      ...source.scope().publicKeyJwk,pub:fixtureSigner().publicKey
+    }})}
+    await expect(syncDrive(account,aes,undefined,undefined,wrongKey)).rejects.toThrow('signing key')
+    await expect(syncDrive('other',aes,drive)).rejects.toThrow('another wallet')
+    const ids=deletionIds([entry])
+    for(const id of ids)deleted.add(id)
+    expect((await syncDrive(account,aes,drive,ids)).records.size).toBe(0)
+    expect(requests).toBe(0)
+    expect(pins.get('zweb.storage.pin/'+account)).toBe('unrelated-hosted-key')
+  })
+})
 
 test('indexed sync, streamed download and ordered ciphertext export cross many read pages',async()=>{
   const aes=await key()

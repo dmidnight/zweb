@@ -37,7 +37,7 @@ export function profileName(origin:string) {
 }
 
 type Probe=(url:string,options:BunFetchRequestInit)=>Promise<Response>
-export async function checkWallet(origin:string, probe:Probe=fetch) {
+export async function checkWallet(origin:string, probe:Probe=fetch,workspace=false) {
   const hosted=origin.startsWith('https:')
   const base=hosted?hostedOrigin(origin):localOrigin(origin)
   const read=async(path:string,mime:string)=>{
@@ -45,17 +45,17 @@ export async function checkWallet(origin:string, probe:Probe=fetch) {
       signal:AbortSignal.timeout(5000),tls:{rejectUnauthorized:true}})
     if(!response.ok || response.redirected || response.headers.get('content-type')?.split(';')[0].trim().toLowerCase()!==mime){
       await response.body?.cancel()
-      throw Error('Unexpected wallet service response.')
+      throw Error('Unexpected response while opening the desktop application.')
     }
     return response
   }
   if(hosted){
     const health=await (await read('/api/health','application/json')).json()
-    if(health?.profile!=='zweb.wallet/1')throw Error('The configured service is not a Zweb wallet.')
+    if(health?.profile!=='zweb.wallet/1')throw Error('The configured service did not identify a Zweb workspace.')
     const ready=await (await read('/api/ready','application/json')).json()
-    if(ready?.ready!==true)throw Error('The configured wallet is unavailable.')
+    if(ready?.ready!==true)throw Error('The configured workspace is unavailable.')
   }
-  await (await read('/','text/html')).body?.cancel()
+  await (await read(hosted||workspace?'/workspace/':'/','text/html')).body?.cancel()
 }
 
 export function browserPath() {
@@ -67,9 +67,9 @@ export function browserPath() {
   throw Error('Install Chrome, Brave, Edge or Chromium in /Applications for the desktop window.')
 }
 
-export function windowArgs(origin: string, profile: string, configured?:string) {
+export function windowArgs(origin: string, profile: string, configured?:string,workspace=false) {
   const expected=configured===undefined?localOrigin(origin):hostedOrigin(configured)
   if(origin!==expected)throw Error('Wallet origin changed before desktop launch.')
-  return ['--app='+expected+'/', '--user-data-dir='+profile,
+  return ['--app='+expected+(configured!==undefined||workspace?'/workspace/':'/'), '--user-data-dir='+profile,
     '--no-first-run','--no-default-browser-check','--disable-background-mode','--window-size=1240,860']
 }

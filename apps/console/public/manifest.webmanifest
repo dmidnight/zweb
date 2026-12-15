@@ -1,0 +1,8 @@
+{
+  "name": "Zweb Wallet",
+  "short_name": "Zweb",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "icons": [{"src": "/mark.svg", "sizes": "any", "type": "image/svg+xml"}]
+}

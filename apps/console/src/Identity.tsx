@@ -39,7 +39,7 @@ function Resolution({record}:{record:IdentityRecord}){
       if(!response.ok)throw Error('The document request returned HTTP '+response.status+'.')
       const document=await response.json()
       if(document?.id!==record.did || hash(document)!==hash(record.document))
-        throw Error('The public document differs from your wallet. Reload the identity before sharing it.')
+        throw Error('The public document differs from the workspace record. Reload the identity before sharing it.')
       if(!controller.signal.aborted)setResult({ok:true,message:record.local?'Local document matches':'Document matches'})
     }
     check().catch(e=>{
@@ -111,7 +111,7 @@ function Controls({record,onChange}:{record:IdentityRecord|null,onChange:(data:P
           <p>Export your history to preserve the old key for checking earlier signatures. Rotation cannot recover a lost key.</p>
         </>:<>
           <p>Anyone who can reach <b>{location.origin}</b> and knows the URL can read and save your DID and public key. Reusing this DID lets others link your activity.</p>
-          <p>The host serves the document and manages its signing key. Approve publication with your passkey and this browser’s wallet key. Your name and passkey stay private.</p>
+          <p>The host serves the document and manages its signing key. Approve publication with your passkey and this browser’s workspace key. Your name and passkey stay private.</p>
           {location.hostname==='localhost'&&<p className="did-warning">Development only. This address uses localhost. You cannot move this DID to another domain.</p>}
         </>}
         {error&&<p role="alert">{error}</p>}
@@ -146,13 +146,13 @@ export default function Identity({user}:{user:{id:string}}){
   const local=record?.local??location.hostname==='localhost'
   const active=record?.history.find(k=>k.version===record.version)
   return <div className="stack did-page">
-    <div><div className="eyebrow">Personal wallet</div><h1>Hosted identity</h1><a href="#/identity">Return to portable identities</a></div>
+    <div><div className="eyebrow">Hosted workspace</div><h1>Hosted identity</h1><a href="#/identity">Return to portable identities</a></div>
     {error?<div role="alert">{error} <button className="btn" onClick={()=>retry(n=>n+1)}>Retry</button></div>
     :record===undefined?<p role="status">Loading identity…</p>:<>
       <section className="card stack">
         <div className="page-head">
           <div className="row"><span className="did-icon"><Globe size={22}/></span>
-            <div><h2>did:web</h2><p>{record?'Version '+record.version:'No wallet DID yet'}</p></div>
+            <div><h2>did:web</h2><p>{record?'Version '+record.version:'No hosted DID yet'}</p></div>
           </div>
           <Controls record={record} onChange={setData}/>
         </div>
@@ -171,7 +171,7 @@ export default function Identity({user}:{user:{id:string}}){
             <h3><KeyRound size={17}/> Current signing key · ML-DSA-65</h3>
             <code>{active?.kid}</code>
             {active&&<p>Public key fingerprint <code>{hash(active.publicKeyJwk)}</code></p>}
-            <p>The wallet service manages this key. Rotating it updates the document at the same address. The domain operator controls what others see.</p>
+            <p>The workspace operator manages this key. Rotating it updates the document at the same address. The domain operator controls what others see.</p>
           </div>
         </>:<>
           <p>A decentralized identifier (DID) points to a document with your public signing key. You can replace the key and keep the same identifier while this host serves the document.</p>
@@ -188,9 +188,9 @@ export default function Identity({user}:{user:{id:string}}){
         <KeyHistory record={record}/>
       </>}
       <section className="card stack">
-        <h2><ShieldCheck size={19}/> Other wallet keys</h2>
-        <p>Passkeys confirm your presence. This browser’s wallet key signs changes. <a href="#/security">Link a second device</a> before clearing browser data.</p>
-        <p><a href="#/federation">Exchange</a> uses separate keys. A did:jwk embeds its public key, so replacing that key changes the identifier. Rotating your wallet DID key leaves exchange keys and existing credentials unchanged.</p>
+        <h2><ShieldCheck size={19}/> Other keys</h2>
+        <p>Passkeys confirm your presence. This browser’s workspace key signs changes. <a href="#/security">Link a second device</a> before clearing browser data.</p>
+        <p><a href="#/federation">Exchange</a> uses separate keys. A did:jwk embeds its public key, so replacing that key changes the identifier. Rotating this hosted DID key leaves exchange keys, existing credentials and your <a href="/">local wallet</a> unchanged.</p>
       </section>
     </>}
   </div>

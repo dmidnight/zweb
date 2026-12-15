@@ -59,7 +59,7 @@ function Create({org,prior,busy,execute,close}:{org:Org,prior?:Vault,busy:boolea
   return <form className="card stack tv-panel" onSubmit={submit} autoComplete="off">
     <div className="page-head"><h2>{prior?'Replace '+prior.name:'Register a vault'}</h2>
       <button className="btn small" type="button" onClick={close} disabled={busy}>Cancel</button></div>
-    <p>Complete distributed key generation outside this wallet first. Give the isolated receiver its incoming viewing key. Never paste seeds, viewing keys or signing shares here.</p>
+    <p>Complete distributed key generation outside this workspace first. Give the isolated receiver its incoming viewing key. Never paste seeds, viewing keys or signing shares here.</p>
     {prior&&<p className="tv-warning">A successor requires approval by {prior.threshold} previous signers. After enrollment, move the funds and obtain signed confirmation from the independent observer that the old balance is zero. Keep the old receiver online for outstanding orders.</p>}
     <div className="tv-grid">
       <label>Vault name<input name="name" maxLength={64} required/></label>
@@ -268,7 +268,7 @@ function Registry({user}:{user:string}){
     {!error&&!data&&<p role="status">Loading vaults…</p>}
     {data&&(!org?<div className="card tv-panel tv-empty"><LockKeyhole size={28}/><h2>Officer access required</h2>
       <p>Create an organization or join as an owner, board member, director or custodian to manage its vaults.</p>
-      <a href="#/home">My wallet</a></div>:<>
+      <a href="#/home">My workspace</a></div>:<>
       <label>Organization<select value={org.realm} onChange={e=>select(e.target.value)}>{data.organizations.map(o=><option value={o.realm} key={o.realm}>{o.name} · {o.realm}</option>)}</select></label>
       <Workspace key={org.realm} org={org} data={data} user={user} refresh={refresh}/>
     </>)}

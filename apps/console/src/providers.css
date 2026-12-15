@@ -1,0 +1,30 @@
+.zw-providers{overflow-wrap:anywhere}
+.zw-providers>.card{padding:clamp(16px,2.4vw,24px)}
+.zw-providers .row{flex-wrap:wrap}
+.zw-providers :is(.page-head,.row)>*{min-width:0}
+.zw-providers :is(.row,h3) svg:not(.btn svg),.zw-providers .zw-pin{color:var(--teal)}
+.zw-providers .zw-pin{display:flex;gap:5px;align-items:center;font-size:13px;font-weight:500}
+.zw-providers :is(code,pre):not(.lease *){display:block;max-width:100%;font-size:12px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere;user-select:all}
+.zw-providers code:not(.lease *){margin-top:4px;color:#344964}
+.zw-providers pre:not(.lease *){overflow-y:auto;max-height:270px;background:white;margin:0;border:1px solid var(--line);padding:13px;border-radius:8px;user-select:text}
+.zw-providers .zw-node,.zw-providers .zw-fields,.zw-providers .zw-review,.zw-providers .zw-warning{display:grid;gap:10px;grid-template-columns:minmax(0,1fr)}
+.zw-providers .zw-node{border-top:1px solid var(--line);padding-top:16px}
+.zw-providers .zw-fields{gap:6px}
+.zw-providers label:not(.lease *){font-weight:500;display:flex;align-items:flex-start;gap:8px}
+.zw-providers input[type=checkbox]{accent-color:var(--teal);flex:none;margin:4px 0 0}
+.zw-providers .zw-controls{display:flex;gap:9px;flex-wrap:wrap}
+.zw-providers .zw-controls input{flex:1 0 min(16rem,100%)}
+.zw-providers .zw-controls .btn{flex:0 0 auto}
+.zw-providers .zw-review,.zw-providers .zw-notice,.zw-providers .zw-warning{border:1px solid #c4e8dc;background:#effaf7;padding:14px;border-radius:9px}
+.zw-providers .zw-review h3,.zw-providers .zw-notice{color:#096554}
+.zw-providers .zw-warning,.zw-providers .zw-notice.pending{color:#714501;background:#fff8e8;border-color:#e6cf9f}
+.zw-providers .zw-hold{margin:0;padding:0 10px;list-style:none;background:white;border-radius:7px;border:1px solid #e6cf9f;max-height:280px;overflow-y:auto}
+.zw-providers .zw-hold li{display:flex;justify-content:space-between;align-items:baseline;gap:6px;flex-wrap:wrap;padding:8px 0}
+.zw-providers .zw-hold li+li{border-top:1px solid var(--line)}
+.zw-providers .zw-hold code{margin:0}
+.zw-providers .zw-hold code:last-child{flex-basis:100%}
+.zw-providers .zw-notice.failed,.zw-providers [role=alert]:not(.lease *){color:#952c2f;background:#fff3f2;border-color:#ebc0bb}
+@media(max-width:540px){
+ .zw-providers .zw-controls .btn{width:100%}
+ .zw-providers .zw-controls input{width:100%;flex-basis:100%}
+}

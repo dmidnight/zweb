@@ -27,7 +27,7 @@ export function validateBackup(input:unknown,expectedOrigin?:string): WalletBack
   const {origin,userId,salt} = backup.account
   const url = new URL(origin)
   if (origin !== url.origin || (url.protocol !== 'https:' && !(url.protocol === 'http:' && url.hostname === 'localhost')) ||
-      (expectedOrigin !== undefined && origin !== expectedOrigin)) throw Error('Wrong wallet service.')
+      (expectedOrigin !== undefined && origin !== expectedOrigin)) throw Error('This backup belongs to a different workspace.')
   for (const value of [userId,salt,backup.storage]) decodeSecret(value).fill(0)
   return backup
 }

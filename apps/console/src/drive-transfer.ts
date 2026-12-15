@@ -1,25 +1,30 @@
 import {prepareFile,validatePath,type PlannedRecord} from '../../../packages/dwn/drive.ts'
 import {fingerprint,type Scope} from '../../../packages/dwn/index.ts'
 import {hash} from '../../../packages/kernel/index.ts'
-import {maxGroupBytes,maxRecords,type Source} from './drive-files'
+import {maxGroupBytes,maxRecords,requireWorkspace,type Source} from './drive-files'
 import {errorMessage} from './errors'
 import * as session from './session'
 
 export type Transfer={ids:string[],send:()=>Promise<void>,cancel:()=>Promise<void>}
 type Progress=(message:string)=>void
-type Transport=Pick<typeof session,'api'|'ceremony'>
+export type LocalTransfer={
+  confirm:(digest:string)=>Promise<void>
+  send:(action:'start'|'part'|'cancel',body:Record<string,unknown>)=>Promise<unknown>
+}
+type Transport=Pick<typeof session,'api'|'ceremony'>|LocalTransfer
 type Change=PlannedRecord|{id:string,bytes:0}
 type Part={cursor:number,rows:Change[],next:string|null}
-const start='/api/dwn/transfer/start'
-const part='/api/dwn/transfer/part'
-const cancel='/api/dwn/transfer/cancel'
+const hostedPath='/api/dwn/transfer/'
 // Keep memory and retransmissions small even when the node permits 32 MiB requests.
 const partBytes=Math.min(maxGroupBytes,8*1024*1024)
 
 class Interrupted extends Error {}
 export const retryableTransferError=(error:unknown)=>error instanceof Interrupted
-async function post(transport:Transport,path:string,body:Record<string,unknown>) {
-  try {return await transport.api(path,body)}
+async function post(transport:Transport,action:'start'|'part',body:Record<string,unknown>) {
+  // A local storage error is definitive. Retrying a hosted call after losing
+  // its response must reuse the same transfer and approval.
+  if('send' in transport)return transport.send(action,body)
+  try {return await transport.api(hostedPath+action,body)}
   catch(error) {
     if(error instanceof Error && error.name==='AbortError')throw error
     const status=error instanceof Error && 'status' in error ? error.status : undefined
@@ -33,6 +38,7 @@ async function post(transport:Transport,path:string,body:Record<string,unknown>)
 function plan(scope:Scope,mode:'write'|'delete',records:Change[],label:string,
   progress:Progress,signal:AbortSignal,transport:Transport):Transfer {
   signal.throwIfAborted()
+  if(!('send' in transport))requireWorkspace(scope.account)
   const transfer=btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
     .replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'')
   const ids=records.map(row=>row.id)
@@ -56,8 +62,7 @@ function plan(scope:Scope,mode:'write'|'delete',records:Change[],label:string,
     root=hash(['zweb.drive.part/1',transfer,mode,p.cursor,pairs,p.next])
   }
   const input={transfer,mode,root,count:records.length,bytes,provider:fingerprint(scope.publicKeyJwk)}
-  const digest=hash(['web5.command.v1',start,input])
-  let approvalId:string|undefined,base:number|undefined,index=0
+  let approval:{approvalId?:string}|undefined,base:number|undefined,index=0
   let running:Promise<void>|undefined,stopped=false,pending=false
   function active() {
     signal.throwIfAborted()
@@ -74,22 +79,28 @@ function plan(scope:Scope,mode:'write'|'delete',records:Change[],label:string,
   }
   async function resume() {
     active()
-    if(base===undefined && !approvalId) {
+    if(base===undefined && !approval) {
       progress('Approve '+label+' in your wallet…')
       active()
-      const proof=await transport.ceremony('approve',{digest})
+      if('confirm' in transport) {
+        await transport.confirm(hash(['zweb.local.transfer/1',scope.account,input]))
+        approval={}
+      } else {
+        const digest=hash(['web5.command.v1',hostedPath+'start',input])
+        const proof=await transport.ceremony('approve',{digest})
+        if(typeof proof?.approvalId!=='string'||!proof.approvalId)throw Error('Missing wallet approval.')
+        approval={approvalId:proof.approvalId}
+      }
       active()
-      if(typeof proof?.approvalId!=='string'||!proof.approvalId)throw Error('Missing wallet approval.')
-      approvalId=proof.approvalId
     }
     // A lost start reply must reuse the exact approval, even when the node
     // already consumed it. Only advance locally after a matching acknowledgment.
     if(base===undefined) {
       pending=true
       try {
-        const reply=await post(transport,start,{...input,approvalId})
+        const reply=await post(transport,'start',{...input,...approval})
         base=ack(reply,0)
-        approvalId=undefined
+        approval=undefined
       } catch(error) {
         if(error instanceof Error && 'status' in error)pending=false
         throw error
@@ -98,14 +109,14 @@ function plan(scope:Scope,mode:'write'|'delete',records:Change[],label:string,
     while(index<parts.length) {
       active()
       const {cursor,rows,next}=parts[index]
-      progress((mode==='write'?'Uploading':'Deleting')+' · Part '+(index+1)+' of '+parts.length)
+      progress((mode==='delete'?'Deleting':'send' in transport?'Saving':'Uploading')+' · Part '+(index+1)+' of '+parts.length)
       const values:string[]=[]
       for(const record of rows) {
         active()
         values.push('read' in record?await record.read():record.id)
       }
       active()
-      ack(await post(transport,part,{transfer,cursor,next,[mode]:values}),cursor+rows.length)
+      ack(await post(transport,'part',{transfer,cursor,next,[mode]:values}),cursor+rows.length)
       // Acknowledged records no longer need file handles or encryption state.
       rows.length=0
       index++
@@ -125,7 +136,8 @@ function plan(scope:Scope,mode:'write'|'delete',records:Change[],label:string,
       if(!pending)return
       await running?.catch(()=>{})
       if(pending) {
-        await transport.api(cancel,{transfer})
+        if('send' in transport)await transport.send('cancel',{transfer})
+        else await transport.api(hostedPath+'cancel',{transfer})
         pending=false
       }
     }

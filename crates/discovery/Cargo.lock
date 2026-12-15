@@ -4089,12 +4089,15 @@ dependencies = [
 name = "zweb-discovery"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "futures",
  "libp2p",
+ "ml-dsa",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
  "tokio",
+ "url",
  "web5-identity",
  "zweb-authority",
 ]

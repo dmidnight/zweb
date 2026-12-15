@@ -46,7 +46,7 @@ export function WitnessedDiscovery({pin}:{pin:WitnessedBinding}){
     const data=await readHistory(file)
     const b=data.binding
     if(b.did!==pin.did||b.head!==pin.head||b.network!==pin.network||b.epoch!==pin.epoch)
-      throw Error('Choose the exact public history currently bound to this wallet.')
+      throw Error('Choose the exact public history currently bound to this workspace account.')
     select(data.history)
   }
   async function publish(){

@@ -42,7 +42,7 @@ const field=(page:Page,name:string)=>page.getByLabel(name,{exact:true})
 const click=(page:Page,name:string)=>button(page,name).click()
 async function storage(page:Page){
   const url=new URL(page.url())
-  if(url.hash!=='#/storage')await page.goto(url.origin+'/#/storage')
+  if(url.pathname!=='/workspace/'||url.hash!=='#/storage')await page.goto(url.origin+'/workspace/#/storage')
   try{await field(page,'Choose files').waitFor({state:'attached',timeout:60000})}
   catch(error){
     const alerts=await page.getByRole('alert').allTextContents()
@@ -75,9 +75,9 @@ async function wallet(browser:Browser,url:string,name:string){
   await cdp.send('WebAuthn.enable')
   await cdp.send('WebAuthn.addVirtualAuthenticator',{options:{protocol:'ctap2',transport:'internal',
     hasResidentKey:true,hasUserVerification:true,isUserVerified:true,automaticPresenceSimulation:true}})
-  await page.goto(url)
+  await page.goto(url+'/workspace/')
   await page.getByLabel('Display name').fill(name)
-  await click(page,'Create wallet')
+  await click(page,'Create workspace account')
   await page.getByText('No organizations yet').waitFor()
   await storage(page)
   return page

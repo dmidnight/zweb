@@ -1,5 +1,5 @@
 // Exercise the compiled launcher, outside the project, with no real wallet.
-import {mkdtempSync,rmSync,writeFileSync} from 'node:fs'
+import {existsSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs'
 import {execFileSync} from 'node:child_process'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
@@ -7,14 +7,35 @@ import {strict as assert} from 'node:assert'
 
 const home=mkdtempSync(join(tmpdir(),'web5-desktop-'))
 const cmd=join(import.meta.dir,'dist/Zweb.app/Contents/MacOS/Zweb')
-async function check(extra:Record<string,string>={}){
-  const run=Bun.spawn([cmd,'--check'],{
+const service=join(home,'profile','service')
+async function check(extra:Record<string,string>={},workspace=false){
+  const run=Bun.spawn([cmd,'--check',...(workspace?['--workspace']:[])],{
     cwd:home,
-    env:{HOME:home,PATH:'/usr/bin:/bin:/usr/sbin:/sbin',PORT:'0',TMPDIR:home,...extra},
+    env:{HOME:home,WEB5_DESKTOP_HOME:join(home,'profile'),PATH:'/usr/bin:/bin:/usr/sbin:/sbin',PORT:workspace?'0':'4180',TMPDIR:home,...extra},
     stderr:'pipe',stdout:'pipe'
   })
   const [status,message,error]=await Promise.all([run.exited,new Response(run.stdout).text(),new Response(run.stderr).text()])
   return {status,message,error}
+}
+async function checkOffline(){
+  for(const hostname of ['127.0.0.1','::1']){
+    let contacts=0
+    const listener=Bun.serve({hostname,port:0,fetch(){
+      contacts++
+      return new Response('<title>Untrusted</title>',{headers:{'Content-Type':'text/html'}})
+    }})
+    try {
+      const port=String(listener.port)
+      const {status,message,error}=await check({PORT:port})
+      assert.equal(status,0,error)
+      assert.match(message,/Desktop wallet is ready at http:\/\/localhost:\d+/)
+      assert(!existsSync(service),'Local identity tried to start a workspace')
+      const collision=await check({ZWEB_DESKTOP_PORT:port})
+      assert.notEqual(collision.status,0,'Launcher accepted an occupied wallet port')
+      assert.equal(contacts,0,'Launcher contacted another listener before the user selected a node')
+    } finally {await listener.stop(true)}
+  }
+  console.log('Packaged wallet needs no node and refuses occupied IPv4 and IPv6 loopback ports.')
 }
 async function checkHosted(){
   const cert=join(home,'localhost.pem'),key=join(home,'localhost.key')
@@ -28,7 +49,7 @@ async function checkHosted(){
     calls.push(path)
     if(path==='/api/health')return Response.json({profile:'zweb.wallet/1'})
     if(path==='/api/ready')return Response.json({ready:true})
-    if(redirect&&path==='/')return Response.redirect(new URL('/redirected',req.url).href)
+    if(redirect&&path==='/workspace/')return Response.redirect(new URL('/redirected',req.url).href)
     return new Response('<title>Zweb</title>',{headers:{'Content-Type':'text/html'}})
   }})
   try{
@@ -40,23 +61,25 @@ async function checkHosted(){
     const trusted={...remote,NODE_EXTRA_CA_CERTS:cert}
     const result=await check(trusted)
     assert.equal(result.status,0,result.error)
-    assert.equal(result.message.trim(),'Desktop console is ready at '+origin)
-    assert.deepEqual(calls,['/api/health','/api/ready','/'])
+    assert.equal(result.message.trim(),'Desktop workspace is ready at '+origin)
+    assert.deepEqual(calls,['/api/health','/api/ready','/workspace/'])
     calls.length=0
     redirect=true
     assert.notEqual((await check(trusted)).status,0,'Unexpected redirect accepted')
-    assert.deepEqual(calls,['/api/health','/api/ready','/'])
+    assert.deepEqual(calls,['/api/health','/api/ready','/workspace/'])
     console.log('Packaged HTTPS launch checked on loopback with isolated trust and redirects rejected.')
   }finally{await site.stop(true)}
 }
 try {
   writeFileSync(join(home,'.env'),'ZWEB_DESKTOP_ORIGIN=http://localhost:1\n')
-  const {status,message,error}=await check()
-  assert.equal(status,0,error)
-  assert.match(message,/Desktop console is ready at http:\/\/localhost:\d+/)
-  console.log('Packaged Rust services and console started under a disposable desktop home.')
-  assert.notEqual((await check({ZWEB_DESKTOP_ORIGIN:'http://localhost:1'})).status,0)
+  await checkOffline()
   await checkHosted()
+  const workspace=await check({},true)
+  assert.equal(workspace.status,0,workspace.error)
+  assert.match(workspace.message,/Desktop workspace is ready at http:\/\/localhost:\d+/)
+  assert(existsSync(join(service,'realm.sqlite')),'Explicit SQLite workspace was not preserved.')
+  console.log('Opt-in packaged workspace started under a disposable desktop home.')
+  assert.notEqual((await check({ZWEB_DESKTOP_ORIGIN:'http://localhost:1'})).status,0)
 } finally {
   rmSync(home,{recursive:true,force:true})
 }

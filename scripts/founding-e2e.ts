@@ -27,9 +27,9 @@ async function register(browser:Browser,i:number){
   await cdp.send('WebAuthn.enable')
   await cdp.send('WebAuthn.addVirtualAuthenticator',{options:{protocol:'ctap2',transport:'internal',
     hasResidentKey:true,hasUserVerification:true,isUserVerified:true,automaticPresenceSimulation:true}})
-  await p.goto(instance.url)
+  await p.goto(instance.url+'/workspace/')
   await p.getByLabel('Display name').fill('Founder '+i)
-  await click(p,'Create wallet')
+  await click(p,'Create workspace account')
   await click(p,'Found together')
   return p
 }

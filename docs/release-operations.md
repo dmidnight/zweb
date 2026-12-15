@@ -1,10 +1,12 @@
-# Wallet service operations
+# Node and workspace operations
+
+These probes concern the optional server processes. The [local wallet](did-wallet.md) can create and unlock a DID without any of these endpoints. Keep a separately installed client available if the server also serves the static files.
 
 ## Service readiness
 
-Check `GET /api/health` for HTTP liveness and `GET /api/ready` for the ability to read the encrypted wallet database and contact the configured custody service and witness. A probe times out after two seconds. Concurrent probes share one result for up to three seconds. Unconfigured services are skipped. Readiness is separate from per-realm rollback checks and external payment availability.
+Check `GET /api/health` for HTTP liveness and `GET /api/ready` for the ability to read the encrypted node database and contact the configured custody service and witness. A probe times out after two seconds. Concurrent probes share one result for up to three seconds. Unconfigured services are skipped. Readiness is separate from per-realm rollback checks and external payment availability.
 
-Review [passkey client addressing](../apps/api/PROXY.md) before putting the wallet behind a reverse proxy. Leave `WEB5_TRUSTED_PROXY_IP` unset unless a dedicated proxy overwrites the client address.
+Review [passkey client addressing](../apps/api/PROXY.md) before putting the node behind a reverse proxy. Leave `WEB5_TRUSTED_PROXY_IP` unset unless a dedicated proxy overwrites the client address.
 
 ## Release evidence
 

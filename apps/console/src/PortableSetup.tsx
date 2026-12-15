@@ -92,7 +92,7 @@ async function prepare({mode,user,bundle,published,known}:Props,form:FormData):P
         bundle=rotate(bundle,current,next)
       }else{
         try{current=await unlock(bundle,sealed,wrappingKey)}
-        catch{throw Error('This wallet cannot unlock the signing key. Use its latest DID backup or recover with two shares.')}
+        catch{throw Error('This workspace cannot unlock the signing key. Use its latest DID backup or recover with two shares.')}
       }
     }
     const {did,version,head}=verify(bundle,localStorage.getItem(pin(bundle.did))??undefined)
@@ -155,7 +155,7 @@ export default function PortableSetup(props:Props){
       const result:Item=await command('/api/portable/save',preview.request)
       const state=verify(result.bundle)
       if(state.head!==preview.head || state.did!==preview.request.bundle.did || result.published!==preview.request.published)
-        throw Error('The saved identity differs from your request. Keep your files and refresh your wallet.')
+        throw Error('The saved identity differs from your request. Keep your files and refresh your workspace.')
       try{
         const previous=preview.request.previous
         localStorage.setItem(slot(props.user.id,state.did,state.head),JSON.stringify(preview.sealed))
@@ -185,17 +185,17 @@ export default function PortableSetup(props:Props){
     {!preview?<fieldset disabled={busy} className="stack">
       {bundle && (mode==='mirror'||mode==='rotate')&&<code>{bundle.did}</code>}
       {mode==='create'&&<p>Your browser will generate an ML-DSA-65 signing key and an independent successor key. Save the DID backup, then store three recovery shares separately.</p>}
-      {mode==='attach'&&<p>Use the latest DID backup created by this wallet to restore its current signing key. To move to a different wallet, choose Recover identity.</p>}
-      {(mode==='recover'||mode==='rotate')&&<p>Choose two different shares from your latest kit. This activates the previously committed key and prepares a new recovery kit for the same DID. Use the latest history to avoid creating a conflicting branch.</p>}
+      {mode==='attach'&&<p>Use the latest DID backup created with this workspace account to restore its current signing key. To move to a different account, choose Recover identity.</p>}
+      {(mode==='recover'||mode==='rotate')&&<p>Choose two different shares from your latest DID backup. This activates the previously committed key and prepares a new recovery kit for the same DID. Use the latest history to avoid creating a conflicting branch.</p>}
       {mode==='mirror'&&<p>{available?'This browser has your encrypted signing key.':'Choose your current DID backup.'} Approve the change at {location.host} with your passkey.</p>}
       {mode==='recover'&&<FileField label="Public history or DID backup" name="history"/>}
       {(mode==='recover'||mode==='rotate')&&<Shares/>}
       {!fresh&&<FileField label={available?'Use a DID backup instead (optional)':'DID backup'} name="history" required={!available}/>}
       <div className="kel-pass">
-        <h3><KeyRound size={17}/> Protected by your wallet</h3>
-        <p>This wallet encrypts the signing key and keeps a local copy. Link another device to protect access to the wallet. Save your DID backup and the separate shares for rotation.</p>
+        <h3><KeyRound size={17}/> Encrypted on this device</h3>
+        <p>This browser encrypts the signing key with your workspace storage key and keeps a local copy. Link another device to protect access to your account. Save your DID backup and its separate shares for rotation.</p>
       </div>
-      <p className="kel-hint"><ShieldCheck size={17}/> The browser handles secrets locally. Saving sends your signed public history and proof of control to this wallet service.</p>
+      <p className="kel-hint"><ShieldCheck size={17}/> The browser handles secrets locally. Saving sends your signed public history and proof of control to this workspace.</p>
     </fieldset>:<>
       <div className="kel-summary" role="status">
         <strong>did:zweb:solo · ML-DSA-65 · Version {preview.version}</strong>
@@ -214,8 +214,8 @@ export default function PortableSetup(props:Props){
       </>}
       <p className="kel-hint">{preview.request.published
         ?'Anyone who can reach '+location.host+' and knows the DID can retrieve your public history. Sharing this identifier can link activities across accounts.'
-        :mode==='create'?'Private to this wallet. You can publish a mirror later.'
-        :'This saves the history privately and withdraws any public mirror for this DID on this host. Others may retain copies.'}</p>
+        :mode==='create'?'This service receives the history. You can publish a public mirror later.'
+        :'This service saves the history and withdraws any public mirror for this DID on this host. Others may retain copies.'}</p>
       {fresh&&mode!=='create'&&<p>Keep your previous shares private. Any two can reconstruct the new signing key. Keep this kit even if saving fails and retry here. Starting over from the previous version could create conflicting histories.</p>}
     </>}
     {error&&<p role="alert">{error}</p>}

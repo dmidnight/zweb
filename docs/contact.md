@@ -4,7 +4,7 @@ A receipt credential attests that a passkey-authorized applicant returned a code
 
 ## Delivery adapter
 
-Delivery is disabled by default. Set `ZWEB_CONTACT_ADAPTER` on the wallet process to an absolute executable path. For containers mount the executable and its private configuration read-only, accessible to the wallet service account. Use an operator-controlled directory and a regular executable file without set-ID bits or group or world write permissions. Do not use a symlink. The configured flag checks the file, not provider health.
+Delivery is disabled by default. Set `ZWEB_CONTACT_ADAPTER` on the workspace process to an absolute executable path. For containers mount the executable and its private configuration read-only, accessible to the workspace service account. Use an operator-controlled directory and a regular executable file without set-ID bits or group or world write permissions. Do not use a symlink. The configured flag checks the file, not provider health.
 
 The Rust node executes the adapter directly with no arguments and a cleared environment except for `PATH=/usr/bin:/bin`. Use an absolute interpreter if needed. Standard input carries one UTF-8 JSON line. Standard output and error are discarded. Here is an illustrative payload.
 
@@ -41,7 +41,7 @@ function matchesAddress(
 
 No case folding, whitespace changes or Unicode normalization applies to this digest. The opening is 32 random bytes encoded as unpadded base64url. A verifier without the opening can rely only on the channel attestation. Disclosing the opening enables guesses of the committed address. This disclosure is not a zero-knowledge presentation.
 
-The wallet node and adapter see the destination and code during delivery. Challenge state stores keyed digests for rate limiting and code checks, a randomized commitment and operational metadata. Never include an opening, destination or code in public catalogs, logs or agent prompts. Protect the encrypted database and backups, including approval digests which may permit dictionary guesses. Expired challenge rows are pruned during subsequent reservations.
+The workspace node and adapter see the destination and code during delivery. Challenge state stores keyed digests for rate limiting and code checks, a randomized commitment and operational metadata. Never include an opening, destination or code in public catalogs, logs or agent prompts. Protect the encrypted database and backups, including approval digests which may permit dictionary guesses. Expired challenge rows are pruned during subsequent reservations.
 
 ## Bundled provider adapter
 

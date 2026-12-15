@@ -26,7 +26,7 @@ function list(dir:string):string[]{
     const path=dir+'/'+entry.name
     if(entry.isSymbolicLink())throw Error('Symlink inside release inputs')
     if(entry.isDirectory())return list(path)
-    return /(?:\.(?:js|wasm|tsx?|woff2?|css|html|json|svg|rs|sh|sql|toml|lock|smt2|lean|yml|digest|jsonl|icns|plist)|Dockerfile)$/.test(path)?[path]:[]
+    return /(?:\.(?:js|wasm|tsx?|woff2?|css|html|webmanifest|json|svg|rs|sh|sql|toml|lock|smt2|lean|yml|digest|jsonl|icns|plist)|Dockerfile)$/.test(path)?[path]:[]
   })
 }
 function files(paths:string[]){
@@ -87,12 +87,14 @@ function inventory(){
 }
 function paths(){
   const inputs=files(['LICENSE','CONTRIBUTING.md','SECURITY.md','docs/zcash-review.md','package.json','bun.lock','compose.yaml','compose.node.yaml','compose.zec.yaml','compose.zakura.yaml','compose.zebra-external.yaml','compose.age.yaml','compose.vaults.yaml','compose.observer.yaml','Dockerfile','.dockerignore',
+    'docs/did-wallet.md','docs/pairing.md','docs/resource-leases.md',
     ...['tsconfig.json','bunfig.toml'].filter(name=>existsSync(resolve(root,name))),
     ...[...vaultCrates.map(c=>c.dir),'backend','crates/authority','crates/device-signature','crates/signature','crates/kem','crates/identity','crates/discovery','crates/proofs','apps','packages','contracts','db','formal','examples','scripts','tools','.github/workflows']
       .filter(dir=>existsSync(resolve(root,dir))).flatMap(list).filter(p=>!p.includes('/dist/'))])
   const binaries=[...['authority','pay','agent','credential','seal','governance','update'].map(name=>'crates/authority/target/release/zweb-'+name),...vaultCrates.map(c=>c.binary),'crates/proofs/target/release/zweb-proofs','backend/target/release/web5','apps/audit/target/release/web5-audit','apps/orchard/target/release/web5-orchard','apps/orchard/target/release/import-ivk']
   const output=files([...list('apps/console/dist'),...binaries])
-  if(!output.some(row=>row.name==='apps/console/dist/index.html'))throw Error('Build the console first')
+  for(const file of ['index.html','wallet-worker.js','manifest.webmanifest'])
+    if(!output.some(row=>row.name==='apps/console/dist/'+file))throw Error('Build the console first')
   return {inputs,output}
 }
 function buildEvidence(image?:string){

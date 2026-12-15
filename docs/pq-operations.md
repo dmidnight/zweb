@@ -2,34 +2,34 @@
 
 Use disposable identities and a separate browser profile on a trusted development machine. The Compose projects below use fresh wallet volumes ending in `-pq`. Keep earlier test volumes offline. Do not sign for a real wallet or transfer funds.
 
-## Try a private wallet
+## Test a private workspace account
 
 ```sh
 PORT=4198 docker compose -p zweb-pq-test up --build
 ```
 
-1. Open <http://localhost:4198/> and create a wallet. The browser creates a local ML-DSA-65 signer for the passkey and a separate random wallet storage key. Keep this origin and browser profile. Syncing a passkey alone cannot move the wallet.
-2. Open a second browser profile at the same address. On the first profile choose **Passkeys → Set up another device**. On the second choose **Link this device**. Complete the [comparison and approval](wallet-recovery.md#link-another-device). Verify the same wallet ID and distinct enrollment fingerprints.
+1. Open <http://localhost:4198/workspace/> and choose **Create workspace account**. The browser creates a local ML-DSA-65 signer for the passkey and a separate random wallet storage key. Keep this origin and browser profile. Syncing a passkey alone cannot move the wallet.
+2. Open a second browser profile at the same address. On the first profile choose **Passkeys → Set up another device**. On the second choose **Link this device**. Complete the [comparison and approval](wallet-recovery.md#link-hosted-workspace-profiles). Verify the same **Workspace account ID** and distinct enrollment fingerprints.
 3. In **Private storage**, drag in a folder with nested paths and a file larger than 32 MiB. The wallet encrypts names, paths and contents locally. Approve the whole selection once. Check that the files appear together, compare a download with the original and inspect usage. The private loopback stack has [no lease cap](resource-leases.md).
 4. Sign out of each profile and sign back in independently. Confirm both can open the same files. Remove a passkey from one profile using the other. Check both sessions end and the removed credential can no longer sign in.
 5. To test the separate [optional recovery kit](wallet-recovery.md#prepare-a-kit), prepare and activate it with the remaining passkey. Use the archive and two distinct shares to replace all passkeys in a fresh profile. Verify file access and revocation of the previous sessions. Back up encrypted records separately.
 
 ## Test a solo controller
 
-Create a [portable DID](wallet-identity.md) under **DID & keys**. Save the private DID backup and store each of its three successor shares separately. Export the public history. Verify the ML-DSA-65 key and head on another device or with the [CLI](identity-cli.md). Rotate using two shares and repeat verification against the prior head. Expect the same `did:zweb:solo:I…` identifier with a different active key. Never reuse the rotation kit on a second branch. The DID kit is separate from account recovery.
+In the hosted workspace, open **DID & keys** (`/workspace/#/identity`) and select **Create portable DID**. See [portable identity and control](wallet-identity.md). Save the private DID backup and store each of its three successor shares separately. Export the public history. Verify the ML-DSA-65 key and head on another device or with the [CLI](identity-cli.md). Rotate using two shares and repeat verification against the prior head. Expect the same `did:zweb:solo:I…` identifier with a different active key. Never reuse the rotation kit on a second branch. The DID kit is separate from account recovery.
 
 ## Add offline co-approval
 
-The default wallet already requires ML-DSA-65. To require a separately witnessed signing group for commands, start a separate, empty test instance.
+The hosted workspace already requires ML-DSA-65. To require a separately witnessed signing group for commands, start a separate, empty test instance.
 
 ```sh
 ZWEB_REQUIRE_WITNESSES=1 PORT=4199 docker compose -p zweb-witness-test up --build
 ```
 
-1. Create a wallet at <http://localhost:4199/>. The server blocks ordinary approvals and account recovery until the group is connected.
+1. Open <http://localhost:4199/workspace/> and choose **Create workspace account**. The server blocks ordinary approvals and account recovery until the group is connected.
 2. Follow the [offline ceremony](../crates/authority/operator.md) on separately protected hosts. Use private encrypted directories outside the repository. The software signer writes **unencrypted seeds**. Keep controllers, successors, recovery holders and witnesses under separate control.
 3. Under **Passkeys → Offline co-approval**, select **Connect a signing group**. Compare the `did:zwebpq` identifier, network, epoch and head against an independent checkpoint. Download the exact intent. Verify the audience, account, action and expected digest independently before signing. Return only public proofs. Never upload a key file.
-4. Link another device. Prepare an optional account recovery kit if you want to test total device loss. A bound wallet needs the controller quorum for approvals and replacement. Simultaneous loss of the passkeys and signing authority also requires a witnessed recovery event and replacement quorum. Advance one event at a time and keep independent checkpoints outside the server backup.
+4. [Link a second workspace profile](wallet-recovery.md#link-hosted-workspace-profiles). Prepare an optional account recovery kit if you want to test total device loss. A bound wallet needs the controller quorum for approvals and replacement. Simultaneous loss of the passkeys and signing authority also requires a witnessed recovery event and replacement quorum. Advance one event at a time and keep independent checkpoints outside the server backup.
 5. Publish the public history only if needed. Both lookup routes carry the same history. A signed locator lasts ten minutes. Refresh requires a new signature. Withdrawal cannot erase existing copies. An initial lookup cannot prove that no newer history exists.
 
 ## Reproduce the checks

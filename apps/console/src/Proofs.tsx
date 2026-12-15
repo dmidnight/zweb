@@ -111,7 +111,7 @@ function Panel({task,userId}:{task:Task,userId:string}){
     check(id===response.id)
     const credential=await execute({op:'accept',publicKey,state,issued:response.issued})
     resultsSet({'private-credential':await sealed(userId,'credential',{credential,publicKey})})
-    status('Credential accepted. Save this encrypted file. You’ll need this wallet to use it.')
+    status('Credential accepted. Save this encrypted file. Open it on a device enrolled in this workspace account.')
    }else if(task==='Request proof'){
     if(!pending){
      const {publicKey}=await read(data,'input')
@@ -172,7 +172,7 @@ function Panel({task,userId}:{task:Task,userId:string}){
    </fieldset>
   </form>}
   {done&&<p role="status">{done}</p>}
-  {error&&<p role="alert">Could not complete this step. Check the origin, issuer, files, eligibility and expiry. Open private files with the wallet that saved them. Repeated threshold changes are blocked in this tab.</p>}
+  {error&&<p role="alert">Could not complete this step. Check the origin, issuer, files, eligibility and expiry. Open private files on a device linked to the workspace account that saved them. Repeated threshold changes are blocked in this tab.</p>}
   {Object.entries(results).map(([name,value])=><div key={name}><button className="btn" disabled={busy} onClick={()=>save(name,value)}><Download size={16}/>Save {name}</button></div>)}
   {finish&&<div><button className="btn small" onClick={()=>{resultsSet({});status('')}}>Clear and start over</button></div>}
  </section>
@@ -180,13 +180,13 @@ function Panel({task,userId}:{task:Task,userId:string}){
 export default function Proofs({user}:{user:{id:string}}){
  const [task,choose]=useState<Task>('Prove age')
  return <div className="zk-view stack">
-  <div><div className="eyebrow">Personal wallet</div><h1>Private proofs</h1></div>
+  <div><div className="eyebrow">Hosted workspace</div><h1>Private proofs</h1></div>
   <p><LockKeyhole size={16}/> Prove a minimum age without sharing your birthday. Files stay on this device. This short-lived credential profile checks expiry only and has no early revocation check.</p>
   <div className="row">{tasks.map(t=><button key={t} className={'btn small'+(t===task?' primary':'')} aria-pressed={task===t} onClick={()=>choose(t)}>{t}</button>)}</div>
   <Panel key={user.id+task} task={task} userId={user.id}/>
   <details className="card"><summary>How it works</summary>
    <p>Start with an offer and an independently verified fingerprint from an age issuer. Enroll to create a secret. Accept the issuer’s signed response over a private channel, then keep the encrypted credential. You can back it up in <a href="#/storage">encrypted storage</a>.</p>
-   <p>Open a verifier request to review the purpose and threshold before generating a randomized proof. This tab refuses a different age threshold for the same issuer and site during the UTC day. Repeated age checks, issuer choice and your delivery channel may reveal information. Share files through an authenticated channel. Use a trusted wallet build.</p>
+   <p>Open a verifier request to review the purpose and threshold before generating a randomized proof. This tab refuses a different age threshold for the same issuer and site during the UTC day. Repeated age checks, issuer choice and your delivery channel may reveal information. Share files through an authenticated channel. Use a trusted build of the workspace app.</p>
   </details>
  </div>
 }

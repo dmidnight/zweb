@@ -12,6 +12,8 @@
 .z-storage label{display:grid;gap:6px;min-width:0;font-weight:500}
 .z-storage-pair{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr))}
 .z-storage [role=status],.z-storage [role=alert],.z-drive-note,.z-drive-confirm{background:#e5f6f0;padding:14px;border-radius:10px;color:#06594e}
+.z-storage [data-syncing=true]{background:#edf2f6;color:#41586b}
+.z-storage [data-pending=true]{background:#fff5dd;color:#764709}
 .z-storage [role=alert],.z-drive-confirm{background:#fff0ee;color:#922d26}
 .z-storage summary{cursor:pointer;font-size:14px;font-weight:500}
 .z-storage summary:hover{color:var(--teal)}

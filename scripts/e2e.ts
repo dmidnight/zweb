@@ -100,7 +100,7 @@ async function register(page:Page,name:string):Promise<Registration>{
  await page.getByLabel('Display name').fill(name)
  const [result]=await Promise.all([
   page.waitForResponse('**/api/auth/register/verify'),
-  page.getByRole('button',{name:'Create wallet',exact:true}).click()
+  page.getByRole('button',{name:'Create workspace account',exact:true}).click()
  ])
  await page.getByText('No organizations yet').waitFor()
  const payload:DeviceProof & {response:RegistrationResponse}=result.request().postDataJSON()
@@ -131,7 +131,7 @@ async function walletIdentity(page:Page,origin:string,post:(path:string,input:Re
  const read=()=>readIdentity(page)
  assert.equal((await fetch(origin+'/api/identity')).status,401)
  assert.equal(await read(),null)
- await page.goto(origin+'/#/web-identity')
+ await page.goto(origin+'/workspace/#/web-identity')
  const change=async(action:'create'|'rotate',version:number)=>{
   const path='/api/identity/'+action
   assert.equal((await post(path,{version})).status,403)
@@ -243,7 +243,7 @@ try{
    const click=(name:string)=>page.getByRole('button',{name,exact:true}).first().click()
    try{
     await page.route('**/*',r=>new URL(r.request().url()).origin===server.url?r.continue():r.abort())
-    await page.goto(server.url)
+    await page.goto(server.url+'/workspace/')
     await page.getByLabel('Display name').waitFor()
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false)
     if(process.env.WEB5_SHOTS)await page.screenshot({path:join(process.env.WEB5_SHOTS,'wallet-'+engine.name()+'.png')})
@@ -307,7 +307,7 @@ try{
     assert.equal(released.receipt?.transaction,txid)
     assert.equal(released.receipt?.network,'zcash:mainnet')
     assert.equal(released.receipt?.amount,'10000')
-    await click('My wallet')
+    await click('My workspace')
     await click('New organization')
     await page.getByLabel('Organization name').fill('Independent Works')
     await click('Sign and create')
@@ -335,7 +335,7 @@ try{
     const other=await browser.newPage()
     other.setDefaultTimeout(5000)
     await other.route('**/*',r=>new URL(r.request().url()).origin===server.url?r.continue():r.abort())
-    await other.goto(server.url)
+    await other.goto(server.url+'/workspace/')
     const reviewer=await register(other,'Independent reviewer')
     assert.notEqual(reviewer.devicePublicKey,founder.devicePublicKey)
     assert.equal(await readIdentity(other),null)
@@ -352,6 +352,7 @@ try{
     await verifyApprovals(joined,server.url,[founder,founder,reviewer])
     await click('Sign out')
     await page.getByLabel('Display name').waitFor()
+    assert.equal(new URL(page.url()).pathname,'/workspace/','Signing out must stay within the hosted workspace.')
     assert.equal((await post<{user:unknown}>('/api/session')).body.user,null)
     // A fresh, valid WebAuthn assertion alone must never restore a session.
     for(const mode of ['missing','tampered']){

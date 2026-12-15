@@ -42,16 +42,16 @@ async function wallet(browser:Browser,url:string,name:string,withKit=false){
   await cdp.send('WebAuthn.enable')
   await cdp.send('WebAuthn.addVirtualAuthenticator',{options:{protocol:'ctap2',transport:'internal',
     hasResidentKey:true,hasUserVerification:true,isUserVerified:true,automaticPresenceSimulation:true}})
-  await page.goto(url)
+  await page.goto(url+'/workspace/')
   await page.getByLabel('Display name').fill(name)
-  await click(page,'Create wallet')
+  await click(page,'Create workspace account')
   await page.getByText('No organizations yet').waitFor()
   if(withKit){
     // Prove that the user's own backup decrypts the active DID key, without
     // reading the browser's private key database or adding any test endpoint.
-    await page.goto(url+'/#/security')
-    await page.getByText('Set up wallet recovery',{exact:true}).click()
-    await click(page,'Prepare wallet kit')
+    await page.goto(url+'/workspace/#/security')
+    await page.getByText('Set up account recovery',{exact:true}).click()
+    await click(page,'Prepare recovery kit')
     const archive=await download<unknown>(page,'Download wallet-archive')
     const a=await download<Part>(page,'Download wallet-share-1')
     const b=await download<Part>(page,'Download wallet-share-3')
@@ -61,7 +61,7 @@ async function wallet(browser:Browser,url:string,name:string,withKit=false){
     finally{bytes.fill(0)}
     walletSecrets.push(backup.storage,...a.pieces,...b.pieces)
   }
-  await page.goto(url+'/#/identity')
+  await page.goto(url+'/workspace/#/identity')
   await button(page,'Create portable DID').waitFor()
   assert.deepEqual(await list(page),[])
   return page
@@ -165,7 +165,7 @@ try{
   altered.key.ciphertext=(cipher[0]==='A'?'B':'A')+cipher.slice(1)
   await field(owner,'DID backup').setInputFiles(file(altered,'altered'))
   await click(owner,'Continue')
-  await owner.getByText(/This wallet cannot unlock the signing key/).waitFor()
+  await owner.getByText(/This workspace cannot unlock the signing key/).waitFor()
   await field(owner,'DID backup').setInputFiles(file(first.backup,'backup'))
   await click(owner,'Continue')
   await save(owner,first.bundle,false,verify(first.bundle).head)
@@ -189,7 +189,7 @@ try{
   other=await launchLocal({port:0,reuse:false,build:false,dataDir:join(root,'peer','wallet'),
     env:{PATH:process.env.PATH,HOME:root,TMPDIR:root,WEB5_STATIC_DIR:staticDir,ZWEB_NETWORK:'1',ZWEB_MODE:'server',ZWEB_BOOTSTRAP:node.addresses.find((v:string)=>v.includes('/tcp/'))}})
   const remote=await wallet(browser,other.url,'Independent resolver')
-  await remote.goto(other.url+'/#/network')
+  await remote.goto(other.url+'/workspace/#/network')
   const poll=async(test:()=>Promise<boolean>)=>{
     for(let i=0;i<60;i++){if(await test())return;await Bun.sleep(150)}
     throw Error('Timed out waiting for local peers')
@@ -215,7 +215,7 @@ try{
   await click(replacement,'Import identity')
   await field(replacement,'DID backup').setInputFiles(file(second.backup,'foreign'))
   await click(replacement,'Continue')
-  await replacement.getByText(/This wallet cannot unlock the signing key/).waitFor()
+  await replacement.getByText(/This workspace cannot unlock the signing key/).waitFor()
   assert.deepEqual(await list(replacement),[])
   await click(replacement,'Cancel')
   await click(replacement,'Recover identity')

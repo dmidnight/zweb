@@ -157,7 +157,8 @@ fn validate(p: &str, bytes: &[u8]) -> Result<()> {
                     && (u.scheme() == "https"
                         || u.scheme() == "http" && u.host_str() == Some("localhost"))
             })
-            && identity_slot(text(&msg["account"]))
+            && (identity_slot(text(&msg["account"]))
+                || web5_identity::valid_did(text(&msg["account"])))
             && sha256_id(text(&msg["id"]))
             && ["seq", "bytes"]
                 .iter()
@@ -689,6 +690,7 @@ mod tests {
         for change in [
             json!({}),
             json!({"origin":"http://localhost:4180","deleted":true,"seq":2}),
+            json!({"account":format!("did:zweb:solo:I{}", "A".repeat(43))}),
         ] {
             let bytes = canonical(&merge(&receipt, &change));
             let out = dispatch(
@@ -707,6 +709,8 @@ mod tests {
             json!({"profile":"web5.rotate.v1"}),
             json!({"extra":true}),
             json!({"account":"bad"}),
+            json!({"account":format!("did:zweb:solo:I{}", "Z".repeat(43))}),
+            json!({"account":"did:web:example.org"}),
             json!({"id":"sha256:abc"}),
             json!({"origin":"https://store.example/spoof"}),
             json!({"bytes":0}),

@@ -105,7 +105,7 @@ async function device(browser:Browser,origin:string){
   await cdp.send('WebAuthn.enable')
   await cdp.send('WebAuthn.addVirtualAuthenticator',{options:{protocol:'ctap2',transport:'internal',
     hasResidentKey:true,hasUserVerification:true,isUserVerified:true,automaticPresenceSimulation:true}})
-  await page.goto(origin)
+  await page.goto(origin+'/workspace/')
   return page
 }
 async function assertion(page:Page,options:PublicKeyCredentialRequestOptionsJSON){
@@ -137,7 +137,7 @@ async function uploadProof(page:Page,name:string,key:string,head:string){
   await dialog.getByRole('button',{name:'Continue with proofs'}).click()
 }
 async function enroll(page:Page,event:Event,key:string){
-  await page.goto(new URL('/#/security',page.url()).href)
+  await page.goto(new URL('/workspace/#/security',page.url()).href)
   const security = page.locator('.witnessed-security')
   await security.getByText('Connect a signing group',{exact:true}).click()
   await security.getByLabel('Public history file').setInputFiles(event.path)
@@ -174,15 +174,15 @@ async function publicLocatorUI(page:Page,event:Event,key:string){
   await section.getByRole('checkbox',{name:/I want to make/}).check()
   await button('Review public locator').click()
   await uploadProof(page,'Sign the public locator',key,event.pin.head)
-  await page.getByRole('dialog',{name:'Approve this wallet action'}).waitFor()
+  await page.getByRole('dialog',{name:'Approve this workspace action'}).waitFor()
   assert.equal((await status()).enabled,false)
-  await uploadProof(page,'Approve this wallet action',key,event.pin.head)
+  await uploadProof(page,'Approve this workspace action',key,event.pin.head)
   await section.getByText(/Public locator active/).waitFor()
   const active=await status()
   assert(active.active)
   assert.deepEqual(active.checkpoint,event.pin)
   await button('Withdraw locator').click()
-  await uploadProof(page,'Approve this wallet action',key,event.pin.head)
+  await uploadProof(page,'Approve this workspace action',key,event.pin.head)
   await section.getByText('Not advertised',{exact:true}).waitFor()
   assert.equal((await status()).enabled,false)
 }
@@ -209,11 +209,11 @@ async function recoverWithKit(page:Page,payload:WalletBackup,reset:{event:Event,
   const {archive,shares} = await seal(payload)
   const click = (name:string)=>page.getByRole('button',{name,exact:true}).click()
   const label = (name:string)=>page.getByLabel(name,{exact:true})
-  await click('Recover with wallet kit')
-  await label('Wallet archive').setInputFiles(file(JSON.stringify(archive)))
-  await label('First wallet share').setInputFiles(file(JSON.stringify(shares[0])))
-  await label('Second wallet share').setInputFiles(file(JSON.stringify(shares[2])))
-  await click('Open wallet archive')
+  await click('Recover with account kit')
+  await label('Recovery archive').setInputFiles(file(JSON.stringify(archive)))
+  await label('First recovery share').setInputFiles(file(JSON.stringify(shares[0])))
+  await label('Second recovery share').setInputFiles(file(JSON.stringify(shares[2])))
+  await click('Open recovery archive')
   await click('Replace all passkeys')
   const dialog = page.getByRole('dialog',{name:'Who will approve your recovery?'})
   await dialog.getByText('Lost access to your signing keys?',{exact:true}).click()
@@ -222,7 +222,7 @@ async function recoverWithKit(page:Page,payload:WalletBackup,reset:{event:Event,
   await dialog.getByRole('checkbox',{name:/I compared the DID/}).check()
   await click('Use replacement signers')
   await uploadProof(page,'Authorize passkey replacement',reset.key,reset.event.pin.head)
-  await page.getByRole('heading',{name:'Wallet security'}).waitFor()
+  await page.getByRole('heading',{name:'Workspace security'}).waitFor()
 }
 
 try {
@@ -232,7 +232,7 @@ try {
   browser = await chromium.launch()
   const owner = await device(browser,url)
   await owner.getByLabel('Display name').fill('Signing group test')
-  await owner.getByRole('button',{name:'Create wallet',exact:true}).click()
+  await owner.getByRole('button',{name:'Create workspace account',exact:true}).click()
   await owner.getByText('No organizations yet').waitFor()
   const user = (await post<Wallet>(owner,'/api/session')).user
   assert(user && !user.witnessed)

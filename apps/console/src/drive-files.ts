@@ -43,4 +43,10 @@ export async function droppedFiles(transfer:DataTransfer,signal?:AbortSignal) {
 export const maxRecords=256
 export const maxGroupBytes=32*1024*1024
 
+// An omitted local adapter must never turn a DID operation into a request
+// carrying a workspace cookie, even when both clients share an origin.
+export function requireWorkspace(account:string) {
+  if(account.startsWith('did:'))throw Error('DID storage requires an unlocked local wallet.')
+}
+
 export {zip,downloadName} from './drive-zip'

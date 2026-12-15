@@ -78,7 +78,7 @@ export default function OpenID({api,command}:SessionProps){
     {notice&&<p className="fed-info" role="status">{notice}</p>}
     {!data&&pending&&<p>Loading trusted issuers…</p>}
     {data&&!data.enabled&&<p className="fed-warning">OpenID exchange is disabled. Your operator must configure HTTPS and trusted partner origins.</p>}
-    {data?.enabled&&<p>Use a paired wallet with ML-DSA-65 support. Verify the issuer fingerprint with your partner before exchanging credentials.</p>}
+    {data?.enabled&&<p>Use a paired service that supports ML-DSA-65. Verify the issuer fingerprint with your partner before exchanging credentials.</p>}
     {data?.issuerPin&&<details className="card" style={{padding:16}}><summary>Local issuer fingerprint</summary><pre>{data.issuerPin}</pre></details>}
     {data?.enabled&&<>
       <section className="card stack">
@@ -102,10 +102,10 @@ export default function OpenID({api,command}:SessionProps){
             {preview.kind==='request'&&preview.issuer&&<><dt>Required issuer</dt><dd>{preview.issuer}</dd></>}
           </dl>
           {preview.kind==='offer'?<>
-            <p>The issuer will receive the offer and transaction code. Your wallet service stores the resulting credential.</p>
+            <p>The issuer will receive the offer and transaction code. This workspace service stores the credential and can read its contents.</p>
             <label>Transaction code (8 digits)<input type="password" value={txCode} disabled={pending} inputMode="numeric" maxLength={8} autoComplete="off" onChange={e=>enter(e.target.value)}/></label>
           </>:<>
-            {!imported.length?<p className="fed-warning">This wallet has no matching imported credential. Import one from the requested issuer first.</p>:
+            {!imported.length?<p className="fed-warning">This workspace has no matching imported credential. Import one from the requested issuer first.</p>:
             <label>Imported credential<select value={id} disabled={pending} onChange={e=>{select(e.target.value);agree(false)}}>
               <option value="">Select a credential</option>
               {imported.map(c=><option key={c.id} value={c.id}>{c.issuer} · {c.id}</option>)}
@@ -137,7 +137,7 @@ export default function OpenID({api,command}:SessionProps){
       </section>:<>
         <section className="card stack">
           <h3>Offer an enrollment credential</h3>
-          <p className="fed-warning">Only offer a credential to a wallet you trust. The offer lasts five minutes. Anyone with the link and code can obtain a credential they can present for up to 24 hours unless revoked.</p>
+          <p className="fed-warning">Only offer a credential to a recipient you trust. The offer lasts five minutes. Anyone with the link and code can obtain a credential they can present for up to 24 hours unless revoked.</p>
           {enrollment.length?<><label>Local credential<select disabled={pending} value={credentialId} onChange={e=>offer(e.target.value)}>
             <option value="">Select an enrollment</option>
             {enrollment.map(c=><option key={c.id} value={c.id}>{c.id} · Expires {time(c.expiresAt)}</option>)}
@@ -148,7 +148,7 @@ export default function OpenID({api,command}:SessionProps){
         </section>
         <section className="card stack">
           <h3>Request a presentation</h3>
-          <p>Request a passkey enrollment proof from another wallet. Give the recipient this request only after agreeing how you will use the proof.</p>
+          <p>Request a passkey enrollment proof from a partner. Agree on how you will use the proof before sending the request.</p>
           <label>Trusted issuer<select disabled={pending} value={issuer} onChange={e=>request(e.target.value)}>
             <option value="">Select an issuer</option>
             {data.allowedOrigins.map(origin=><option key={origin}>{origin}</option>)}

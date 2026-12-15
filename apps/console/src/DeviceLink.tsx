@@ -50,6 +50,7 @@ function TimeLeft({expires}:{expires:number}){
 
 const privateInput={autoComplete:'off',autoCapitalize:'none',autoCorrect:'off',spellCheck:false} as const
 const localHost=location.hostname==='localhost'
+const workspaceUrl=location.origin+'/workspace/'
 function InviteCode({code}:{code:string}){
   const field=useRef<HTMLTextAreaElement>(null)
   const [notice,say]=useState('')
@@ -102,8 +103,8 @@ export function LinkSource({wallet,disabled,refresh,reset}:SourceProps){
   if(!offer&&!busy&&!error)return <section className="card wl-link wl-start">
     <MonitorSmartphone aria-hidden="true"/>
     <div>
-      <h2>Keep access to your wallet</h2>
-      <p>{localHost?'Link a browser or app on this computer. This local address only works here. For a backup on a separate device, both need the same reachable HTTPS wallet address.':'Link a second device so you can sign in and open your files if you lose this one. Each device gets its own passkey and signing key.'}</p>
+      <h2>Keep access to this workspace</h2>
+      <p>{localHost?'This workspace runs on this computer. You can link another browser or app here.':'Link a second device to this workspace to keep access to your account and files.'} Each device gets its own passkey and signing key.</p>
     </div>
     <button className="btn primary" disabled={disabled} onClick={begin}>Set up another device</button>
   </section>
@@ -112,10 +113,10 @@ export function LinkSource({wallet,disabled,refresh,reset}:SourceProps){
       <h2>{approved?'Device approved':expired?'Link expired':review?'Verify the new device':'Set up another device'}</h2>
       {offer&&!expired&&!approved&&<TimeLeft expires={offer.expires}/>}
     </div>
-    {approved?<p role="status"><CheckCircle2 size={18}/> Sign in on the new device to finish. You can keep using this wallet here.</p>
+    {approved?<p role="status"><CheckCircle2 size={18}/> Sign in on the new device to finish. You can keep using this workspace here.</p>
      :expired?<p role="alert">Start again with a fresh code. Keep both devices open until you can sign in.</p>
      :review?<form className="stack" autoComplete="off" onSubmit={e=>{e.preventDefault();approve()}}>
-       <p>Enter the eight digits shown on the device you control. Approval gives that device access to your wallet and private files. Never use a number someone sent you.</p>
+       <p>Enter the eight digits shown on the device you control. Approval gives that device access to this workspace account and its private files. Never use a number someone sent you.</p>
        <div>
          <label htmlFor="wl-compare">Comparison number</label>
          <input id="wl-compare" className="wl-digits" inputMode="numeric" autoFocus required placeholder="00000000" {...privateInput}
@@ -126,7 +127,7 @@ export function LinkSource({wallet,disabled,refresh,reset}:SourceProps){
        <div><button className="btn primary" disabled={!!busy||!exact}><Fingerprint size={17}/>{busy?'Confirm with your passkey':'Approve device'}</button></div>
      </form>
      :offer?<>
-       <p>{localHost?'In the other app or browser on this computer':'On your other device'}, open <b>{location.origin}</b> and select <b>Link this device</b>. Paste this code there and check for <b>Wallet {wallet.slice(0,8)}</b>.</p>
+       <p>{localHost?'In the other app or browser on this computer':'On your other device'}, open <b>{workspaceUrl}</b> and select <b>Link this device</b>. Paste this code there and check for <b>Workspace {wallet.slice(0,8)}</b>.</p>
        <InviteCode code={offer.code}/>
        <p className="muted">Keep this window open. Never send this code to anyone.</p>
      </>:busy?<p role="status">Preparing a private link…</p>:null}
@@ -171,7 +172,7 @@ export function LinkTarget({cancel,signedIn}:{cancel:()=>void,signedIn:()=>Promi
   }
   return <form className="wl-link" method="dialog" autoComplete="off" onSubmit={e=>{e.preventDefault();submit()}}>
     {ready?<><h1>Device linked</h1>
-      <p role="status">Your wallet is ready on this device. Sign in with the passkey you just created.</p>
+      <p role="status">This workspace is ready on your device. Sign in with the passkey you just created.</p>
       <button className="btn primary" disabled={!!busy}><Fingerprint size={18}/>{busy?'Waiting for your passkey…':'Sign in with passkey'}</button>
     </>:expired?<><h1>Link expired</h1>
       <p role="alert">Ask your signed-in device for a new link code. If you already approved, check the passkey list there before starting again.</p>
@@ -179,24 +180,25 @@ export function LinkTarget({cancel,signedIn}:{cancel:()=>void,signedIn:()=>Promi
       <h1>{device?'Confirm the number':offer?'Create a passkey':'Link this device'}</h1>
       {offer&&<div className="page-head wl-service"><b>{offer.name}</b><TimeLeft expires={offer.expires}/></div>}
       {device?<>
-        <p>Type this number into your signed-in wallet and approve this device. Never share it with anyone.</p>
+        <p>Type this number into the workspace on your signed-in device and approve the link. Never share it with anyone.</p>
         <output className="wl-digits" aria-label="Comparison number">{device.comparison}</output>
         {busy?<p role="status">Waiting for approval… Keep both windows open.</p>:<button className="btn primary">Check approval again</button>}
         <small>If you stop, cancel on the original device too. The new passkey may stay in your password manager.</small>
       </>:offer?<>
-        <p>Check that the wallet ID matches your other screen. Create a passkey on this device, then confirm it when prompted.</p>
+        <p>Check that the workspace account ID matches your other screen. Create a passkey on this device, then confirm it when prompted.</p>
         <label className="wl-external"><input type="checkbox" checked={external} disabled={!!busy} onChange={e=>chooseExternal(e.target.checked)}/>Use a phone or security key instead</label>
         <button className="btn primary" disabled={!!busy}><Fingerprint size={18}/>{busy?'Confirm on your device':'Create passkey'}</button>
       </>:<>
-        <p>{localHost?'In the app or browser already signed in on this computer':'On the device already signed in'} at <b>{location.origin}</b>, open <b>Passkeys</b> and select <b>Set up another device</b>.</p>
+        <p>{localHost?'In the app or browser already signed in on this computer':'On the device already signed in'} at <b>{workspaceUrl}</b>, open <b>Passkeys</b> and select <b>Set up another device</b>.</p>
+        <p>This code links only your account here. To pair your DID, open your <a href="/">local wallet</a>.</p>
         <label htmlFor="wl-link-code">Link code</label>
         <textarea id="wl-link-code" {...privateInput} rows={2} required autoFocus placeholder="Paste your code here" disabled={!!busy}
           value={code} onChange={e=>enter(e.target.value.trim())}/>
-        {code&&!valid&&<small>Use the full 43-character code from your own wallet.</small>}
+        {code&&!valid&&<small>Use the full 43-character code from your own workspace.</small>}
         <button className="btn primary" disabled={!valid||!!busy}>{busy?'Checking code…':'Continue'}</button>
       </>}
     </>}
     {error&&!expired&&<div role="alert" className="wl-error">{error}</div>}
-    <button className="btn wl-back" type="button" disabled={busy==='login'} onClick={cancel}>{ready?'Back to wallet':expired?'Close':'Cancel linking'}</button>
+    <button className="btn wl-back" type="button" disabled={busy==='login'} onClick={cancel}>{ready?'Back to workspace':expired?'Close':'Cancel linking'}</button>
   </form>
 }

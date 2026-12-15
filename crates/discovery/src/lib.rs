@@ -1,7 +1,8 @@
-//! Routing and exchange of public solo logs, witnessed histories and offers.
+//! Routing and exchange of public solo logs, DWN locators, witnessed histories and offers.
 #![forbid(unsafe_code)]
 mod cache;
 mod catalog;
+pub mod services;
 mod witnessed;
 pub use catalog::provider_key as offer_provider_key;
 mod network;
@@ -90,6 +91,8 @@ pub struct Handle(mpsc::Sender<Command>);
 enum Command {
     Status(Reply),
     Sync(Vec<Value>, Reply),
+    SyncServices(Vec<Value>, services::Source, Reply),
+    ResolveServices(String, Reply),
     SyncOffers(catalog::Catalog, Reply),
     SyncWitnessed(witnessed::Registry, Reply),
     FetchWitnessed([u8; 32], witnessed::Reply),
@@ -112,6 +115,37 @@ impl Handle {
     }
     pub async fn sync(&self, bundles: Vec<Value>) -> Result<(), String> {
         self.ask(|tx| Command::Sync(bundles, tx)).await.map(|_| ())
+    }
+    /// Replace explicitly public service publications, never private device policies.
+    pub async fn sync_services(&self, publications: Vec<Value>) -> Result<(), String> {
+        self.sync_directory(publications, services::Source::Direct)
+            .await
+    }
+    /// For the node's own transactionally verified database snapshot only.
+    /// Several sequential commits may coalesce between refreshes. Never use
+    /// this to ingest individual HTTP submissions or network responses.
+    pub async fn sync_verified_services(&self, publications: Vec<Value>) -> Result<(), String> {
+        self.sync_directory(publications, services::Source::VerifiedSnapshot)
+            .await
+    }
+    async fn sync_directory(
+        &self,
+        publications: Vec<Value>,
+        source: services::Source,
+    ) -> Result<(), String> {
+        if publications.len() > services::MAX_LOCAL {
+            return Err("Too many service publications".into());
+        }
+        self.ask(|tx| Command::SyncServices(publications, source, tx))
+            .await
+            .map(|_| ())
+    }
+    /// Retrieve a signed public descriptor and its verified solo history by DID.
+    pub async fn resolve_services(&self, did: String) -> Answer {
+        if !web5_identity::valid_did(&did) {
+            return Err("invalid identity request".into());
+        }
+        self.ask(|tx| Command::ResolveServices(did, tx)).await
     }
     /// Replace the entire public catalog. Never pass private application data.
     pub async fn sync_offers(&self, offers: Vec<Value>) -> Result<(), String> {

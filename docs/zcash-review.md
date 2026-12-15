@@ -20,6 +20,8 @@ On a clean Ubuntu runner use `bunx --bun playwright install --with-deps chromium
 
 A successful run exits zero and writes an unsigned [local report](../scripts/review-zcash.ts) to `.local/zcash-review/report.json`. Check its commit and source digest before comparing results. A failure leaves the run incomplete. A report is evidence of the executing environment's claims. Reproduce it independently. Never upload credentials or raw payment records. The [full release workflow](../.github/workflows/checks.yml) separately checks the wider system. Its published build inventory is unsigned. Verifying a signed candidate also requires the qualified local workspace, retained logs, binaries and independently trusted public keys.
 
+The [DID lease exercise](../scripts/edge-lease.ts) uses a separate static client, a fresh device and a metered node. It verifies the receiver challenge, paid storage, two periods, transaction correction, restart, replay denial and revocation. The receiver uses synthetic evidence. This test makes no claim about mainnet acceptance.
+
 ## What to inspect
 
 | Reviewer question | Code and test | Expected result |

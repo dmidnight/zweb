@@ -122,7 +122,7 @@ function Discovery({offer:o,user,busy,apply}:{offer:Offer,user:string,busy:boole
       <div><button className="btn primary" disabled={busy} onClick={()=>apply(reference.trim())}>Apply</button></div>
     </div>:<div className="stack">
       {pinned?<><p>Matches the key saved on this device. Check the terms and key again at the issuer.</p>
-        <a href={o.origin+'/#/market'} target="_blank" rel="noopener noreferrer">Visit issuer <ExternalLink size={15}/></a></>:
+        <a href={o.origin+'/workspace/#/market'} target="_blank" rel="noopener noreferrer">Visit issuer <ExternalLink size={15}/></a></>:
         <><p>{saved?'Issuer key changed. Verify any rotation independently.':'Remote issuer. Confirm its signing key independently before visiting.'}</p>
           <label>Trusted key fingerprint<input value={expected} onChange={e=>setExpected(e.target.value)} placeholder="sha256:…"/></label>
           <div><button className="btn" onClick={pin}>{saved?'Replace saved key':'Check and save key'}</button></div>

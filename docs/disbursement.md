@@ -1,6 +1,6 @@
 # Governed shielded disbursements
 
-A [provider vault](provider-vaults.md) has a named human roster, an immutable signing threshold, a fingerprint of its incoming viewing key, a RedPallas group key and a rolling spending ceiling. The wallet service records decisions. A separate threshold wallet owns the actual signing shares. A quorum of external key holders can bypass application controls if they sign outside the approved procedure. Use independently administered devices. Keep the signing tool, observer and wallet under distinct control.
+A [provider vault](provider-vaults.md) has a named human roster, an immutable signing threshold, a fingerprint of its incoming viewing key, a RedPallas group key and a rolling spending ceiling. The workspace service records decisions. A separate threshold wallet owns the actual signing shares. A quorum of external key holders can bypass application controls if they sign outside the approved procedure. Use independently administered devices. Keep the signing tool, observer and wallet under distinct control.
 
 ## Propose, approve and release
 

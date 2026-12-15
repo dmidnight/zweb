@@ -3,6 +3,7 @@
 import {mkdirSync,writeFileSync,readFileSync} from 'node:fs'
 import {resolve} from 'node:path'
 import {source,crates,mandatory,type Check} from './qualification.ts'
+import {walletChecks} from './wallet-acceptance.ts'
 
 const release=Bun.argv.includes('--release')
 const root=resolve(import.meta.dir,'..')
@@ -58,6 +59,7 @@ run('mesh','cargo','+1.96.0','test','--locked','--manifest-path','crates/discove
 bun('portable','scripts/portable-e2e.ts')
 bun('recovery-wallet','scripts/recovery-wallet.ts')
 bun('device-link','scripts/link-e2e.ts',...(release?['--optimized']:[]))
+for(const [name,path,...args] of walletChecks)bun(name,path,...args,...(release?['--optimized']:[]))
 bun('storage','scripts/storage-e2e.ts',...(release?['--optimized']:[]))
 bun('transfer','scripts/transfer-e2e.ts',...(release?['--optimized']:[]))
 bun('dwn-replication','scripts/dwn-replication.ts',...(release?['--optimized']:[]))

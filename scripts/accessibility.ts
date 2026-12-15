@@ -56,9 +56,9 @@ try {
   })
   if(bad)errors.push(label+' overflows: '+bad.join(', '))
  }
- await page.goto(url)
+ await page.goto(url+'/workspace/')
  await type('Display name','Accessibility tester')
- await activate('Create wallet')
+ await activate('Create workspace account')
  await activate('New organization')
  await type('Organization name','Keyboard navigation')
  await activate('Sign and create')
@@ -95,12 +95,12 @@ try {
  assert.equal(await (await download).failure(),null)
  // Resolve a stale read last. It must not replace the newly selected organization.
  await page.setViewportSize({width:1280,height:840})
- await activate('My wallet',nav)
+ await activate('My workspace',nav)
  await activate('New organization')
  await type('Organization name','Second workspace')
  await activate('Sign and create')
  await page.getByRole('button',{name:'Invite member'}).waitFor()
- await activate('My wallet',nav)
+ await activate('My workspace',nav)
  let resume!:()=>void, notify!:()=>void
  const release=new Promise<void>(r=>{resume=r})
  const held=new Promise<void>((resolve,reject)=>{

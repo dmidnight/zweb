@@ -121,7 +121,7 @@ function Active({item,start}:{item:Item,start:(m:Mode)=>void}){
         const mirror=await fetchBundle(url,did)
         const result=resolve(did,[bundle,mirror],head)
         if(result.status!=='self-certified'||verify(mirror).head!==head)
-          throw Error('The mirror and wallet disagree. Compare both histories before using this identity.')
+          throw Error('The mirror and workspace disagree. Compare both histories before using this identity.')
       }
       show(published?'Verified locally · Mirror matches':'Verified locally · No public lookup needed')
     }catch(e){report(errorMessage(e))}finally{busy(false)}
@@ -130,7 +130,7 @@ function Active({item,start}:{item:Item,start:(m:Mode)=>void}){
     <section className="card stack">
       <div className="page-head">
         <div className="row"><span className="did-icon"><Fingerprint/></span><div><h2>did:zweb:solo</h2><p>ML-DSA-65 · Key version {version}</p></div></div>
-        <span className="badge">{published?'Public mirror':'Private wallet'}</span>
+        <span className="badge">{published?'Public mirror':'No public mirror here'}</span>
       </div>
       <div className="page-head did-id"><code>{did}</code><button className="btn small" onClick={async()=>{
         try{await navigator.clipboard.writeText(did);copy('Copied')}catch{copy('Select the DID to copy it.')}
@@ -148,7 +148,7 @@ function Active({item,start}:{item:Item,start:(m:Mode)=>void}){
         <button className="btn" onClick={()=>start('mirror')}>{published?'Stop publishing':'Publish mirror'}</button>
       </div>
       {published&&<Announcement did={did} head={head}/>}
-      <p>Share the public history for offline verification. <a href="#/security">Linked devices</a> share access to your wallet files. DID rotation still requires two separate shares from the latest DID backup. Save a fresh backup and three shares after each rotation.</p>
+      <p>Share the public history for offline verification. <a href="#/security">Linked devices</a> share access to your workspace files. DID rotation still requires two separate shares from the latest DID backup. Save a fresh backup and three shares after each rotation.</p>
     </section>
     <Document bundle={bundle}/>
   </>
@@ -183,23 +183,25 @@ export default function Portable({user}:{user:{id:string}}){
     select(item.bundle.did);start(undefined);report('')
   }
   return <div className="stack did-page kel">
-    <div><div className="eyebrow">Personal wallet</div><h1>Decentralized identity</h1></div>
+    <div><div className="eyebrow">Hosted workspace</div><h1>Decentralized identity</h1>
+      <p>This workspace stores signed histories for portable DIDs you add here. Your <a href="/">local wallet</a> manages its own DID and devices independently.</p>
+    </div>
     {error?<div className="card stack"><p role="alert">{error}</p><button className="btn" onClick={()=>{report('');retry(n=>n+1)}}>Retry</button></div>
     :!items?<p role="status">Checking signed histories…</p>
     :mode?<PortableSetup key={mode} {...{known:items}} mode={mode} user={user} bundle={mode==='rotate'||mode==='mirror'?active?.bundle:undefined} published={active?.published??false} onSaved={saved} onCancel={()=>start(undefined)}/>
     :<>
-      {items.length>1&&<label>Wallet identity<select value={active?.bundle.did} onChange={e=>select(e.target.value)}>{items.map(({bundle})=><option key={bundle.did}>{bundle.did}</option>)}</select></label>}
+      {items.length>1&&<label>Portable identity<select value={active?.bundle.did} onChange={e=>select(e.target.value)}>{items.map(({bundle})=><option key={bundle.did}>{bundle.did}</option>)}</select></label>}
       {active&&stale.includes(active.bundle.did)?<section className="card stack">
         <h2>History needs review</h2><code>{active.bundle.did}</code>
-        <p role="alert">The wallet could not confirm continuity with this browser’s saved event. Check local storage and compare your latest exported history before importing it. Do not rotate from this copy.</p>
+        <p role="alert">The workspace could not confirm continuity with this browser’s saved event. Check local storage and compare your latest exported history before importing it. Do not rotate from this copy.</p>
       </section>:active?<Active key={active.bundle.did+active.bundle.events.length+active.published} item={active} start={start}/>:null}
       <section className={'card stack '+(!active?'kel-intro':'')}>
         {!active&&<>
           <span className="did-icon"><Fingerprint size={27}/></span>
-          <div><h2>Keep your identity when you change wallets</h2>
+          <div><h2>Keep your identity when you change workspaces</h2>
             <p>A portable <strong>did:zweb:solo</strong> starts on this device. Anyone with your signed public history can verify it offline. You can change keys without changing your DID.</p></div>
           <div className="row"><ShieldCheck size={18}/><b>Recovery takes two of three shares</b></div>
-          <p>Store the shares separately. This wallet protects your signing key. Its service sees your public history and receives no signing seed or shares.</p>
+          <p>Keep these shares separate from each other and from your account recovery kit. Your browser protects the signing key. This service sees your public history and receives no signing seed or shares.</p>
         </>}
         <div className="row">
           <button className="btn primary" onClick={()=>start('create')}>Create portable DID <ArrowRight size={16}/></button>

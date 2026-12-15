@@ -34,6 +34,20 @@ fn references(record: &V) -> Result<BTreeSet<&str>> {
             tenant.is_object() && (rows.is_null() || rows.is_array()),
             "Invalid DWN records",
         )?;
+        // Device approvals are independent objects shared by rows from the
+        // same transfer part. Null slots denote reclaimed write proofs.
+        for proof in tenant["transferProofs"]
+            .as_object()
+            .into_iter()
+            .flat_map(|m| m.values())
+        {
+            for reference in arr(&proof["partRefs"]).iter().filter(|v| !v.is_null()) {
+                require(
+                    text(reference).len() == 43 && refs.insert(text(reference)),
+                    "Invalid or repeated transfer proof reference",
+                )?;
+            }
+        }
         for row in arr(rows) {
             let deleted = row["deleted"] == true;
             let blob = row.get("blobRef");
@@ -343,6 +357,7 @@ mod tests {
         let (mut first, left) = ha::recovery_row(&source, 41, 1, false);
         let (mut second, right) = ha::recovery_row(&source, 42, 2, false);
         let (mut retired, deletion) = ha::recovery_row(&source, 43, 3, true);
+        let part_proof = json!({"body":{"write":[[first["id"],first["bytes"]],[second["id"],second["bytes"]]]},"proof":{"signature":token(3309)}});
         let (pending, pending_receipt) = source.dwn_tx(true, |state, objects| {
             for (row, value) in [
                 (&mut first, &left),
@@ -357,10 +372,12 @@ mod tests {
             }
             let pending = objects.put(&json!({"ciphertext": right["ciphertext"]}))?;
             let pending_receipt = objects.put(&json!({"receipt":right["receipt"]}))?;
+            let part = objects.put(&part_proof)?;
             *state = json!({
                 "profile":"zweb.wallet/1",
                 "dwn":{"owner":{
                     "grants":[{"session":"old"}],
+                    "transferProofs":{"selection":{"partRefs":[null,part]}},
                     "uploads":[{"rows":[{"blobRef":pending,"receiptRef":pending_receipt}]}],
                     "head":3, "records":[first, second, retired]
                 }}
@@ -402,7 +419,7 @@ mod tests {
         let start = next(MAGIC.len());
         let middle = next(start);
         let after_pair = next(middle);
-        assert_eq!(next(next(next(after_pair))), data.len());
+        assert_eq!(next(next(next(next(after_pair)))), data.len());
         let reject = |bytes: &[u8]| {
             fs::write(&path, bytes).unwrap();
             let forged = format!("sha256:{}", hex::encode(sha256(bytes)));
@@ -457,6 +474,9 @@ mod tests {
                 assert!(item["receipt"] == value["receipt"]);
             }
             assert!(objects.get(text(&retired["receiptRef"]))?["receipt"] == deletion["receipt"]);
+            let refs = &owner["transferProofs"]["selection"]["partRefs"];
+            assert!(refs[0].is_null());
+            assert_eq!(objects.get(text(&refs[1]))?, part_proof);
             assert_eq!(owner["uploads"], json!([]));
             assert_eq!(owner["grants"], json!([]));
             assert!(objects.get(&pending).is_err());

@@ -1,14 +1,20 @@
 import {fingerprint,recordID,verifyReceipt,type RecordItem,type Scope} from '../../../packages/dwn/index.ts'
 import {chunkPrefix,indexPrefix,manifestPrefix,maxManifestBytes,openFileChunks,openManifest,storedBytes,type Manifest} from '../../../packages/dwn/drive.ts'
 import {api,command} from './session'
-import {maxRecords} from './drive-files'
+import {maxRecords,requireWorkspace} from './drive-files'
 import {errorMessage} from './errors'
 
 type Row=RecordItem&{prefix?:string}
 type Usage={storageMode:'self-hosted'|'hosted',quotaBytes:number|null,usedBytes:number,cursor:number}
 type Page=Usage&Pick<Scope,'publicKeyJwk'>&{items:Row[],more:boolean}
 export type Entry=Pick<Manifest,'kind'|'size'|'path'|'name'|'chunks'>&{item:Row,indexes:string[]}
-export type Drive=Usage&{records:Map<string,Row>,scope:Scope,files:Map<string,Entry>,packages:Row[],warning:string}
+export type LocalSource={
+  scope:()=>Scope
+  list:(body:{after:number,limit:number})=>Promise<Page>
+  read:(body:{id:string})=>Promise<Read>
+  readMany:(body:{ids:string[]})=>Promise<{items:Read[]}>
+}
+export type Drive=Usage&{records:Map<string,Row>,scope:Scope,source?:LocalSource,files:Map<string,Entry>,packages:Row[],warning:string}
 
 type Read=Row&{ciphertext:string}
 async function checked(scope:Scope,item:Row,response:Read) {
@@ -18,12 +24,15 @@ async function checked(scope:Scope,item:Row,response:Read) {
   await verifyReceipt(response,scope)
   return response.ciphertext
 }
-export async function readRecord(scope:Scope,item:Row) {
-  return checked(scope,item,await api('/api/dwn/read',{id:item.id}))
+export async function readRecord(scope:Scope,item:Row,source?:LocalSource) {
+  if(!source)requireWorkspace(scope.account)
+  const body={id:item.id}
+  return checked(scope,item,source?await source.read(body):await api('/api/dwn/read',body))
 }
-async function readMany(scope:Scope,rows:Row[]) {
+async function readMany(scope:Scope,rows:Row[],source?:LocalSource) {
+  if(!source)requireWorkspace(scope.account)
   const ids=rows.map(row=>row.id)
-  const {items}:{items:Read[]}=await api('/api/dwn/read',{ids})
+  const {items}:{items:Read[]}=source?await source.readMany({ids}):await api('/api/dwn/read',{ids})
   if(!Array.isArray(items)||items.length!==rows.length)throw Error('Incomplete storage response.')
   const records=new Map<string,string>()
   for(const [i,row] of rows.entries())records.set(row.id,await checked(scope,row,items[i]))
@@ -67,7 +76,7 @@ function reader(data:Drive,entries:Entry[]) {
     if(!records.size){
       const page=pages.next()
       if(page.done)throw Error('Incomplete file.')
-      records=await readMany(data.scope,page.value)
+      records=await readMany(data.scope,page.value,data.source)
     }
     const ciphertext=records.get(id)
     if(!ciphertext)throw Error('The file does not match its manifest.')
@@ -129,22 +138,29 @@ export async function encryptedBackup(data:Drive,entry:Entry) {
   return {id,ciphertext,chunks}
 }
 
-export async function syncDrive(account:string,key:CryptoKey,previous?:Drive,expectedDeletedIds?:string[]):Promise<Drive> {
+export async function syncDrive(account:string,key:CryptoKey,previous?:Drive,expectedDeletedIds?:string[],source=previous?.source):Promise<Drive> {
+  if(!source)requireWorkspace(account)
   const pin='zweb.storage.pin/'+account
+  const local=source?.scope()
+  if((local&&(local.account!==account||local.origin!==location.origin))||
+     (previous&&(previous.scope.account!==account||previous.scope.origin!==location.origin||previous.source!==source)))
+    throw Error('Storage belongs to another wallet. Reopen your wallet and try again.')
   const records=new Map(previous?.records)
   const deletions=new Set(expectedDeletedIds)
   let cursor=previous?.cursor??0
   let page:Page,scope:Scope
   do {
-    page=await api('/api/dwn/list',{after:cursor,limit:100})
+    const query={after:cursor,limit:100}
+    page=source?await source.list(query):await api('/api/dwn/list',query)
     if(!Array.isArray(page.items)||page.items.length>100||typeof page.more!=='boolean')throw Error('Invalid storage page.')
     const {storageMode,usedBytes,quotaBytes}=page
     const usageValid=storageMode==='self-hosted'?quotaBytes===null:
       storageMode==='hosted'&&quotaBytes!==null&&Number.isSafeInteger(quotaBytes)&&quotaBytes>=0
     if(!usageValid||!Number.isSafeInteger(usedBytes)||usedBytes<0)throw Error('Invalid storage usage response.')
     const fp=fingerprint(page.publicKeyJwk)
-    const saved=localStorage.getItem(pin)
-    if(saved&&saved!==fp)throw Error('Storage signing key changed. Check with the operator before using this node.')
+    const saved=local?fingerprint(local.publicKeyJwk):localStorage.getItem(pin)
+    if(saved&&saved!==fp||previous&&fingerprint(previous.scope.publicKeyJwk)!==fp)
+      throw Error(local?'Storage signing key does not match this wallet.':'Storage signing key changed. Check with the operator before using this node.')
     scope={publicKeyJwk:page.publicKeyJwk,origin:location.origin,account}
     const start=cursor
     for(const item of page.items) {
@@ -164,7 +180,7 @@ export async function syncDrive(account:string,key:CryptoKey,previous?:Drive,exp
       cursor=item.seq
     }
     if(cursor!==page.cursor || page.more&&start===cursor)throw Error('Stale storage snapshot.')
-    if(!saved)localStorage.setItem(pin,fp)
+    if(!local&&!saved)localStorage.setItem(pin,fp)
   } while(page.more)
   if(deletions.size||expectedDeletedIds?.some(id=>records.has(id)))throw Error('Missing deletion receipts. Sync records and try again.')
 
@@ -183,14 +199,14 @@ export async function syncDrive(account:string,key:CryptoKey,previous?:Drive,exp
   async function readIndex(id:string) {
     const row=record(records,id)
     if(row.bytes>maxManifestBytes)throw Error('Invalid index page.')
-    return readRecord(scope,row)
+    return readRecord(scope,row,source)
   }
   for(let i=0;i<pending.length;i+=maxRecords) {
     // Even a forged prefix on a full-size chunk must not inflate the manifest read budget.
     const rows=pending.slice(i,i+maxRecords).filter(item=>item.bytes<=maxManifestBytes)
     if(rows.length!==Math.min(maxRecords,pending.length-i))warning='Some file metadata exceeded the size limit.'
     if(!rows.length)continue
-    const contents=await readMany(scope,rows)
+    const contents=await readMany(scope,rows,source)
     for(const item of rows) {
       try {
         const {path,name,kind,size,chunks,indexes=[]}=await openManifest(key,account,item.id,contents.get(item.id)!,readIndex)
@@ -204,10 +220,11 @@ export async function syncDrive(account:string,key:CryptoKey,previous?:Drive,exp
     if(entry.indexes.some(id=>!records.has(id))||entry.chunks.some(id=>!records.has(id)))warning='Some file chunks are missing. Sync records again or restore from a backup.'
   }
   const {storageMode,usedBytes,quotaBytes}=page
-  return {cursor,records,scope,files,packages,warning,usedBytes,storageMode,quotaBytes}
+  return {cursor,records,scope,source,files,packages,warning,usedBytes,storageMode,quotaBytes}
 }
 
 export async function batch(scope:Scope,action:{write:string[]}|{delete:string[]}) {
+  requireWorkspace(scope.account)
   const {items}:{items:RecordItem[]}=await command('/api/dwn/batch',action)
   const ids='write' in action?action.write.map(recordID):action.delete
   const bad='The node did not confirm every record. Sync records and try again.'

@@ -41,7 +41,8 @@ fn decode<const N: usize>(s: &str) -> Option<[u8; N]> {
     }
     B64.decode(s).ok()?.try_into().ok()
 }
-fn commitment(public: &Public) -> String {
+/// Commit to a solo controller key, including a still-hidden successor.
+pub fn commitment(public: &Public) -> String {
     digest(&format!("zweb.solo.key/1:{}", B64.encode(public)))
 }
 

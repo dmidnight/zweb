@@ -1,3 +1,4 @@
+.lease-actions{margin:0;border:0;padding:0;min-width:0}
 .lease{max-width:840px;overflow-wrap:anywhere}
 .lease .card{padding:clamp(16px,3vw,24px)}
 .lease .row{flex-wrap:wrap}

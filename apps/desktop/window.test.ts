@@ -1,6 +1,7 @@
 import {test,expect} from 'bun:test'
 import {checkWallet,hostedOrigin,localOrigin,profileName,windowArgs,privateDirectory} from './window.ts'
-import {mkdtempSync,rmSync,symlinkSync,chmodSync} from 'node:fs'
+import {mkdirSync,mkdtempSync,rmSync,symlinkSync,chmodSync,writeFileSync} from 'node:fs'
+import {desktopPorts,staticClient} from './window-static.ts'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 
@@ -15,7 +16,7 @@ test('only the local WebAuthn origin may open by default',()=>{
   expect(()=>windowArgs('https://wallet.test','/private/wallet')).toThrow()
 })
 
-test('hosted wallets require the exact configured canonical HTTPS origin',()=>{
+test('hosted workspaces require the exact configured canonical HTTPS origin',()=>{
   const target='https://wallet.test:4180'
   for(const value of ['','not-an-origin','file:///tmp/zweb','http://localhost:4180','https://wallet.test:443',
     'https://user:secret@wallet.test','https://wallet.test@other.test','https://wallet.test/',
@@ -27,15 +28,28 @@ test('hosted wallets require the exact configured canonical HTTPS origin',()=>{
   }
   expect(()=>windowArgs('https://other.test','/home/desktop',target)).toThrow()
   expect(()=>windowArgs('http://localhost:4180','/home/desktop',target)).toThrow()
-  expect(windowArgs(target,'/home/desktop',target)).toContain('--app='+target+'/')
+  expect(windowArgs(target,'/home/desktop',target)).toContain('--app='+target+'/workspace/')
+  expect(windowArgs(target,'/home/desktop',target,false)).toContain('--app='+target+'/workspace/')
   const origins=[target,'https://wallet.test','https://other.test:4180','https://localhost:4180','http://localhost:4180']
   expect(new Set(origins.map(profileName)).size).toEqual(origins.length)
   expect(profileName(target)).toMatch(/^profile-https-[0-9a-f]{64}$/)
 })
 
+test('the local launch probe only requests the selected entry document',async()=>{
+  const requests:string[]=[]
+  const probe=async(url:string)=>{
+    requests.push(url)
+    return new Response('<title>Zweb</title>',{headers:{'Content-Type':'text/html'}})
+  }
+  await checkWallet('http://localhost:4280',probe)
+  expect(requests).toEqual(['http://localhost:4280/'])
+  await checkWallet('http://localhost:4180',probe,true)
+  expect(requests).toEqual(['http://localhost:4280/','http://localhost:4180/workspace/'])
+})
+
 test('hosted checks require service identity, readiness and HTML at the same origin without redirects',async()=>{
   const origin='https://wallet.test'
-  const paths=['/api/health','/api/ready','/']
+  const paths=['/api/health','/api/ready','/workspace/']
   const calls:string[]=[]
   async function probe(url:string,options:BunFetchRequestInit){
     expect(options.redirect).toBe('error')
@@ -70,5 +84,51 @@ test('profile isolation rejects symlinks and public directories',()=>{
     expect(()=>privateDirectory(join(dir,'link'))).toThrow()
     chmodSync(profile,0o755)
     expect(()=>privateDirectory(profile)).toThrow()
+  } finally {rmSync(dir,{recursive:true})}
+})
+
+test('wallet and workspace ports are independent and always explicit',()=>{
+  expect(desktopPorts({})).toEqual({node:'http://localhost:4180',port:4280})
+  expect(desktopPorts({PORT:'5300'})).toEqual({node:'http://localhost:5300',port:4280})
+  for(const bad of ['-1','80','0','0043','65536','4200.1','localhost:4280','4280/?','\n']){
+    expect(()=>desktopPorts({ZWEB_DESKTOP_PORT:bad})).toThrow()
+    expect(()=>desktopPorts({PORT:bad})).toThrow()
+  }
+  expect(()=>desktopPorts({PORT:'4280'})).toThrow()
+})
+
+test('static wallet serves immutable bundled assets with no node or credential API',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'offline-wallet-'))
+  const base=join(dir,'apps/console/dist')
+  const origin='http://localhost:4280'
+  try {
+    mkdirSync(join(base,'assets'),{recursive:true})
+    writeFileSync(join(base,'index.html'),'<html><head></head><body>Wallet</body></html>')
+    writeFileSync(join(base,'assets/main.js'),'console.log("local")')
+    writeFileSync(join(base,'assets/private.key'),'secret')
+    symlinkSync(join(base,'assets/private.key'),join(base,'assets/wrong.js'))
+    writeFileSync(join(base,'wallet-worker.js'),'/* worker */')
+    const handler=staticClient(dir,'http://localhost:4180')
+    const request=(path:string,method='GET',headers:Record<string,string>={})=>handler(new Request(origin+path,{
+      method,headers:{host:'localhost:4280',...headers}
+    }),4280)
+    const wallet=request('/')
+    expect(wallet.status).toBe(200)
+    expect(await wallet.text()).toContain('<meta name="zweb-node" content="http://localhost:4180">')
+    expect(wallet.headers.get('content-security-policy')).toContain("frame-ancestors 'none'")
+    expect(wallet.headers.get('permissions-policy')).toContain('camera=(self)')
+    expect(request('/','GET',{Host:'other.test:4280'}).status).toBe(403)
+    expect(request('/','GET',{Origin:'http://localhost:4180'}).status).toBe(403)
+    expect(request('/','POST').status).toBe(405)
+    expect(request('/wallet-worker.js').headers.get('content-type')).toContain('javascript')
+    expect(await request('/assets/main.js','HEAD').text()).toBe('')
+    writeFileSync(join(base,'assets/main.js'),'changed')
+    expect(await request('/assets/main.js').text()).toBe('console.log("local")')
+    for (const path of ['/api/health','/api/session','/api/auth/register','/api/edge/info','/assets/private.key','/assets/wrong.js','/assets/%2F','/.env','/service/realm.sqlite','//other.test']){
+      expect(request(path).status).toBe(404)
+    }
+    const workspace=request('/workspace/?redirect=https://other.test')
+    expect(workspace.status).toBe(303)
+    expect(workspace.headers.get('location')).toBe('http://localhost:4180/workspace/')
   } finally {rmSync(dir,{recursive:true})}
 })

@@ -33,6 +33,7 @@ check('lease and canonical settlement',...rust,'backend/Cargo.toml','--bin','web
 check('shielded note decryption',...rust,'apps/orchard/Cargo.toml')
 check('independent observer',...rust,'crates/treasury-observer/Cargo.toml')
 check('browser recovery',...bun,'scripts/lease-e2e.ts')
+check('independent DID lease',...bun,'scripts/edge-lease.ts')
 const after=source()
 if(after.dirty||after.commit!==before.commit||after.digest!==before.digest)throw Error('Source changed during review')
 save(true)

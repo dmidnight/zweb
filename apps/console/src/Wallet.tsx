@@ -110,29 +110,32 @@ export default function Welcome({enroll,login,signedIn}:{enroll:(name:string,att
   const local=profile==='local'
   const access=<>
     <button type="button" className="btn" disabled={!!busy||!ready} onClick={()=>link(true)}><MonitorSmartphone size={19}/>Link this device</button>
-    <button type="button" className="wl-recover" disabled={!!busy||!ready} onClick={()=>toggle(true)}>Recover with wallet kit</button>
+    <button type="button" className="wl-recover" disabled={!!busy||!ready} onClick={()=>toggle(true)}>Recover with account kit</button>
   </>
   return <main className="wl-welcome">
     <section>
-      <div className="wl-logo"><img src="/mark.svg" width="35" height="35" alt=""/> {process.env.ZWEB_BRAND}</div>
+      <div className="page-head">
+        <div className="wl-logo"><img src="/mark.svg" width="35" height="35" alt=""/> {process.env.ZWEB_BRAND}</div>
+        <a href="/">Back to wallet</a>
+      </div>
       {linking?<LinkTarget cancel={()=>link(false)} signedIn={signedIn}/>:restoring?<RestoreKit cancel={()=>toggle(false)}/>:<form onSubmit={e=>{e.preventDefault();if(ready&&name.trim())run('create',()=>enroll(name.trim(),external?'cross-platform':'platform'))}}>
-        <h1>{local?'Open your wallet':'Create your wallet'}</h1>
-        <p>{local?'Choose a passkey you set up in this browser or app.':'Save a passkey on this device. On a Mac, use Touch ID or your screen lock.'}</p>
+        <h1>{local?'Open your workspace':'Hosted workspace'}</h1>
+        <p>This optional account works only at <b>{location.host}</b>. Your local wallet and DID work independently. {local?'Choose a passkey you enrolled here.':'To join, create a separate passkey. On a Mac, use Touch ID or your screen lock.'}</p>
         {!supported&&<div className="wl-error" role="alert">Passkeys require a compatible browser on HTTPS or localhost.</div>}
-        {profile==='unavailable'&&<div className="wl-error" role="alert">Allow persistent site storage and reload to use this wallet.</div>}
+        {profile==='unavailable'&&<div className="wl-error" role="alert">Allow persistent site storage and reload to use this workspace.</div>}
         {error&&<div className="wl-error" role="alert">{error}</div>}
         {local&&<>
           <button className="btn primary" type="button" disabled={!!busy} onClick={()=>run('login',login)}><Fingerprint size={21}/>{busy==='login'?'Waiting for your passkey…':'Sign in with passkey'}</button>
           {access}
-          <div className="wl-line">Or create a separate wallet</div>
+          <div className="wl-line">Or create a separate account</div>
         </>}
         <label htmlFor="wl-name">Display name</label>
         <input id="wl-name" placeholder="Your name" value={name} autoComplete="name" maxLength={80} required onChange={e=>setName(e.target.value)}/>
         <label className="wl-external"><input type="checkbox" checked={external} disabled={!!busy} onChange={event=>chooseExternal(event.target.checked)}/>Use a phone or security key instead</label>
-        <button className={local?'btn':'btn primary'} disabled={!ready||!name.trim()||!!busy}>{busy==='create'?'Confirm on your device':'Create wallet'}<ArrowRight size={18}/></button>
+        <button className={local?'btn':'btn primary'} disabled={!ready||!name.trim()||!!busy}>{busy==='create'?'Confirm on your device':'Create workspace account'}<ArrowRight size={18}/></button>
         {!local&&<>
-          <div className="wl-line">Already have a wallet?</div>
-          {profile==='empty'&&<p>Link this browser or app from a device where you’re already signed in. You’ll find the code under <b>Passkeys</b>.</p>}
+          <div className="wl-line">Already have an account here?</div>
+          {profile==='empty'&&<p>Link this browser or app from a device signed in to this workspace. You’ll find the code under <b>Passkeys</b>.</p>}
           {access}
         </>}
         <div className="wl-info"><LockKeyhole size={16}/><span>Your signing and file keys stay on your enrolled devices. The service can read hosted credentials.</span></div>
@@ -140,7 +143,7 @@ export default function Welcome({enroll,login,signedIn}:{enroll:(name:string,att
     </section>
     <aside>
       <WalletArt/>
-      <div><h2>One wallet, many roles</h2><p>Keep your credentials together as you join teams, change roles or start an organization.</p></div>
+      <div><h2>One workspace, many roles</h2><p>Keep your credentials together as you join teams, change roles or start an organization.</p></div>
     </aside>
   </main>
 }
@@ -173,20 +176,21 @@ export function Security({user,addPasskey,removePasskey,logout,refresh}:Security
   const enrolled=user.devices.filter(local)
   const date=(value:string)=>new Date(value).toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'})
   return <div className="stack wl-security">
-    <div className="page-head"><h1>Wallet security</h1>
+    <div className="page-head"><h1>Workspace security</h1>
       <button className="btn" disabled={!!busy} onClick={()=>run('logout',logout)}><LogOut size={16}/>Sign out</button>
     </div>
     <section className="card stack">
       <h2>{user.name}</h2>
-      <div><div className="eyebrow">Wallet ID</div><code>{user.id}</code></div>
-      <p className="muted">Created {date(user.createdAt)}</p>
+      <div><div className="eyebrow">Workspace account ID</div><code>{user.id}</code></div>
+      <p className="muted">Created {date(user.createdAt)} at {location.origin}</p>
+      <p>These passkeys and recovery settings apply only to this service. Manage your DID and its devices in your <a href="/">local wallet</a>.</p>
     </section>
     <LinkSource key={linkAttempt} wallet={user.id} disabled={!!busy||user.passkeys>=10} refresh={refresh} reset={()=>reset(i=>i+1)}/>
     <section className="card stack">
       <div className="page-head"><h2>Passkeys ({user.passkeys})</h2>
         <button className="btn" disabled={!!busy||user.passkeys>=10} onClick={()=>run('add',async()=>{setRemoving('');setSuccess(false);await addPasskey();setSuccess(true)})}><Plus size={16}/>{busy==='add'?'Confirm on your device':'Add passkey'}</button>
       </div>
-      <p>{user.passkeys>=10?'Remove a passkey before setting up another device.':'Add a passkey to sign in another way on this device. A synced passkey alone can’t open the wallet in a different browser or app.'}</p>
+      <p>{user.passkeys>=10?'Remove a passkey before setting up another device.':'Add a passkey to sign in another way on this device. A synced passkey alone can’t open this workspace in a different browser or app.'}</p>
       {busy==='add'&&<p role="status">First verify an existing passkey. Then follow the prompt to create another one.</p>}
       {error?<div className="wl-error" role="alert">{error}</div>:success&&<p role="status">Passkey added.</p>}
       {signers!==undefined&&!enrolled.length&&<p role="alert">Couldn’t identify a local signing key. Check site storage or use another enrolled device.</p>}
@@ -205,7 +209,7 @@ export function Security({user,addPasskey,removePasskey,logout,refresh}:Security
         {user.passkeys>1 && (local(d)&&enrolled.length===1?
           <p className="muted">To remove this passkey, sign in on another linked device or add a second passkey here.</p>:removing===d.fingerprint?
           <div className="wl-confirm">
-            <p>Remove passkey {i+1} from this wallet? Confirm with a different passkey. This signs you out everywhere. The device keeps its local file key, any downloaded files and the saved passkey.</p>
+            <p>Remove passkey {i+1} from this account? Confirm with a different passkey. This signs you out of this workspace on every device. The device keeps its local file key, any downloaded files and the saved passkey.</p>
             <div className="row">
               <button className="btn danger" disabled={!!busy} onClick={()=>run('remove',()=>removePasskey(d.fingerprint))}>{busy==='remove'?'Waiting for verification…':'Remove and sign out'}</button>
               <button className="btn" disabled={!!busy} onClick={()=>setRemoving('')}>Cancel</button>

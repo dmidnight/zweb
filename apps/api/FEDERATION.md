@@ -1,6 +1,6 @@
 # Wallet federation over HTTPS
 
-Two independently hosted wallet services can share limited enrollment assertions. The wallet holder chooses a credential, trusted peer and purpose. The recipient checks a signed issuer status before accepting it. An incoming assertion cannot create roles, grant tools or automatically approve work.
+Two independently hosted workspace services can share limited enrollment assertions. The wallet holder chooses a credential, trusted peer and purpose. The recipient checks a signed issuer status before accepting it. An incoming assertion cannot create roles, grant tools or automatically approve work.
 
 ## Installation
 

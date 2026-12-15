@@ -1,5 +1,5 @@
-// Separate protocols carry public single-controller events and signed market offers. Existing HTTP mirrors require
-// separate opt-in before the node announces them to its overlay.
+// Only explicitly public material may enter the overlay. Signed service
+// descriptors are separate from both hosted account rows and private grants.
 mod pq;
 use crate::{auth, common::*};
 use std::{env, sync::Arc, time::Duration};
@@ -12,6 +12,21 @@ pub struct Network {
     queries: Arc<Semaphore>,
 }
 impl Network {
+    pub(crate) fn services(&self, did: &str) -> Result<Option<V>> {
+        let _permit = self
+            .queries
+            .try_acquire()
+            .map_err(|_| err(429, "Discovery busy"))?;
+        match tokio::runtime::Handle::current().block_on(self.handle.resolve_services(did.into())) {
+            Ok(publication) => Ok(Some(publication)),
+            Err(reason) => match reason.as_str() {
+                "unavailable" => Ok(None),
+                "conflicted" | "stale" => Err(err(409, "Conflicting or stale service history.")),
+                _ => Err(err(503, "Service discovery unavailable.")),
+            },
+        }
+    }
+
     pub fn offers(&self, kind: &str) -> Result<Vec<V>> {
         let _permit = self
             .queries
@@ -51,10 +66,20 @@ pub async fn start(dir: &Path, store: Store) -> Result<Option<Network>> {
                         .collect(),
                     crate::market::catalog(&db),
                     pq::publications(&db),
+                    crate::directory::publications(&db),
                 ))
             })
             .await;
-            if let Ok(Ok((bundles, offers, witnessed))) = events {
+            if let Ok(Ok((bundles, offers, witnessed, services))) = events {
+                // Multiple successful HTTP updates can coalesce before a
+                // refresh (including writers sharing the SQL store). Only
+                // this checkpointed local snapshot can skip intermediate
+                // versions. Peer updates must always prove direct succession.
+                if handle.sync_verified_services(services).await.is_err() {
+                    // Keep the last authenticated set and its rollback pins
+                    // until replacement succeeds. Expiry applies at read time.
+                    eprintln!("Service advertisement sync failed");
+                }
                 if handle.sync_witnessed(witnessed).await.is_err() {
                     // Never keep the previous public set after a failed replacement.
                     let _ = handle.sync_witnessed(Vec::new()).await;
@@ -69,6 +94,7 @@ pub async fn start(dir: &Path, store: Store) -> Result<Option<Network>> {
                     eprintln!("Identity advertisement sync failed");
                 }
             } else {
+                let _ = handle.sync_services(Vec::new()).await;
                 let _ = handle.sync_witnessed(Vec::new()).await;
                 let _ = handle.sync_offers(Vec::new()).await;
                 let _ = handle.sync(Vec::new()).await;

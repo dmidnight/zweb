@@ -20,6 +20,8 @@ Public solo history may be served by independent replicas. Eligible nodes renew 
 
 ### Finding storage from a DID
 
+Route service descriptors separately from solo histories under the SHA-256 digest of UTF-8 `zweb.wallet.services/1`, one zero byte and the UTF-8 DID. Use `/zweb/<overlay>/services/1.0.0`. The request is a CBOR text string containing the DID. The response carries the canonical JSON publication as CBOR text. Verify the full signed response before advertising it. A node can serve these public records without accepting private data or operating a workspace account for the subject.
+
 Use the [DID wallet protocol](did-wallet.md) for the authenticated descriptor, authority proofs and wire formats. Keep the signed solo key history independent of service configuration. Changing a storage provider does not require rotating the DID.
 
 1. Resolve and verify the DID history locally. A phone can ask an untrusted gateway to fetch the same data as a native peer. Pin a previously authenticated head, including one authenticated during pairing. Prefer verified compatible extensions. A cache, mirror, DHT peer or QR transport alone cannot establish freshness.
@@ -54,7 +56,7 @@ From the repository root use one command per deployment. The native and Compose 
 | `bun run node` | Builds and starts the native services. Set PORT and ZWEB_LISTEN to avoid collisions with another local stack. |
 | `docker compose up --build` | Starts the base node without a peer listener. |
 
-Open **Network** at <http://localhost:4180/#/network> to inspect the local peer. The network commands default to loopback TCP and QUIC on port 4001. No public bootstrap list ships with the application. To connect two native nodes on one host, start the first with `ZWEB_MODE=server bun run node`. Copy its peer ID and substitute it for PEER_ID below. Use a clean, separate directory for the second node.
+Open **Discovery** in the hosted workspace at <http://localhost:4180/workspace/#/network> to inspect the local peer. The personal wallet uses `/#/network` for **Storage providers**. The network commands default to loopback TCP and QUIC on port 4001. No public bootstrap list ships with the application. To connect two native nodes on one host, start the first with `ZWEB_MODE=server bun run node`. Copy its peer ID and substitute it for PEER_ID below. Use a clean, separate directory for the second node.
 
 ```sh
 PORT=4181 DATA_DIR="$PWD/.local/second/wallet" \
@@ -62,7 +64,7 @@ PORT=4181 DATA_DIR="$PWD/.local/second/wallet" \
   ZWEB_BOOTSTRAP=/ip4/127.0.0.1/tcp/4001/p2p/PEER_ID bun run node
 ```
 
-On the first wallet select **DID & keys**, **Publish mirror**, then **Announce to network**. Approve each action with your passkey and enrolled browser signing key. On the second wallet open **Network** and resolve the DID. The DID holder need not supply a URL or history. The resolver needs a path into the same overlay and at least one available provider. Verify a saved head or independently witnessed checkpoint before relying on recency.
+In the first node’s workspace, select **DID & keys** (`/workspace/#/identity`), **Publish mirror**, then **Announce to network**. Approve each action with your passkey and enrolled browser signing key. In the second node’s workspace, open **Discovery** (`/workspace/#/network`) and resolve the DID. The DID holder need not supply a URL or history. The resolver needs a path into the same overlay and at least one available provider. Verify a saved head or independently witnessed checkpoint before relying on recency.
 
 For a reachable Compose peer, bind ZWEB_BIND_IP to the intended host interface, map ZWEB_PORT for TCP and UDP, and provide reachable IP multiaddresses in ZWEB_EXTERNAL. Keep node administration private. Use multiple independent ZWEB_BOOTSTRAP peers and inspect [transport configuration and budgets](../crates/discovery/README.md). ZWEB_REPLICATE=1 opts a serving node into caching verified public histories it resolves. Neither a named overlay nor a bootstrap list enforces private membership. Use network isolation for a restricted deployment.
 

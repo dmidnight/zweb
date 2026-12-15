@@ -24,7 +24,7 @@ try {
   cpSync(join(import.meta.dir,'Info.plist'),join(contents,'Info.plist'))
   cpSync(join(root,'backend/target/release/web5'),join(bin,'zweb-node'))
   // Double-clicks and shell launches can start in an unrelated directory.
-  // Its configuration must never silently choose a remote wallet.
+  // Its configuration must never silently choose a remote workspace.
   build(process.execPath,'build','--compile','--no-compile-autoload-dotenv','--no-compile-autoload-bunfig',
     'apps/desktop/main.ts','--outfile',join(bin,'Zweb'))
   build('/usr/bin/codesign','--force','--sign','-',join(bin,'zweb-node'))

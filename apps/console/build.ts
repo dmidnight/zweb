@@ -42,3 +42,19 @@ for(const {font,data} of fonts)await Bun.write(resolve(outdir,'assets',font),dat
 await Bun.write(resolve(outdir,'assets',cssName),styleText)
 await Bun.write(resolve(outdir,'index.html'),html)
 console.log('Built console with Bun at '+outdir)
+
+// The offline client installs only these build artifacts. The desktop
+// launcher may add its local node hint to the entry HTML, not to assets.
+const staticFiles:Record<string,string>={'/':''}
+const paths=Array.from(new Bun.Glob('**/*').scanSync({cwd:outdir,onlyFiles:true})).sort()
+for(const path of paths){
+ if(path==='index.html')continue
+ staticFiles['/'+path]=new Bun.CryptoHasher('sha256').update(await Bun.file(resolve(outdir,path)).arrayBuffer()).digest('base64')
+}
+const version=new Bun.CryptoHasher('sha256').update(JSON.stringify([staticFiles,html])).digest('hex')
+const worker=await Bun.build({
+ entrypoints:[resolve(root,'src/offline-worker.ts')],target:'browser',format:'iife',minify:true,
+ define:{PRECACHE:JSON.stringify(staticFiles),VERSION:JSON.stringify(version)}
+})
+if(!worker.success||worker.outputs.length!==1)throw Error('Failed to build the offline wallet worker')
+await Bun.write(resolve(outdir,'wallet-worker.js'),worker.outputs[0])

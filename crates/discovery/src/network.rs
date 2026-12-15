@@ -22,6 +22,7 @@ struct Mesh {
     kad: kad::Behaviour<kad::store::MemoryStore>,
     identify: identify::Behaviour,
     solo: rr::cbor::Behaviour<String, String>,
+    services: rr::cbor::Behaviour<String, String>,
     market: rr::cbor::Behaviour<String, String>,
     witnessed: witnessed::Stream,
     nat: Toggle<autonat::Behaviour>,
@@ -53,19 +54,41 @@ fn load_key(path: PathBuf) -> Result<identity::Keypair, AnyError> {
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 enum Topic {
     Did(String),
+    Services(String),
     Offers(String),
     Witnessed([u8; 32]),
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stream {
+    Solo,
+    Services,
+    Market,
+}
+impl Mesh {
+    fn stream(&mut self, kind: Stream) -> &mut rr::cbor::Behaviour<String, String> {
+        match kind {
+            Stream::Solo => &mut self.solo,
+            Stream::Services => &mut self.services,
+            Stream::Market => &mut self.market,
+        }
+    }
 }
 impl Topic {
     fn key(&self) -> kad::RecordKey {
         kad::RecordKey::new(&match self {
             Self::Did(did) => provider_key(did),
+            Self::Services(did) => services::provider_key(did),
             Self::Offers(kind) => offer_provider_key(kind),
             Self::Witnessed(key) => *key,
         })
     }
-    fn market(&self) -> bool {
-        matches!(self, Self::Offers(_))
+    fn request(&self) -> (Stream, &str) {
+        match self {
+            Self::Did(did) => (Stream::Solo, did),
+            Self::Services(did) => (Stream::Services, did),
+            Self::Offers(kind) => (Stream::Market, kind),
+            Self::Witnessed(_) => unreachable!("separate witnessed lookup"),
+        }
     }
 }
 struct Lookup {
@@ -164,6 +187,7 @@ pub(super) struct Node {
     cfg: Config,
     swarm: Swarm<Mesh>,
     cache: Cache,
+    services: services::Directory,
     dir: PathBuf,
     seeds: HashMap<PeerId, Multiaddr>,
     known: PeerBook,
@@ -222,6 +246,15 @@ impl Node {
                     .set_request_size_maximum(128)
                     .set_response_size_maximum(cache::MAX_PACKET as u64),
                 [(protocol("solo")?, rr::ProtocolSupport::Full)],
+                rr::Config::default()
+                    .with_request_timeout(Duration::from_secs(4))
+                    .with_max_concurrent_streams(8),
+            ),
+            services: rr::Behaviour::with_codec(
+                rr::cbor::codec::Codec::default()
+                    .set_request_size_maximum(128)
+                    .set_response_size_maximum((cache::MAX_PACKET + 16) as u64),
+                [(protocol("services")?, rr::ProtocolSupport::Full)],
                 rr::Config::default()
                     .with_request_timeout(Duration::from_secs(4))
                     .with_max_concurrent_streams(8),
@@ -296,14 +329,15 @@ impl Node {
             swarm.behaviour_mut().kad.add_address(peer, a.clone());
         }
         let _ = swarm.behaviour_mut().kad.bootstrap();
-        let cache = Cache::open(
-            dir.join(format!("history-{}", cfg.overlay)),
-            if cfg.replicate { cfg.max_replicas } else { 0 },
-        )?;
+        let history = dir.join(format!("history-{}", cfg.overlay));
+        let replicas = if cfg.replicate { cfg.max_replicas } else { 0 };
+        let cache = Cache::open(history.clone(), replicas)?;
+        let services = services::Directory::open(history, replicas)?;
         Ok(Self {
             remaining: cfg.upload_limit,
             swarm,
             cache,
+            services,
             cfg,
             dir: file,
             seeds,
@@ -318,15 +352,38 @@ impl Node {
             advertised: HashSet::new(),
         })
     }
+    fn solo(&self, did: &str) -> Option<&Value> {
+        self.cache
+            .serving(did, self.services.get(did).map(|p| &p["bundle"]))
+            .ok()
+            .flatten()
+    }
+    fn public_services(&self, did: &str) -> Option<&Value> {
+        let publication = self.services.get(did)?;
+        let log = &publication["bundle"];
+        let head = self.cache.serving(did, Some(log)).ok()??;
+        // serving() prefers the public log on a tie. A different history
+        // means we know the signing controller has already rotated.
+        std::ptr::eq(head, log).then_some(publication)
+    }
     fn advertise(&mut self) {
         let wanted: HashSet<_> = if self.swarm.behaviour().kad.mode() == kad::Mode::Server {
-            self.cache
+            let mut topics: HashSet<_> = self
+                .cache
                 .dids()
                 .into_iter()
+                .filter(|did| self.solo(did).is_some())
                 .map(Topic::Did)
+                .chain(
+                    self.services
+                        .dids()
+                        .filter(|did| self.public_services(did).is_some())
+                        .flat_map(|did| [Topic::Did(did.clone()), Topic::Services(did)]),
+                )
                 .chain(self.catalog.topics().cloned().map(Topic::Offers))
-                .chain(self.witnessed.active_keys().map(Topic::Witnessed))
-                .collect()
+                .collect();
+            topics.extend(self.witnessed.active_keys().map(Topic::Witnessed));
+            topics
         } else {
             HashSet::new()
         };
@@ -383,9 +440,17 @@ impl Node {
             let q = self.pending.remove(&id).unwrap();
             let result = match q.topic {
                 Topic::Witnessed(_) => unreachable!("witnessed lookups use their own byte budget"),
-                Topic::Did(did) => self
+                Topic::Did(did) => self.cache.select(
+                    &did,
+                    q.bundles,
+                    q.pin,
+                    self.cfg.replicate,
+                    self.services.get(&did).map(|p| &p["bundle"]),
+                ),
+                Topic::Services(did) => self
                     .cache
-                    .select(&did, q.bundles, q.pin, self.cfg.replicate),
+                    .serving(&did, None)
+                    .and_then(|solo| self.services.select(&did, q.bundles, solo)),
                 Topic::Offers(kind) => {
                     let mut entries = Vec::new();
                     catalog::receive(&kind, &self.catalog.page(&kind), &mut entries);
@@ -425,13 +490,34 @@ impl Node {
                     Some(autonat::NatStatus::Private) => "private",
                     _ => "unknown",
                 };
-                let _=tx.send(Ok(json!({"knownPeers":self.known.entries.len(),"peerStoreHealthy":!self.known.write_failed,"reachability":reachability,"peerId":id.to_string(),"mode":mode,"addresses":addresses,"connections":self.swarm.connected_peers().count(),"providing":self.advertised.iter().filter(|t|matches!(t, Topic::Did(_))).count(),"witnessedRoutes":self.advertised.iter().filter(|t|matches!(t, Topic::Witnessed(_))).count(),"marketTopics":self.advertised.iter().filter(|t|t.market()).count(),"replicas":self.cache.replicas().len(),"overlay":self.cfg.overlay})));
+                let _ = tx.send(Ok(json!({
+                    "knownPeers": self.known.entries.len(),
+                    "peerStoreHealthy": !self.known.write_failed,
+                    "reachability": reachability,
+                    "peerId": id.to_string(),
+                    "mode": mode,
+                    "addresses": addresses,
+                    "connections": self.swarm.connected_peers().count(),
+                    "providing": self.advertised.iter().filter(|t| matches!(t, Topic::Did(_))).count(),
+                    "serviceRoutes": self.advertised.iter().filter(|t| matches!(t, Topic::Services(_))).count(),
+                    "serviceReplicas": self.services.replicas().count(),
+                    "witnessedRoutes": self.advertised.iter().filter(|t| matches!(t, Topic::Witnessed(_))).count(),
+                    "marketTopics": self.advertised.iter().filter(|t| matches!(t, Topic::Offers(_))).count(),
+                    "replicas": self.cache.replicas().len(),
+                    "overlay": self.cfg.overlay
+                })));
             }
             Command::Sync(bundles, tx) => {
                 let result = self.cache.sync(bundles);
                 self.advertise();
                 let _ = tx.send(result.map(|_| Value::Null));
             }
+            Command::SyncServices(publications, source, tx) => {
+                let result = self.services.sync(publications, source);
+                self.advertise();
+                let _ = tx.send(result.map(|_| Value::Null));
+            }
+            Command::ResolveServices(did, tx) => self.query(Topic::Services(did), None, Some(tx)),
             Command::SyncOffers(catalog, tx) => {
                 self.catalog = catalog;
                 self.advertise();
@@ -547,25 +633,22 @@ impl Node {
                                 && peer != *self.swarm.local_peer_id()
                                 && q.providers.insert(peer)
                             {
-                                let mesh = self.swarm.behaviour_mut();
-                                q.requests.insert(match &q.topic {
-                                    Topic::Witnessed(_) => {
-                                        unreachable!("separate witnessed lookup")
-                                    }
-                                    Topic::Did(did) => mesh.solo.send_request(&peer, did.clone()),
-                                    Topic::Offers(kind) => {
-                                        mesh.market.send_request(&peer, kind.clone())
-                                    }
-                                });
+                                let (stream, request) = q.topic.request();
+                                let service = self.swarm.behaviour_mut().stream(stream);
+                                q.requests
+                                    .insert(service.send_request(&peer, request.to_owned()));
                             }
                         }
                     }
                     q.done = step.last;
                 }
             }
-            SwarmEvent::Behaviour(MeshEvent::Solo(event)) => self.response(event, false),
+            SwarmEvent::Behaviour(MeshEvent::Solo(event)) => self.response(event, Stream::Solo),
+            SwarmEvent::Behaviour(MeshEvent::Services(event)) => {
+                self.response(event, Stream::Services)
+            }
             SwarmEvent::Behaviour(MeshEvent::Witnessed(event)) => self.witnessed_response(event),
-            SwarmEvent::Behaviour(MeshEvent::Market(event)) => self.response(event, true),
+            SwarmEvent::Behaviour(MeshEvent::Market(event)) => self.response(event, Stream::Market),
             _ => {}
         }
     }
@@ -610,7 +693,7 @@ impl Node {
             _ => {}
         }
     }
-    fn response(&mut self, event: rr::Event<String, String>, market: bool) {
+    fn response(&mut self, event: rr::Event<String, String>, stream: Stream) {
         match event {
             rr::Event::Message { peer, message, .. } => {
                 match message {
@@ -620,22 +703,21 @@ impl Node {
                         if !self.can_serve(peer) {
                             return;
                         }
-                        let value = if market {
-                            self.catalog.page(&request)
-                        } else {
-                            self.cache
-                                .get(&request)
+                        let value = match stream {
+                            Stream::Market => self.catalog.page(&request),
+                            Stream::Solo => self
+                                .solo(&request)
                                 .map(Value::to_string)
-                                .unwrap_or_default()
+                                .unwrap_or_default(),
+                            Stream::Services => self
+                                .public_services(&request)
+                                .and_then(|p| zweb_authority::canonical(p).ok())
+                                .and_then(|wire| String::from_utf8(wire).ok())
+                                .unwrap_or_default(),
                         };
                         if self.remaining >= value.len() {
                             self.remaining -= value.len();
-                            let mesh = self.swarm.behaviour_mut();
-                            let service = if market {
-                                &mut mesh.market
-                            } else {
-                                &mut mesh.solo
-                            };
+                            let service = self.swarm.behaviour_mut().stream(stream);
                             let _ = service.send_response(channel, value);
                         }
                     }
@@ -645,9 +727,13 @@ impl Node {
                     } => {
                         for q in self.pending.values_mut() {
                             // Request IDs are scoped to a protocol instance.
-                            if q.topic.market() == market && q.requests.remove(&request_id) {
+                            if q.topic.request().0 == stream && q.requests.remove(&request_id) {
                                 if let Topic::Offers(kind) = &q.topic {
                                     catalog::receive(kind, &response, &mut q.bundles);
+                                } else if stream == Stream::Services {
+                                    if let Ok(v) = zweb_authority::decode(response.as_bytes()) {
+                                        q.bundles.push(v);
+                                    }
                                 } else if let Ok(v) = serde_json::from_str(&response) {
                                     q.bundles.push(v);
                                 }
@@ -661,12 +747,34 @@ impl Node {
                 for q in self
                     .pending
                     .values_mut()
-                    .filter(|q| q.topic.market() == market)
+                    .filter(|q| q.topic.request().0 == stream)
                 {
                     q.requests.remove(&request_id);
                 }
             }
             _ => {}
+        }
+    }
+    fn refresh_replicas(&mut self, cursor: &mut usize) {
+        // Share the original budget across both public directories. At most
+        // four of eight in-flight requests are background refreshes.
+        let replicas: Vec<_> = self
+            .cache
+            .replicas()
+            .into_iter()
+            .map(Topic::Did)
+            .chain(self.services.replicas().map(Topic::Services))
+            .collect();
+        let active = self.pending.values().filter(|q| q.reply.is_none()).count();
+        for _ in active..4.min(replicas.len()) {
+            if self.pending.len() >= 8 {
+                break;
+            }
+            let topic = replicas[*cursor % replicas.len()].clone();
+            *cursor += 1;
+            if !self.pending.values().any(|q| q.topic == topic) {
+                self.query(topic, None, None);
+            }
         }
     }
     pub(super) async fn run(mut self, mut rx: mpsc::Receiver<Command>) {
@@ -705,11 +813,7 @@ impl Node {
                     retry=(retry*2).min(Duration::from_secs(300));
                 }
                 if refresh.elapsed()>=Duration::from_secs(self.cfg.refresh_secs){
-                  let replicas=self.cache.replicas();
-                  for _ in 0..replicas.len().min(4){
-                    self.query(Topic::Did(replicas[cursor%replicas.len()].clone()),None,None);
-                    cursor+=1;
-                  }
+                  self.refresh_replicas(&mut cursor);
                   refresh=Instant::now();
                 }
                 self.advertise();

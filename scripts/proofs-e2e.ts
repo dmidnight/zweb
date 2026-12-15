@@ -56,11 +56,11 @@ async function page(url:string){
  await cdp.send('WebAuthn.enable')
  await cdp.send('WebAuthn.addVirtualAuthenticator',{options:{protocol:'ctap2',transport:'internal',
   hasResidentKey:true,hasUserVerification:true,isUserVerified:true,automaticPresenceSimulation:true}})
- await p.goto(url)
+ await p.goto(url+'/workspace/')
  await p.getByLabel('Display name').fill('Isolated browser')
- await click(p,'Create wallet')
+ await click(p,'Create workspace account')
  await p.getByText('No organizations yet').waitFor()
- await p.goto(url+'/#/proofs')
+ await p.goto(url+'/workspace/#/proofs')
  await p.getByRole('heading',{name:'Private proofs'}).waitFor()
  return p
 }

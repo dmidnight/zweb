@@ -75,7 +75,7 @@ export async function beginLink(account:string,signal:AbortSignal){
  signal.addEventListener('abort',()=>{void cancel().catch(()=>{})},{once:true})
  if(signal.aborted)await cancel()
  active(state)
- if(offer.options.user.id!==account)throw Error('The link belongs to a different wallet.')
+ if(offer.options.user.id!==account)throw Error('The link belongs to a different workspace account.')
  const review=step(async()=>{
   const message=await poll('review',channel,state)
   const packet=await link.openMessage(code,offer,message)
@@ -123,7 +123,7 @@ export async function receiveLink(code:string,signal:AbortSignal){
   const devicePublicKey=base64url(await devicePublic(signer))
   const userHandle=link.handle(account,devicePublicKey)
   const recipient=link.recipient(kem)
-  const name='Wallet '+account.slice(0,8)
+  const name='Workspace '+account.slice(0,8)
   const label=name+' · '+userHandle.slice(0,8)
   active(state)
   let response:RegistrationResponseJSON|undefined
@@ -174,7 +174,7 @@ export async function receiveLink(code:string,signal:AbortSignal){
     signal.throwIfAborted()
     if(!installed)throw Error('Wait for approval on your enrolled device.')
     const {user}=await ceremony('login',{credentialId:packet.response.id,userHandle})
-    if(user?.id!==account)throw Error('The linked wallet was not confirmed.')
+    if(user?.id!==account)throw Error('The linked workspace account was not confirmed.')
     // The credential and local keys are durable. Failure to close an expired
     // mailbox must not stop sign-in or make the user repeat enrollment.
     await api(path+'finish',{channel},AbortSignal.timeout(5000)).catch(()=>{})

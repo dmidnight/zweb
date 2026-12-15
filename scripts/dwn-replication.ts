@@ -56,9 +56,9 @@ async function register(name:string){
   await cdp.send('WebAuthn.enable')
   await cdp.send('WebAuthn.addVirtualAuthenticator',{options:{protocol:'ctap2',transport:'internal',
     hasResidentKey:true,hasUserVerification:true,isUserVerified:true,automaticPresenceSimulation:true}})
-  await page.goto(origin)
+  await page.goto(origin+'/workspace/')
   await page.getByLabel('Display name').fill('Replication '+name)
-  await page.getByRole('button',{name:'Create wallet',exact:true}).click()
+  await page.getByRole('button',{name:'Create workspace account',exact:true}).click()
   await page.getByText('No organizations yet').waitFor()
   const {user:{id:account}}=await request<{user:{id:string}}>(page,'/api/session')
   const {publicKeyJwk}=await request<Pick<Reader,'publicKeyJwk'>>(page,'/api/dwn/list')

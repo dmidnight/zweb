@@ -1,6 +1,6 @@
 # Evidence retention
 
-The wallet service exposes a private evidence vault under `/api/vault/`. A current member must present an authenticated session. When the witness is configured the service checks the current organization receipt before resolving roles. It checks the same head and current session again under the application database write lock. Each mutation requires a passkey approval bound to the request body. Roles are evaluated at request time. No owner or steward gains an implicit read bypass.
+The workspace service exposes a private evidence vault under `/api/vault/`. A current member must present an authenticated session. When the witness is configured the service checks the current organization receipt before resolving roles. It checks the same head and current session again under the application database write lock. Each mutation requires a passkey approval bound to the request body. Roles are evaluated at request time. No owner or steward gains an implicit read bypass.
 
 | POST operation | Request body and behavior |
 | --- | --- |

@@ -3,6 +3,7 @@
 use crate::{common::*, custody, lease};
 
 mod batch;
+pub(crate) mod edge;
 mod objects;
 mod transfer;
 pub(crate) use transfer::sweep;
@@ -18,8 +19,8 @@ const MAX: i64 = 524288;
 const MAX_IDS: usize = 16384;
 const TTL: i64 = 900_000;
 
-struct Signer {
-    public: V,
+pub(crate) struct Signer {
+    pub(crate) public: V,
     key: Option<V>,
     kid: String,
 }

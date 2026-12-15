@@ -27,10 +27,10 @@ async function device(name:string){
   const profile=join(root,name)
   const context=await chromium.launchPersistentContext(profile,{
     serviceWorkers:'block',viewport:{width:1240,height:860},
-    ...(mac?{executablePath:browserPath(),args:windowArgs(url,profile).filter(arg=>!arg.startsWith('--user-data-dir='))}:{})
+    ...(mac?{executablePath:browserPath(),args:windowArgs(url,profile,undefined,true).filter(arg=>!arg.startsWith('--user-data-dir='))}:{})
   })
   profiles.push(context)
-  const page=context.pages().find(p=>p.url()===url+'/')??context.pages()[0]??await context.newPage()
+  const page=context.pages().find(p=>p.url()===url+'/workspace/')??context.pages()[0]??await context.newPage()
   page.setDefaultTimeout(20000)
   page.on('pageerror',error=>issues.push(error.name))
   page.on('download',()=>issues.push('Linking requested a download'))
@@ -57,8 +57,10 @@ async function device(name:string){
       return create(options)
     }
   })
-  await page.goto(url)
+  await page.goto(url+'/workspace/')
   await button(page,'Link this device').waitFor()
+  assert.equal(await page.getByRole('link',{name:'Back to wallet'}).getAttribute('href'),'/')
+  assert.equal(await button(page,'Create wallet').count(),0)
   assert.equal(await button(page,'Sign in with passkey').count(),0)
   assert.equal(await page.locator('input[type=password]').count(),0)
   return page
@@ -100,13 +102,13 @@ async function session(p:Page){
   return (await response.json()).user as {id:string,passkeys:number,devices:{fingerprint:string,deviceFingerprint:string,bindingFingerprint:string}[]}|null
 }
 async function security(p:Page){
-  await p.goto(url+'/#/security')
-  await p.getByRole('heading',{name:'Wallet security'}).waitFor()
+  await p.goto(url+'/workspace/#/security')
+  await p.getByRole('heading',{name:'Workspace security'}).waitFor()
 }
 async function save(p:Page){
   const title=crypto.randomUUID(),note=crypto.randomUUID()
   privateValues.push(title,note)
-  await p.goto(url+'/#/storage')
+  await p.goto(url+'/workspace/#/storage')
   await click(p,'New note')
   await field(p,'Title').fill(title)
   await field(p,'Note').fill(note)
@@ -115,7 +117,7 @@ async function save(p:Page){
   return {title,note}
 }
 async function open(p:Page,file:{title:string,note:string}){
-  await p.goto(url+'/#/storage')
+  await p.goto(url+'/workspace/#/storage')
   await p.getByText(file.title,{exact:true}).click()
   await p.getByText(file.note,{exact:true}).waitFor()
 }
@@ -170,14 +172,18 @@ async function link(source:Page,target:Page,id:string,count:number,interrupt=fal
     await denied(target,'fetch',cancelled.channel)
   }
   const {code,channel}=await offer(source)
+  await source.getByText(url+'/workspace/',{exact:true}).waitFor()
+  await source.getByText('Workspace '+id.slice(0,8),{exact:true}).waitFor()
   for(const action of ['fetch','result'])await denied(source,action,channel)
   for(const action of ['review','cancel','finish'])await denied(target,action,channel)
   await denied(target,'fetch',hash(['zweb.link.channel/1',url,'unrelated']))
   const checkSubmit=interrupt?await dropReply(target,'submit'):undefined
   const checkVerify=interrupt?await dropReply(source,'verify'):undefined
   await click(target,'Link this device')
+  await target.getByText(url+'/workspace/',{exact:true}).waitFor()
   await field(target,'Link code').fill(code)
   await click(target,'Continue')
+  await target.getByText('Workspace '+id.slice(0,8),{exact:true}).waitFor()
   await click(target,'Create passkey')
   const number=(await field(target,'Comparison number').innerText()).replace(/\s/g,'')
   assert(/^\d{8}$/.test(number),'Missing comparison number')
@@ -231,7 +237,7 @@ try{
   url=service.url
   const web=await device('web')
   await field(web,'Display name').fill('Link exercise')
-  await click(web,'Create wallet')
+  await click(web,'Create workspace account')
   await web.getByText('No organizations yet').waitFor()
   await platform(web)
   const enrolled=await session(web)
@@ -264,11 +270,11 @@ try{
   await button(third,'Sign in with passkey').waitFor()
   for(const p of [web,desktop,third])assert.equal((await api(p,'/api/dwn/list')).status(),401)
   await denied(third,'fetch',pending)
-  await desktop.goto(url)
+  await desktop.goto(url+'/workspace/')
   const [rejected]=await Promise.all([desktop.waitForResponse('**/api/auth/login/verify'),click(desktop,'Sign in with passkey')])
   assert.equal(rejected.status(),403)
   assert.equal(await session(desktop),null)
-  await web.goto(url)
+  await web.goto(url+'/workspace/')
   await signIn(web,id)
   await signIn(third,id)
   assert.equal((await session(web))?.passkeys,2)
@@ -276,7 +282,7 @@ try{
   await open(third,added)
   // Verify a linked device's approval independently against its pre-removal
   // enrollment binding and the exact signed command.
-  await third.goto(url+'/#/home')
+  await third.goto(url+'/workspace/#/home')
   await click(third,'New organization')
   const name='Linked approval'
   await field(third,'Organization name').fill(name)

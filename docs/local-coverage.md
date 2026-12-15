@@ -1,10 +1,12 @@
-# Wallet service acceptance evidence
+# Wallet and workspace acceptance evidence
 
 This inventory compares the [acceptance contract](acceptance.md) with the code, executable tests and operator procedures in this checkout. Each row identifies a check or implementation path and the limits of the evidence. Confirm the actual result against the logs for the specific build. A test of a pure evaluator omits authentication and storage. A virtual authenticator produces real signatures but one test operator can control multiple wallets. Neither a source link nor a passing isolated test certifies a deployment.
 
 See the [generated readiness matrix and review instructions](production-readiness.md) for current qualification and independent review.
 
 ## Reproducing the evidence
+
+Run `bun run test:wallet` for the [eight independent wallet exercises](verification.md#wallet-evidence). The workspace and issuer exercises below have their own hosted accounts. They do not establish that a device can operate independently.
 
 - Start with `bun install --frozen-lockfile`, install Chromium and WebKit with `bunx --bun playwright install chromium webkit`, then run `bun run build`, `bun run typecheck`, `bun run test` and `bun run e2e`. Use Bun 1.4, Rust 1.96, OpenSSL, Z3, Unix sockets and local networking. The browser test uses a disposable database, virtual WebAuthn authenticators and real ML-DSA-65 device signatures. Compose uses fresh `-pq` volumes and leaves earlier stores offline.
 - Run `bun run test:stack` for joint formation in temporary Compose services. Review [operational evidence and release manifests](release-operations.md), [backup and recovery](recovery.md) and the separate [HA drill](ha.md) before deployment.
