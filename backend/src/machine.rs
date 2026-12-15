@@ -1,6 +1,7 @@
 // Worker requests use their own identity and never a browser cookie.
 use crate::{common::*, delegation, dispatch, journal, kernel, witness, work};
 use p256::ecdsa::{signature::Signer, Signature, SigningKey};
+use p256::elliptic_curve::Generate;
 use std::{fs::OpenOptions, io::Write};
 const COMMAND: &str = "/api/machine/command";
 const OFFERS: &str = "/api/machine/offers";
@@ -8,10 +9,10 @@ const CONTEXT: &str = "/api/machine/context";
 const EFFECTS: &str = "/api/machine/effects";
 const DENIED: &str = "Workload unavailable.";
 fn public(key: &SigningKey) -> String {
-    hex::encode(key.verifying_key().to_encoded_point(true).as_bytes())
+    hex::encode(key.verifying_key().to_sec1_point(true).as_bytes())
 }
 pub fn keygen(path: &Path) -> Result<V> {
-    let key = SigningKey::random(&mut rand::rngs::OsRng);
+    let key = SigningKey::generate();
     let public_key = public(&key);
     let identity = json!({"id":delegation::machine_id(&public_key),"publicKey":public_key});
     let secret = merge(
@@ -51,7 +52,7 @@ pub fn sign_request(private_key: &str, origin: &str, path: &str, body: &V) -> Re
     }
     let signed = json!(["web5.machine.v1", origin, path, fields, expiry]);
     let signature: Signature = key.sign(canonical(&signed).as_bytes());
-    let signature = hex::encode(signature.normalize_s().unwrap_or(signature).to_bytes());
+    let signature = hex::encode(signature.normalize_s().to_bytes());
     fields["proof"] = json!({"type":"web5.machine.v1","userId":delegation::machine_id(&public_key),
         "publicKey":public_key,"digest":hash(&signed),"origin":origin,"expiresAt":expiry,"signature":signature});
     Ok(fields)

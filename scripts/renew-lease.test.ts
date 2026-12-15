@@ -144,3 +144,13 @@ test('concurrent recovery refuses a conflicting second settlement without sendin
   assert.equal((await run()).status,'waiting')
   assert.equal(state.sends,1)
 })
+
+test('a missing hybrid checkpoint, stripped mode or substituted journal cannot reach the wallet',async()=>{
+  const {options,state,grant,run}=scenario()
+  const hybrid={binary:'/missing/zweb-pay',journal:'/trusted/journal',controller:()=>({head:'wrong'})}
+  await assert.rejects(renew(grant,{...options,hybrid}),/checkpoint required/)
+  await assert.rejects(run(),/consent mode changed/)
+  await assert.rejects(renew(grant,{...options,hybrid:{...hybrid,journal:'/other'}}),/consent mode changed/)
+  await assert.rejects(renew(grant,{...options,hybrid:{...hybrid,controller:()=>({head:'a'.repeat(96)})}}),/declined or unavailable/)
+  assert.equal(state.sends,0)
+})

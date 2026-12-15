@@ -531,6 +531,15 @@ mod tests {
         d
     }
     #[test]
+    fn linked_sqlite_includes_wal_page_size_fix() {
+        // RUSTSEC-2026-0459. Check the actual library linked into the backend.
+        assert!(
+            rusqlite::version_number() >= 3_054_000,
+            "SQLite {}",
+            rusqlite::version()
+        );
+    }
+    #[test]
     fn opens_existing_v1_ciphertext() {
         // Created by the previous AES-GCM JavaScript writer with a fixture key.
         let bytes=hex::decode("82824425ec5f07adeeed29f2147c713386f9322b47bea0f5d03eda506d0e1a05ff2c9a0937f68e492f2795ac64b72b775f5fe5a9fc1311f3c4207f9b509e01c41683833acdb8c0697fb4b5198121a7b75e8b23a0d2b80a412a76f343ff955ff62c79cc494439d04610d36fdd20fab502cdfc71544047389fa175c1").unwrap();

@@ -1,5 +1,6 @@
 // Separate protocols carry public KERI events and signed market offers. Existing HTTP mirrors require
 // separate opt-in before the node announces them to its overlay.
+mod pq;
 use crate::{auth, common::*};
 use std::{env, sync::Arc, time::Duration};
 use tokio::sync::{Notify, Semaphore};
@@ -40,7 +41,7 @@ pub async fn start(dir: &Path, store: Store) -> Result<Option<Network>> {
     tokio::spawn(async move {
         loop {
             let source = store.clone();
-            let events = tokio::task::spawn_blocking(move || -> Result<(Vec<V>, Vec<V>)> {
+            let events = tokio::task::spawn_blocking(move || -> Result<_> {
                 let db = source.read()?;
                 Ok((
                     arr(&db["portable"])
@@ -49,10 +50,16 @@ pub async fn start(dir: &Path, store: Store) -> Result<Option<Network>> {
                         .map(|row| row["bundle"].clone())
                         .collect(),
                     crate::market::catalog(&db),
+                    pq::publications(&db),
                 ))
             })
             .await;
-            if let Ok(Ok((bundles, offers))) = events {
+            if let Ok(Ok((bundles, offers, hybrid))) = events {
+                if handle.sync_hybrid(hybrid).await.is_err() {
+                    // Never keep the previous public set after a failed replacement.
+                    let _ = handle.sync_hybrid(Vec::new()).await;
+                    eprintln!("Hybrid identity sync failed");
+                }
                 if handle.sync_offers(offers).await.is_err() {
                     eprintln!("Marketplace sync failed");
                 }
@@ -60,6 +67,7 @@ pub async fn start(dir: &Path, store: Store) -> Result<Option<Network>> {
                     eprintln!("Identity advertisement sync failed");
                 }
             } else {
+                let _ = handle.sync_hybrid(Vec::new()).await;
                 eprintln!("Cannot load public identity histories");
             }
             tokio::select! { _=changed.notified()=>(),_=tokio::time::sleep(Duration::from_secs(90))=>() }
@@ -77,6 +85,9 @@ pub fn request(node: Option<&Network>, r: &mut Request) -> Result<V> {
         401,
         "Account changed. Reload.",
     )?;
+    if r.path.starts_with("/api/network/hybrid/") {
+        return pq::request(node, r, db);
+    }
     let rt = tokio::runtime::Handle::current();
     match r.path.as_str() {
         "/api/network/status" => {
@@ -86,13 +97,15 @@ pub fn request(node: Option<&Network>, r: &mut Request) -> Result<V> {
                 json!({})
             };
             status["enabled"] = json!(node.is_some());
-            status["announced"] = json!(arr(&db["portable"])
-                .iter()
-                .filter(|row| row["userId"] == user
-                    && row["published"] == true
-                    && row["discoverable"] == true)
-                .map(|row| row["bundle"]["did"].clone())
-                .collect::<Vec<V>>());
+            status["announced"] = json!(
+                arr(&db["portable"])
+                    .iter()
+                    .filter(|row| row["userId"] == user
+                        && row["published"] == true
+                        && row["discoverable"] == true)
+                    .map(|row| row["bundle"]["did"].clone())
+                    .collect::<Vec<V>>()
+            );
             Ok(status)
         }
         "/api/network/share" => {

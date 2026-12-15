@@ -2,6 +2,7 @@
 import { startAuthentication, startRegistration } from '@simplewebauthn/browser'
 import { hash, keypair } from '../../../packages/kernel/index.ts'
 import { api, command } from './session.ts'
+import { chooseRecovery, requestProofs } from './HybridApproval'
 
 export type Recovery = { origin: string, userId: string, privateJwk: JsonWebKey }
 type Status = { enabled: boolean, revision: string | null, fingerprint?: string }
@@ -46,8 +47,9 @@ export async function recoverAccount(recovery: Recovery): Promise<void> {
   const { origin, userId } = recovery
   const { start } = await api('/api/auth/recover/start')
   const proof = sign(['zweb.recovery.start.v1', origin, userId, start])
-  const { requestId, options, revision, confirmation } = await api('/api/auth/recover/options', { userId, proof, start })
+  const { requestId, options, revision, confirmation, hybridIntent, hybrid } = await api('/api/auth/recover/options', { userId, proof, start })
   if (options.user.id !== userId || options.rp.id !== location.hostname) throw Error('Wrong account or service.')
+  const replacement = hybridIntent ? await chooseRecovery(hybrid) : null
   const response = await startRegistration({ optionsJSON: options })
   const assertion = await startAuthentication({ optionsJSON: {
     challenge: confirmation, rpId: location.hostname, userVerification: 'required',
@@ -55,5 +57,14 @@ export async function recoverAccount(recovery: Recovery): Promise<void> {
   } })
   const signature = sign(['zweb.recovery.replace.v1', origin, userId, revision, requestId,
     options.challenge, confirmation, response, assertion])
-  await api('/api/auth/recover/verify', { requestId, response, assertion, signature })
+  const body = { requestId, response, assertion, signature }
+  if (hybridIntent) {
+    const selected = replacement ? { ...body, recoveryHistory: replacement.history } : body
+    const { intent } = await api('/api/auth/hybrid/recovery-intent', selected)
+    const digest = hash(['zweb.wallet.replace/1', revision, response, assertion, signature])
+    const hybridProofs = await requestProofs(intent, { action: 'recover', userId, origin, digest, binding: replacement?.binding ?? hybrid })
+    await api('/api/auth/recover/verify', { ...selected, hybridProofs })
+  } else {
+    await api('/api/auth/recover/verify', body)
+  }
 }

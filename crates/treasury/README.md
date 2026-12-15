@@ -4,6 +4,8 @@ This Unix CLI runs one participant per device. It uses [Zcash Foundation RedPall
 
 From this directory run `cargo +1.96.0 build --locked --release`. The executable is `target/release/zweb-treasury`. Test with `cargo +1.96.0 test --locked`. The integration test uses three separate processes on one machine with ephemeral keys, a synthetic Ironwood PCZT, and no broadcast.
 
+The signer disables an unused embedded serialization feature. See [Postcard provenance and verification](vendor/README.md) for the exact Cargo change, source checksums and removal instructions.
+
 ## Security requirements
 
 - Use isolated trusted devices, an encrypted local volume and a dedicated owner-only directory (0700). Set `umask 077`. Provide absolute paths, private regular input files (0600), and fresh output names. Key files are plaintext inside your encrypted volume. Secure swap, backups and local access. Avoid shell history, process recording, shared folders, remote terminals, snapshots and concurrent jobs. Never transfer a member file to the coordinator or the DCX service.

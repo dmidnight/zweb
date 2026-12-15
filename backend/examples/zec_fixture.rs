@@ -73,7 +73,7 @@ async fn rpc(State(wire): State<Wire>, headers: HeaderMap, Json(req): Json<V>) -
         "getblockchaininfo" => json!({"chain":"main","blocks":h,"headers":h,"estimatedheight":h,
             "bestblockhash":tip,"consensus":{"chaintip":"77190ad9","nextblock":"77190ad9"}}),
         "getblockheader" if params[0] == tip => {
-            json!({"hash":tip,"height":h,"time":chrono::Utc::now().timestamp(),"confirmations":1})
+            json!({"hash":tip,"height":h,"time":time::OffsetDateTime::now_utc().unix_timestamp(),"confirmations":1})
         }
         "getrawtransaction" if params == &json!([tx, 1]) => {
             json!({"txid":tx,"height":height,"blockhash":block,"confirmations":depth,"vin":[],"vout":[],"hex":RAW})

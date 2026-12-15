@@ -109,7 +109,10 @@ fn shielded_two_of_three(height: u32, branch: &str) {
     let p = path("payment");
     let tx = path("tx");
     let out = path("signed");
-    let mut proposal = json!({"id":"id","realm":"realm","vault":"vault","policyDigest":"policy","threshold":2,"network":"zcash:mainnet","asset":"ZEC","profile":"zweb.vault.payment/1","vaultFingerprint":summary[0]["vaultFingerprint"],"groupKey":summary[0]["groupKey"],"amount":o.amount.to_string(),"maxFee":plan.fee.to_string(),"recipient":o.address,"expiryHeight":plan.expiry,"expiresAt":(chrono::Utc::now()+chrono::Duration::hours(1)).to_rfc3339()});
+    let expires_at = (time::OffsetDateTime::now_utc() + time::Duration::hours(1))
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap();
+    let mut proposal = json!({"id":"id","realm":"realm","vault":"vault","policyDigest":"policy","threshold":2,"network":"zcash:mainnet","asset":"ZEC","profile":"zweb.vault.payment/1","vaultFingerprint":summary[0]["vaultFingerprint"],"groupKey":summary[0]["groupKey"],"amount":o.amount.to_string(),"maxFee":plan.fee.to_string(),"recipient":o.address,"expiryHeight":plan.expiry,"expiresAt":expires_at});
     file(&tx, &raw);
     file(&p, proposal.to_string().as_bytes());
     let job: V = serde_json::from_slice(&cmd(&["inspect", &view, &p, &tx], true)).unwrap();

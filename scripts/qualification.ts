@@ -27,8 +27,8 @@ export type Qualification = {source:Source,release:boolean,passed:boolean,checks
 export const crates=['backend','apps/orchard','apps/audit','crates/treasury-wallet','crates/treasury','crates/treasury-observer']
 export const mandatory = [
   'build','types',...crates.flatMap(dir=>['test-'+dir.split('/').at(-1),'build-'+dir.split('/').at(-1)]),
-  'identity-core','hybrid-signature','hybrid-kem','proofs-native','proofs-cli','suite','audit-vectors','runtime','constraints','wallet',
-  'mesh','portable','recovery-wallet','storage','dwn-replication','lease','marketplace','market-age',
+  'identity-core','hybrid-signature','hybrid-kem','authority-build','authority-suite','candidate-profiles','proofs-native','proofs-cli','suite','audit-vectors','runtime','constraints','wallet',
+  'hybrid-wallet','hybrid-payments','hybrid-dwn','mesh','portable','recovery-wallet','storage','dwn-replication','lease','marketplace','market-age',
   'private-proof','keyboard','peer-ui','orchard','database-role','three-domains','fourth-domain',
   'founding','custody-drill','factory','failover','restore','image','zakura','manifest'
 ]
@@ -46,7 +46,7 @@ export const gateChecks:Record<string,string[]> = {
   independence:['mesh','dwn-replication','peer-ui','custody-drill'],
   settlement:['zakura','orchard','marketplace','lease','test-treasury-wallet','test-treasury','test-treasury-observer'],
   factory:['factory','three-domains'], privacy:['private-proof','proofs-native','market-age'],
-  operations:['failover','restore','database-role'], security:['runtime','image','hybrid-signature','hybrid-kem','manifest']
+  operations:['failover','restore','database-role'], security:['authority-suite','candidate-profiles','hybrid-wallet','hybrid-payments','hybrid-dwn','runtime','image','hybrid-signature','hybrid-kem','manifest']
 }
 export const fieldGaps:Record<string,string> = {
   identity:'Physical device loss, independent recovery custodians, reissuance and authority continuity.',

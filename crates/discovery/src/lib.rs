@@ -1,7 +1,8 @@
-//! Standalone routing and exchange of *public* KERI logs and public offer discovery.
+//! Routing and exchange of public KERI logs, hybrid histories and offers.
 #![forbid(unsafe_code)]
 mod cache;
 mod catalog;
+mod hybrid;
 pub use catalog::provider_key as offer_provider_key;
 mod network;
 use serde_json::{json, Value};
@@ -90,6 +91,8 @@ enum Command {
     Status(Reply),
     Sync(Vec<Value>, Reply),
     SyncOffers(catalog::Catalog, Reply),
+    SyncHybrid(hybrid::Registry, Reply),
+    FetchHybrid([u8; 32], hybrid::Reply),
     Offers(String, Reply),
     Resolve(String, Option<String>, Reply),
 }

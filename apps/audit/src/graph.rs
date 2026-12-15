@@ -1,8 +1,7 @@
 use super::{hash, json, text, HashSet, V};
 fn at(x: &V) -> i64 {
-    chrono::DateTime::parse_from_rfc3339(text(x))
-        .unwrap()
-        .timestamp_millis()
+    let dt = super::OffsetDateTime::parse(text(x), &super::Rfc3339).unwrap();
+    dt.unix_timestamp() * 1000 + i64::from(dt.millisecond())
 }
 fn list(x: &V) -> &[V] {
     x.as_array().map_or(&[], Vec::as_slice)
@@ -192,9 +191,9 @@ pub fn evaluate(v: &V) -> V {
         if end <= now {
             return fail("Evidence already expired.");
         }
-        e["validUntil"] = json!(chrono::DateTime::from_timestamp_millis(end)
-            .unwrap()
-            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+        e["validUntil"] = json!(super::canonical_time(
+            super::OffsetDateTime::from_unix_timestamp_nanos(i128::from(end) * 1_000_000).unwrap()
+        ));
     }
     if !step["effect"].is_null() && outcome != "return" {
         e["effectId"] = v["id"].clone()

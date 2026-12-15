@@ -22,6 +22,7 @@ struct Mesh {
     identify: identify::Behaviour,
     kel: rr::cbor::Behaviour<String, String>,
     market: rr::cbor::Behaviour<String, String>,
+    hybrid: hybrid::Stream,
     nat: Toggle<autonat::Behaviour>,
     mdns: Toggle<mdns::tokio::Behaviour>,
 }
@@ -50,12 +51,14 @@ fn load_key(path: PathBuf) -> Result<identity::Keypair, AnyError> {
 enum Topic {
     Did(String),
     Offers(String),
+    Hybrid([u8; 32]),
 }
 impl Topic {
     fn key(&self) -> kad::RecordKey {
         kad::RecordKey::new(&match self {
             Self::Did(did) => provider_key(did),
             Self::Offers(kind) => offer_provider_key(kind),
+            Self::Hybrid(key) => *key,
         })
     }
     fn market(&self) -> bool {
@@ -164,6 +167,8 @@ pub(super) struct Node {
     dialed: HashMap<ConnectionId, Multiaddr>,
     introduced: bool,
     catalog: catalog::Catalog,
+    hybrid: hybrid::Registry,
+    queries: hybrid::Queries,
     advertised: HashSet<Topic>,
     pending: HashMap<kad::QueryId, Lookup>,
     requests: HashMap<PeerId, usize>,
@@ -226,6 +231,13 @@ impl Node {
                 rr::Config::default()
                     .with_request_timeout(Duration::from_secs(4))
                     .with_max_concurrent_streams(8),
+            ),
+            hybrid: rr::Behaviour::with_codec(
+                hybrid::Codec,
+                [(protocol("hybrid-history")?, rr::ProtocolSupport::Full)],
+                rr::Config::default()
+                    .with_request_timeout(Duration::from_secs(9))
+                    .with_max_concurrent_streams(4),
             ),
             // Only globally-routed peers participate in dial-back probes.
             // Never retest a declared address or promote an explicit client.
@@ -298,6 +310,8 @@ impl Node {
             pending: HashMap::new(),
             requests: HashMap::new(),
             catalog: catalog::Catalog::default(),
+            hybrid: hybrid::Registry::default(),
+            queries: hybrid::Queries::default(),
             advertised: HashSet::new(),
         })
     }
@@ -308,6 +322,7 @@ impl Node {
                 .into_iter()
                 .map(Topic::Did)
                 .chain(self.catalog.topics().cloned().map(Topic::Offers))
+                .chain(self.hybrid.active_keys().map(Topic::Hybrid))
                 .collect()
         } else {
             HashSet::new()
@@ -352,6 +367,7 @@ impl Node {
         );
     }
     fn finish(&mut self) {
+        self.queries.finish();
         let ready: Vec<_> = self
             .pending
             .iter()
@@ -363,6 +379,7 @@ impl Node {
         for id in ready {
             let q = self.pending.remove(&id).unwrap();
             let result = match q.topic {
+                Topic::Hybrid(_) => unreachable!("hybrid lookups use their own byte budget"),
                 Topic::Did(did) => self
                     .cache
                     .select(&did, q.bundles, q.pin, self.cfg.replicate),
@@ -405,7 +422,7 @@ impl Node {
                     Some(autonat::NatStatus::Private) => "private",
                     _ => "unknown",
                 };
-                let _=tx.send(Ok(json!({"knownPeers":self.known.entries.len(),"peerStoreHealthy":!self.known.write_failed,"reachability":reachability,"peerId":id.to_string(),"mode":mode,"addresses":addresses,"connections":self.swarm.connected_peers().count(),"providing":self.advertised.iter().filter(|t|!t.market()).count(),"marketTopics":self.advertised.iter().filter(|t|t.market()).count(),"replicas":self.cache.replicas().len(),"overlay":self.cfg.overlay})));
+                let _=tx.send(Ok(json!({"knownPeers":self.known.entries.len(),"peerStoreHealthy":!self.known.write_failed,"reachability":reachability,"peerId":id.to_string(),"mode":mode,"addresses":addresses,"connections":self.swarm.connected_peers().count(),"providing":self.advertised.iter().filter(|t|matches!(t, Topic::Did(_))).count(),"hybridRoutes":self.advertised.iter().filter(|t|matches!(t, Topic::Hybrid(_))).count(),"marketTopics":self.advertised.iter().filter(|t|t.market()).count(),"replicas":self.cache.replicas().len(),"overlay":self.cfg.overlay})));
             }
             Command::Sync(bundles, tx) => {
                 let result = self.cache.sync(bundles);
@@ -418,6 +435,15 @@ impl Node {
                 let _ = tx.send(Ok(Value::Null));
             }
             Command::Offers(kind, tx) => self.query(Topic::Offers(kind), None, Some(tx)),
+            Command::SyncHybrid(registry, tx) => {
+                self.hybrid = registry;
+                self.advertise();
+                let _ = tx.send(Ok(Value::Null));
+            }
+            Command::FetchHybrid(key, tx) => {
+                self.queries
+                    .begin(&mut self.swarm.behaviour_mut().kad, key, tx)
+            }
             Command::Resolve(did, pin, tx) => self.query(Topic::Did(did), pin, Some(tx)),
         }
     }
@@ -500,6 +526,14 @@ impl Node {
                 step,
                 ..
             })) => {
+                let me = *self.swarm.local_peer_id();
+                self.queries.progress(
+                    &mut self.swarm.behaviour_mut().hybrid,
+                    me,
+                    id,
+                    &result,
+                    step.last,
+                );
                 if let Some(q) = self.pending.get_mut(&id) {
                     if let kad::QueryResult::GetProviders(Ok(
                         kad::GetProvidersOk::FoundProviders { providers, .. },
@@ -512,6 +546,7 @@ impl Node {
                             {
                                 let mesh = self.swarm.behaviour_mut();
                                 q.requests.insert(match &q.topic {
+                                    Topic::Hybrid(_) => unreachable!("separate hybrid lookup"),
                                     Topic::Did(did) => mesh.kel.send_request(&peer, did.clone()),
                                     Topic::Offers(kind) => {
                                         mesh.market.send_request(&peer, kind.clone())
@@ -524,7 +559,49 @@ impl Node {
                 }
             }
             SwarmEvent::Behaviour(MeshEvent::Kel(event)) => self.response(event, false),
+            SwarmEvent::Behaviour(MeshEvent::Hybrid(event)) => self.hybrid_response(event),
             SwarmEvent::Behaviour(MeshEvent::Market(event)) => self.response(event, true),
+            _ => {}
+        }
+    }
+    fn can_serve(&mut self, peer: PeerId) -> bool {
+        if self.swarm.behaviour().kad.mode() != kad::Mode::Server || self.requests.len() > 512 {
+            return false;
+        }
+        let count = self.requests.entry(peer).or_default();
+        if *count >= 120 {
+            return false;
+        }
+        *count += 1;
+        true
+    }
+    fn hybrid_response(&mut self, event: rr::Event<[u8; 32], Vec<u8>>) {
+        match event {
+            rr::Event::Message { peer, message, .. } => match message {
+                rr::Message::Request {
+                    request, channel, ..
+                } => {
+                    if !self.can_serve(peer) {
+                        return;
+                    }
+                    let packet = self.hybrid.packet(&request).unwrap_or_default();
+                    if packet.len() <= self.remaining {
+                        self.remaining -= packet.len();
+                        let _ = self
+                            .swarm
+                            .behaviour_mut()
+                            .hybrid
+                            .send_response(channel, packet.to_vec());
+                    }
+                }
+                rr::Message::Response {
+                    request_id,
+                    response,
+                } => self.queries.complete(request_id, Some(response)),
+            },
+            rr::Event::OutboundFailure { request_id, .. } => {
+                self.queries.complete(request_id, None)
+            }
             _ => {}
         }
     }
@@ -535,16 +612,9 @@ impl Node {
                     rr::Message::Request {
                         request, channel, ..
                     } => {
-                        if self.swarm.behaviour().kad.mode() != kad::Mode::Server
-                            || self.requests.len() > 512
-                        {
+                        if !self.can_serve(peer) {
                             return;
                         }
-                        let count = self.requests.entry(peer).or_default();
-                        if *count >= 120 {
-                            return;
-                        }
-                        *count += 1;
                         let value = if market {
                             self.catalog.page(&request)
                         } else {
@@ -648,6 +718,27 @@ impl Node {
 #[cfg(test)]
 mod peer_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn mdns_remains_opt_in_across_peer_restarts() {
+        let dir = std::env::temp_dir().join(format!("zweb-mdns-{}", PeerId::random()));
+        // Inspect the behaviour without polling the swarm or sending a LAN query.
+        let mut cfg = Config {
+            listen: Vec::new(),
+            ..Config::default()
+        };
+        let node = Node::new(dir.clone(), cfg.clone()).unwrap();
+        assert!(!node.swarm.behaviour().mdns.is_enabled());
+        let peer = *node.swarm.local_peer_id();
+        drop(node);
+        for enabled in [true, false] {
+            cfg.mdns = enabled;
+            let node = Node::new(dir.clone(), cfg.clone()).unwrap();
+            assert_eq!(node.swarm.behaviour().mdns.is_enabled(), enabled);
+            assert_eq!(node.swarm.local_peer_id(), &peer);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn restarts_preserve_absent_peers_and_replace_moved_addresses() {

@@ -1349,7 +1349,7 @@ pub fn apply(g: &mut V, c: &V, ctx: &V) -> Result<()> {
     let at = &ctx["now"];
     let ev = json!({"actor":a["id"],"at":at});
     require(
-        DateTime::parse_from_rfc3339(text(at)).is_ok(),
+        rfc3339_millis(text(at)).is_some(),
         "A valid clock is required.",
     )?;
     if g["formed"] != true {

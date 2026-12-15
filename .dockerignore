@@ -36,6 +36,12 @@
 !crates/identity/fixtures/*.json
 !crates/discovery/Cargo.toml
 !crates/discovery/src/**/*.rs
+!crates/discovery/vendor/if-watch/**
 !crates/proofs/Cargo.toml
 !crates/proofs/Cargo.lock
 !crates/proofs/src/**/*.rs
+
+!crates/authority/Cargo.toml
+!crates/authority/src/**/*.rs
+!crates/hybrid-signature/Cargo.toml
+!crates/hybrid-signature/src/**/*.rs

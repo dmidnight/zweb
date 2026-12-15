@@ -14,12 +14,17 @@ rand="0.8"
 sha2="0.10"
 hex="0.4"
 zeroize="1"
-chrono="0.4"
+time={version="0.3.55",features=["parsing","formatting"]}
 libc="0.2"
 
 zweb-treasury-wallet={path="../treasury-wallet"}
-hpke={version="0.12",default-features=false,features=["std","x25519"]}
+hpke={version="0.15.3",default-features=false,features=["alloc","chacha","x25519","getrandom"]}
 
 [dev-dependencies]
 tempfile="3"
 zweb-treasury-wallet={path="../treasury-wallet",features=["fixture"]}
+
+# FROST enables Postcard's default heapless-cas while using only alloc.
+# See vendor/README.md for the pinned upstream and sole feature change.
+[patch.crates-io]
+postcard={path="vendor/postcard"}

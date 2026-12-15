@@ -357,7 +357,7 @@ mod anchor_tests {
                     "estimatedheight":h,"bestblockhash":hash,
                     "consensus":{"chaintip":branch(h),"nextblock":branch(h+1)}}),
                 "getblockheader" => json!({"hash":hash,"height":h,"confirmations":1,
-                    "time":Utc::now().timestamp()}),
+                    "time":time::OffsetDateTime::now_utc().unix_timestamp()}),
                 "getblockhash" => {
                     assert_eq!(params[0], NU8);
                     if self.1.get() {

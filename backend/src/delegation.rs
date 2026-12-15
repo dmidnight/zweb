@@ -61,7 +61,7 @@ pub fn verify_proof(proof: &V, origin: &str, path: &str, body: &V, now: &str) ->
     }
     let sig = Signature::from_slice(&hex::decode(encoded).map_err(|_| invalid())?)
         .map_err(|_| invalid())?;
-    if sig.normalize_s().is_some() {
+    if sig != sig.normalize_s() {
         return Err(invalid());
     }
     vk.verify(canonical(&signed).as_bytes(), &sig)

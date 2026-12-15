@@ -1,3 +1,4 @@
+import DwnHybrid from './DwnHybrid'
 import ClientVault from './ClientVault'
 import {readJSON} from './RecoveryUnlock'
 import {unlockStorage} from '../../../packages/identity/wallet-archive.ts'
@@ -144,6 +145,7 @@ export default function Storage({user}:{user:{id:string}}){
     </details>
    </section>
    <ClientVault key={user.id} wallet={user.id} records={rows} scope={data.scope} offline={!!network} refresh={refresh}/>
+   <DwnHybrid key={"sealed-"+user.id} scope={data.scope} records={rows} disabled={busy||!!network} full={!!full} refresh={refresh} read={read} save={save}/>
    <form className="card stack" method="dialog" onSubmit={upload} onChange={()=>{retry.current=undefined}} autoComplete="off">
     <h2><LockKeyhole size={18}/> Store a file</h2>
     <p>The browser encrypts the file and its name before upload. The node sees the size and upload time. Select a daily key from your wallet kit and enter its passphrase below for recoverable files. Otherwise keep a unique file passphrase. Wallet recovery cannot restore a forgotten file passphrase.</p>

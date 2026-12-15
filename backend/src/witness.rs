@@ -197,7 +197,9 @@ impl Recorder {
                 })
                 .map_err(down)?;
             check(!client.exists() && empty, 503, "Witness identity missing")?;
-            let k = SigningKey::generate(&mut OsRng);
+            let mut seed = zeroize::Zeroizing::new([0u8; 32]);
+            OsRng.try_fill_bytes(seed.as_mut()).map_err(down)?;
+            let k = SigningKey::from_bytes(&seed);
             let t = nonce();
             let jwk = json!({"kty":"OKP","crv":"Ed25519","x":b64(k.verifying_key().as_bytes()),"d":b64(k.as_bytes())});
             db.execute(
@@ -256,7 +258,7 @@ impl Recorder {
             )
             .map_err(down)?;
         check(!frozen, 409, FORK)?;
-        let last: Option<(usize, String)> = tx
+        let last: Option<(i64, String)> = tx
             .query_row(
                 "SELECT seq,receipt FROM checkpoints WHERE realm=? ORDER BY seq DESC LIMIT 1",
                 [realm],
@@ -268,6 +270,7 @@ impl Recorder {
         let mut previous = V::Null;
         let make = |size: usize, previous: &V| json!({"type":"web5.witness.v1","realm":realm,"count":size,"root":root(&book["realm"],&events[..size]),"head":events[size-1]["digest"],"signer":signer(&events[size-1],&authority),"authority":authority,"previous":previous,"at":now()});
         if let Some((n, data)) = last {
+            let n = usize::try_from(n).map_err(down)?;
             let receipt: V = serde_json::from_str(&data).map_err(down)?;
             verify_sig(&receipt, &id.pin)?;
             check(
@@ -284,7 +287,7 @@ impl Recorder {
                 let data: String = tx
                     .query_row(
                         "SELECT receipt FROM checkpoints WHERE realm=? AND seq=?",
-                        params![realm, size],
+                        params![realm, i64::try_from(size).map_err(down)?],
                         |r| r.get(0),
                     )
                     .map_err(down)?;
@@ -330,7 +333,7 @@ impl Recorder {
             result = id.sign(b);
             tx.execute(
                 "INSERT INTO checkpoints VALUES(?,?,?)",
-                params![realm, size, result.to_string()],
+                params![realm, i64::try_from(size).map_err(down)?, result.to_string()],
             )
             .map_err(down)?;
             previous = V::String(hash(&result));

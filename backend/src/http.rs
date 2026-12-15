@@ -404,6 +404,8 @@ async fn route(app: &App, ip: String, req: axum::extract::Request) -> Result<Res
             dcx::handle(&mut r)
         };
         if (r.path == "/api/portable/save"
+            || r.path == "/api/auth/hybrid/verify"
+            || r.path == "/api/auth/recover/verify"
             || r.path.starts_with("/api/treasury/") && r.path != "/api/treasury/status"
             || r.path == "/api/org/command"
             || r.path.starts_with("/api/market/")

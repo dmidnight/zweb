@@ -17,6 +17,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo build --locked --release --manifest-path crates/proofs/Cargo.toml --bin zweb-proofs \
     && install -m 0755 crates/proofs/target/release/zweb-proofs /usr/local/bin/zweb-proofs
 COPY crates/identity crates/identity
+COPY crates/authority crates/authority
+COPY crates/hybrid-signature crates/hybrid-signature
 COPY crates/discovery crates/discovery
 COPY backend backend
 COPY db db

@@ -1,6 +1,8 @@
 // Bun-only release tool. The compatibility imports are built into Bun.
 import {createPrivateKey,createPublicKey,sign,verify} from 'node:crypto'
 import {readFileSync,readdirSync,writeFileSync,mkdirSync,lstatSync,existsSync} from 'node:fs'
+import {verifyIfWatch} from './verify-if-watch.ts'
+import {verifyPostcard} from '../crates/treasury/verify-postcard.ts'
 import {assess} from './readiness.ts'
 import {source} from './qualification.ts'
 import {resolve,join} from 'node:path'
@@ -9,7 +11,7 @@ const root=resolve(import.meta.dir,'..')
 const vaultCrates=['treasury','treasury-wallet','treasury-observer'].map(name=>({
   dir:'crates/'+name, binary:'crates/'+name+'/target/release/zweb-'+name
 }))
-const crates=[...vaultCrates.map(c=>c.dir),'crates/hybrid-signature','crates/hybrid-kem','crates/identity','crates/discovery','crates/proofs','backend','apps/audit','apps/orchard']
+const crates=[...vaultCrates.map(c=>c.dir),'crates/authority','crates/hybrid-signature','crates/hybrid-kem','crates/identity','crates/discovery','crates/proofs','backend','apps/audit','apps/orchard']
 const digest=(bytes:Uint8Array|string)=>new Bun.CryptoHasher('sha256').update(bytes).digest('hex')
 const read=(p:string)=>readFileSync(resolve(root,p))
 function run(...cmd:string[]){
@@ -38,6 +40,10 @@ const zcashRepo='https://github.com/zcash/librustzcash.git'
 const zcashSource='git+'+zcashRepo+'?rev='+zcashRev+'#'+zcashRev
 function inventory(){
   const entries=new Map<string,Component>()
+  const watch=verifyIfWatch()
+  entries.set(watch.purl,watch)
+  const postcard=verifyPostcard()
+  entries.set(postcard.purl,postcard)
   function add(kind:'cargo'|'npm',name:string,version:string,alg:string,content:string){
     if(!name||!version||!/^[a-f0-9]+$/.test(content))throw Error('Invalid dependency record')
     const purl='pkg:'+kind+'/'+name.replace('@','%40')+'@'+version
@@ -81,9 +87,9 @@ function inventory(){
 function paths(){
   const inputs=files(['LICENSE','CONTRIBUTING.md','SECURITY.md','docs/zcash-review.md','package.json','bun.lock','compose.yaml','compose.node.yaml','compose.zec.yaml','compose.zakura.yaml','compose.zebra-external.yaml','compose.age.yaml','compose.vaults.yaml','compose.observer.yaml','Dockerfile','.dockerignore',
     ...['tsconfig.json','bunfig.toml'].filter(name=>existsSync(resolve(root,name))),
-    ...[...vaultCrates.map(c=>c.dir),'backend','crates/hybrid-signature','crates/hybrid-kem','crates/identity','crates/discovery','crates/proofs','apps','packages','contracts','db','formal','examples','scripts','tools','.github/workflows']
+    ...[...vaultCrates.map(c=>c.dir),'backend','crates/authority','crates/hybrid-signature','crates/hybrid-kem','crates/identity','crates/discovery','crates/proofs','apps','packages','contracts','db','formal','examples','scripts','tools','.github/workflows']
       .filter(dir=>existsSync(resolve(root,dir))).flatMap(list).filter(p=>!p.includes('/dist/'))])
-  const binaries=[...vaultCrates.map(c=>c.binary),'crates/proofs/target/release/zweb-proofs','backend/target/release/web5','apps/audit/target/release/web5-audit','apps/orchard/target/release/web5-orchard','apps/orchard/target/release/import-ivk']
+  const binaries=[...['authority','pay','agent','credential','seal','governance','update'].map(name=>'crates/authority/target/release/zweb-'+name),...vaultCrates.map(c=>c.binary),'crates/proofs/target/release/zweb-proofs','backend/target/release/web5','apps/audit/target/release/web5-audit','apps/orchard/target/release/web5-orchard','apps/orchard/target/release/import-ivk']
   const output=files([...list('apps/console/dist'),...binaries])
   if(!output.some(row=>row.name==='apps/console/dist/index.html'))throw Error('Build the console first')
   return {inputs,output}

@@ -7,8 +7,8 @@ publish = false
 
 [dependencies]
 base64 = "0.22"
-chrono = { version="0.4", default-features=false, features=["std"] }
-p256 = { version="0.13", default-features=false, features=["ecdsa"] }
+time = { version="0.3.55", features=["formatting","parsing","macros"] }
+p256 = { version="0.14", default-features=false, features=["ecdsa"] }
 serde = "1"
 serde_json = "1"
 sha2 = "0.10"

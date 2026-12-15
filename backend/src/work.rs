@@ -327,7 +327,7 @@ pub fn apply(state: &mut V, c: &V, ctx: &V) -> Result<()> {
     let now = &ctx["now"];
     let clock = parse_time(now);
     require(
-        chrono::DateTime::parse_from_rfc3339(text(now)).is_ok(),
+        rfc3339_millis(text(now)).is_some(),
         "Invalid simulation clock.",
     )?;
     let a = &ctx["actor"];

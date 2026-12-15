@@ -1,0 +1,13 @@
+.hybrid-approval.w5-dialog{max-width:min(560px,95vw);width:100%;max-height:92vh;overflow:auto;overflow-wrap:anywhere}
+.hybrid-approval pre{white-space:pre-wrap;font-size:12px;max-height:13rem;overflow:auto}
+.hybrid-approval .row{flex-wrap:wrap}
+.hybrid-security summary,.hybrid-approval summary{color:var(--teal);font-weight:600;cursor:pointer}
+.hybrid-security details[open] summary,.hybrid-approval details[open] summary{margin-bottom:12px}
+.hybrid-security input[type=file]{display:block;width:100%;margin-top:6px}
+.hybrid-approval [role=alert],.hybrid-security [role=alert]{color:#922f29}
+.hybrid-confirm{display:flex;align-items:baseline;gap:8px}
+.hybrid-details,.hybrid-cli{border:1px solid var(--line);background:#f6f8fa;border-radius:8px;padding:12px}
+.hybrid-details{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+.hybrid-approval code,.hybrid-details code{display:block;font-size:12px;line-height:1.5;overflow-wrap:anywhere}
+.hybrid-approval input[type=checkbox]{width:auto}
+.hybrid-discovery{border-top:1px solid var(--line);padding-top:16px;gap:10px}

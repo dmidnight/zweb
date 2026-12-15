@@ -247,8 +247,8 @@ fn tip(node: &impl Rpc) -> Result<i64> {
         "Zcash node mainnet not synchronized",
     )?;
     let header = node.call("getblockheader", json!([best, true]))?;
-    let age = Utc::now()
-        .timestamp()
+    let age = time::OffsetDateTime::now_utc()
+        .unix_timestamp()
         .saturating_sub(header["time"].as_i64().unwrap_or(0));
     check(
         header["hash"] == best
@@ -436,7 +436,7 @@ mod tests {
         let node = Chain(json!({
             "getblockchaininfo":{"chain":"main","blocks":top,"headers":top,"estimatedheight":top+1,"bestblockhash":best,
                 "consensus":{"chaintip":branch(top),"nextblock":branch(top+1)}},
-            "getblockheader":{"hash":best,"height":top,"confirmations":1,"time":Utc::now().timestamp()},
+            "getblockheader":{"hash":best,"height":top,"confirmations":1,"time":time::OffsetDateTime::now_utc().unix_timestamp()},
             "getrawtransaction":{"in_active_chain":true,"txid":txid,"height":height,"blockhash":block,"confirmations":10,"vin":[],"vout":[],"hex":"05000080"},
             "getblock":{"hash":block,"height":height,"confirmations":10,"tx":[best,txid]},
             "getblockhash":block,"raw":"05000080"

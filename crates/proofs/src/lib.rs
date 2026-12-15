@@ -1,10 +1,10 @@
 //! A fixed anonymous age-predicate profile. Keep issuer, wallet and verifier
 //! operations in separate trust domains. See README for the caller contract.
 use anoncreds_clsignatures::*;
-use chrono::{DateTime, Datelike, Months, NaiveDate};
 use serde::{Deserialize, Serialize};
 use serde_json::{from_value, json, Value as V};
 use sha2::{Digest, Sha256};
+use time::{Date, OffsetDateTime};
 struct Reject;
 type R<T> = Result<T, Reject>;
 impl From<anoncreds_clsignatures::Error> for Reject {
@@ -57,11 +57,27 @@ fn check(valid: bool) -> R<()> {
         Err(Reject)
     }
 }
-fn date(d: NaiveDate) -> R<i32> {
+fn date(d: Date) -> R<i32> {
     check((1800..=9999).contains(&d.year()))?;
     Ok(d.year() * 10000 + d.month() as i32 * 100 + d.day() as i32)
 }
-fn known(birth: NaiveDate, until: NaiveDate) -> R<CredentialValues> {
+fn read_date(value: &V) -> R<Date> {
+    // time also accepts ordinal arrays. This profile only accepts YYYY-MM-DD.
+    check(value.as_str().is_some_and(|s| s.len() == 10))?;
+    let parsed: Date = from_value(value.clone())?;
+    check(json!(parsed) == *value)?;
+    Ok(parsed)
+}
+fn cutoff_date(today: Date, age: u32) -> R<Date> {
+    let year = today
+        .year()
+        .checked_sub(i32::try_from(age).map_err(|_| Reject)?)
+        .ok_or(Reject)?;
+    // Match the profile's month-end clamping for a leap-day challenge.
+    let day = today.day().min(today.month().length(year));
+    Date::from_calendar_date(year, today.month(), day).map_err(|_| Reject)
+}
+fn known(birth: Date, until: Date) -> R<CredentialValues> {
     let mut b = Issuer::new_credential_values_builder()?;
     b.add_dec_known(DOB, &date(birth)?.to_string())?;
     b.add_dec_known(END, &date(until)?.to_string())?;
@@ -117,16 +133,14 @@ fn challenge(policy: Policy, now: i64, key: &CredentialPublicKey) -> R<(SubProof
                 .checked_sub(p.issued_at)
                 .is_some_and(|x| x <= 300),
     )?;
-    let today = DateTime::from_timestamp(now, 0).ok_or(Reject)?.date_naive();
-    check(
-        today
-            == DateTime::from_timestamp(p.issued_at, 0)
-                .ok_or(Reject)?
-                .date_naive(),
-    )?;
-    let cutoff = today
-        .checked_sub_months(Months::new(p.age * 12))
-        .ok_or(Reject)?;
+    let utc_date = |seconds| {
+        OffsetDateTime::from_unix_timestamp(seconds)
+            .map(|dt| dt.date())
+            .map_err(|_| Reject)
+    };
+    let today = utc_date(now)?;
+    check(today == utc_date(p.issued_at)?)?;
+    let cutoff = cutoff_date(today, p.age)?;
     let mut req = Verifier::new_sub_proof_request_builder()?;
     req.add_predicate(DOB, "LE", date(cutoff)?)?;
     req.add_predicate(END, "GE", date(today)?)?;
@@ -152,10 +166,10 @@ fn run(v: &V) -> R<V> {
             )
         }
         Some("issue") => {
-            let birth = from_value(v["birthDate"].clone())?;
-            let until = from_value(v["validUntil"].clone())?;
-            let today: NaiveDate = from_value(v["today"].clone())?;
-            check(birth <= today && today <= until && (until - today).num_days() < 31)?;
+            let birth = read_date(&v["birthDate"])?;
+            let until = read_date(&v["validUntil"])?;
+            let today: Date = read_date(&v["today"])?;
+            check(birth <= today && today <= until && (until - today).whole_days() < 31)?;
             let request = &v["request"];
             let blind = &request["blind"];
             check(
@@ -180,8 +194,8 @@ fn run(v: &V) -> R<V> {
         }
         Some("accept") => {
             let i = &v["issued"];
-            let birth = from_value(i["birthDate"].clone())?;
-            let until = from_value(i["validUntil"].clone())?;
+            let birth = read_date(&i["birthDate"])?;
+            let until = read_date(&i["validUntil"])?;
             let state = &v["state"];
             let secret = from_value(state["secret"].clone())?;
             let values = known(birth, until)?.merge(&hidden(&secret)?)?;
@@ -208,11 +222,8 @@ fn run(v: &V) -> R<V> {
             )?;
             let proof: Proof = if op == "prove" {
                 let c = &v["credential"];
-                let values = known(
-                    from_value(c["birthDate"].clone())?,
-                    from_value(c["validUntil"].clone())?,
-                )?
-                .merge(&hidden(&from_value(c["secret"].clone())?)?)?;
+                let values = known(read_date(&c["birthDate"])?, read_date(&c["validUntil"])?)?
+                    .merge(&hidden(&from_value(c["secret"].clone())?)?)?;
                 let mut b = Prover::new_proof_builder()?;
                 b.add_sub_proof_request(
                     &req,
@@ -245,5 +256,22 @@ fn run(v: &V) -> R<V> {
             }
         }
         _ => Err(Reject),
+    }
+}
+
+#[cfg(test)]
+mod date_tests {
+    use super::*;
+
+    #[test]
+    fn age_cutoff_uses_calendar_years_and_canonical_dates() {
+        let day: Date = from_value(json!("2028-02-29")).unwrap();
+        assert_eq!(json!(day), "2028-02-29");
+        assert_eq!(cutoff_date(day, 18).and_then(date).ok(), Some(20100228));
+        let march: Date = from_value(json!("2028-03-01")).unwrap();
+        assert_eq!(cutoff_date(march, 18).and_then(date).ok(), Some(20100301));
+        assert!(read_date(&json!("2010-02-29")).is_err());
+        assert!(read_date(&json!([2028, 60])).is_err());
+        assert_eq!(read_date(&json!("2028-02-29")).ok(), Some(day));
     }
 }

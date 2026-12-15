@@ -24,10 +24,8 @@ fn kind(v: &V) -> bool {
     matches!(text(v), "agent" | "system" | "person")
 }
 fn instant(s: &str) -> Result<i64> {
-    DateTime::parse_from_rfc3339(s)
-        .ok()
+    rfc3339_millis(s)
         .filter(|_| s.contains('T'))
-        .map(|dt| dt.timestamp_millis())
         .ok_or_else(|| err(422, "Provide a timestamp with a time zone."))
 }
 fn field<'a>(v: &'a V, label: &str, max: usize) -> Result<&'a str> {

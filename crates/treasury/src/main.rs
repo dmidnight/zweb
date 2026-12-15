@@ -108,7 +108,7 @@ fn dkg(me: u16, t: u16, n: u16, member: &str, view: &str) -> Result<()> {
     check((2..=32).contains(&n) && t >= 2 && t <= n && me > 0 && me <= n)?;
     let id = Id::try_from(me)?;
     let (private, first) = dkg::part1(id, n, t, &mut OsRng)?;
-    let keys = X::gen_keypair(&mut OsRng);
+    let keys = X::gen_keypair();
     let mut entropy = Zeroizing::new(rand::random::<Pin>());
     let own = json!({"id":me,"threshold":t,"members":n,"package":hex::encode(first.serialize()?),
  "transport":hex::encode(keys.1.to_bytes()),"commitment":hex::encode(Sha256::digest(*entropy))});
@@ -138,13 +138,12 @@ fn dkg(me: u16, t: u16, n: u16, member: &str, view: &str) -> Result<()> {
         let mut msg = Zeroizing::new(entropy.to_vec());
         msg.extend_from_slice(&Zeroizing::new(out[&Id::try_from(i)?].serialize()?));
         let aad = format!("{transcript}/{me}/{i}");
-        let (enc, cipher) = hpke::single_shot_seal::<A, K, X, _>(
+        let (enc, cipher) = hpke::single_shot_seal::<A, K, X>(
             &OpModeS::Auth(keys.clone()),
             &public(v)?,
             TAG,
             &msg,
             aad.as_bytes(),
-            &mut OsRng,
         )?;
         boxes[i.to_string()] = json!([hex::encode(enc.to_bytes()), hex::encode(cipher)]);
     }
@@ -253,7 +252,12 @@ fn id_of(group: &PublicKeyPackage, id: &Id) -> Result<u16> {
     Err("invalid member".into())
 }
 fn valid(v: &V) -> Result<()> {
-    check(chrono::DateTime::parse_from_rfc3339(s(&v["expiresAt"])?)? > chrono::Utc::now())
+    check(
+        time::OffsetDateTime::parse(
+            s(&v["expiresAt"])?,
+            &time::format_description::well_known::Rfc3339,
+        )? > time::OffsetDateTime::now_utc(),
+    )
 }
 struct Job {
     plan: wallet::Plan,

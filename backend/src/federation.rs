@@ -4,7 +4,6 @@ use hpke::{
     aead::AesGcm256, kdf::HkdfSha256, kem::X25519HkdfSha256, Deserializable, Kem, OpModeR, OpModeS,
     Serializable,
 };
-use rand::rngs::OsRng;
 use std::{env, io::Read, time::Duration};
 
 const PROTOCOL: &str = "web5.federation/1";
@@ -120,7 +119,7 @@ fn identity(store: &Store, origin: &str, prior: &V) -> Result<V> {
         Signer::root(store, prior)?
     };
     let next = Signer::transport(store, &slot)?;
-    let (sk, pk) = X::gen_keypair(&mut OsRng);
+    let (sk, pk) = X::gen_keypair();
     let encryption = b64(&pk.to_bytes());
     let did = format!("did:jwk:{}", b64(canonical(&next.public).as_bytes()));
     let mut chain = arr(&prior["chain"]).to_vec();
@@ -191,7 +190,7 @@ fn seal(peer: &V, plain: &str) -> Result<V> {
     let key = <X as Kem>::PublicKey::from_bytes(&unb64(text(&peer["encryption"]))?)
         .map_err(|_| invalid())?;
     let (enc, mut ctx) =
-        hpke::setup_sender::<AesGcm256, HkdfSha256, X, _>(&OpModeS::Base, &key, &[], &mut OsRng)
+        hpke::setup_sender::<AesGcm256, HkdfSha256, X>(&OpModeS::Base, &key, &[])
             .map_err(|_| invalid())?;
     let ct = ctx
         .seal(plain.as_bytes(), &aad(peer))
@@ -778,7 +777,7 @@ mod tests {
     use super::*;
     #[test]
     fn confidentiality_and_binding() {
-        let (sk, pk) = X::gen_keypair(&mut OsRng);
+        let (sk, pk) = X::gen_keypair();
         let mut w = json!({"alias":token(32),"did":"did:jwk:example","secret":b64(&sk.to_bytes()),"encryption":b64(&pk.to_bytes())});
         let sealed = seal(&w, "private purpose").unwrap();
         assert!(!canonical(&sealed).contains("private purpose"));

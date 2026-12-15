@@ -205,6 +205,7 @@ export function RestoreKit({cancel}:{cancel:()=>void}){
         <Files items={[['history',identity.bundle],...identity.shares.map((s,i):[string,unknown]=>['did-share-'+(i+1),s])]}/>
       </>:<p role="alert">Archived DID is invalid or stale. Use your latest separate DID kit.</p>)}
       <p>Create a new passkey, then confirm possession. This removes all prior passkeys and sessions and consumes recovery authorization. Enroll a replacement kit afterward. This action does not rotate your DID or grant new offices.</p>
+      <p>If you enabled hybrid approvals, have your separate signing device ready. Your wallet archive does not contain these keys.</p>
       <button disabled={busy||!saved} className="btn primary">Replace all passkeys</button>
     </>}
     {error&&<p role="alert">{error}</p>}

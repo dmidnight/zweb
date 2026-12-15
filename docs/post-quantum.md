@@ -1,6 +1,6 @@
 # D36 · Post-quantum public launch policy
 
-**Status — mandatory launch condition, incomplete.** Zweb's installed pilot is classical. A successful test of a primitive does not confer protection on a wallet, transport or credential. Do not issue long-lived public identities or collect sensitive pilot data in reliance on this decision.
+**Status — mandatory launch condition, incomplete.** The [hybrid candidates](hybrid-operations.md) support explicit enrollment and separately verified operations. Legacy accounts, transports and receipts retain classical assumptions. A successful test of a primitive does not confer protection on a wallet, transport or credential. Do not issue long-lived public identities or collect sensitive pilot data in reliance on this decision.
 
 ## What the user should be able to rely on
 
@@ -12,7 +12,7 @@ These are separate goals. Confidentiality is urgent before the first upload. Re-
 
 | Purpose | Selected direction | Limitation |
 | --- | --- | --- |
-| Portable authority | Require both classical and [ML-DSA-65](https://csrc.nist.gov/pubs/fips/204/final) verification on the same transcript. The [reference signature](../crates/hybrid-signature/README.md) pairs Ed25519 with ML-DSA-65. | Experimental composition. Existing KERI v1 bytes remain unchanged. An ES256 federation pairing has a different identifier and test suite. |
+| Portable authority | Require both classical and [ML-DSA-65](https://csrc.nist.gov/pubs/fips/204/final) verification on the same transcript. The [reference signature](../crates/hybrid-signature/README.md) pairs Ed25519 with ML-DSA-65. | Experimental composition. The wallet can bind a separate witnessed hybrid history. Existing KERI v1 bytes remain unchanged. An ES256 federation pairing has a different identifier and test suite. |
 | Confidentiality | Hybrid classical key agreement plus [ML-KEM-768](https://www.nist.gov/publications/module-lattice-based-key-encapsulation-mechanism-standard), independently generated private inputs, authenticated transcript, key confirmation and purpose-specific derivation. Use fresh 256-bit content keys and authenticated encryption. | [X-Wing lab](../crates/hybrid-kem/README.md) pins [draft 06](https://www.ietf.org/archive/id/draft-connolly-cfrg-xwing-kem-06.html). The [working document](https://datatracker.ietf.org/doc/draft-connolly-cfrg-xwing-kem/) evolves. No production envelope identifier is allocated. |
 | Local presence | Keep passkeys for the familiar unlock and user verification gesture. Require a separately protected hybrid authorization for high-impact intents, enrollment and recovery. | A classical passkey or session cookie by itself cannot unlock a remote signing oracle or enroll its own replacement. Prove this under lost-device conditions. |
 | Long-lived commitments | Preserve old SHA-256 references. Specify typed stronger commitments for the next long-lived root profile, including dual commitments during hash migrations. | Validate collision and preimage requirements separately. Do not claim a uniform security level from key sizes. |

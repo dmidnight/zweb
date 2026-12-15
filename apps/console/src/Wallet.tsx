@@ -1,4 +1,6 @@
 import {EnrollKit,RestoreKit} from './WalletRecovery'
+import {HybridSecurity} from './HybridSecurity'
+import type {HybridBinding} from './hybrid'
 import {useState} from 'react'
 import {ArrowRight, Fingerprint, KeyRound, LockKeyhole, LogOut, Plus, ShieldCheck} from 'lucide-react'
 import './wallet.css'
@@ -117,7 +119,7 @@ export default function Welcome({enroll,login}:{enroll:(name:string)=>Promise<vo
 
 type Device={fingerprint:string,createdAt?:string,deviceType:string,backedUp:boolean,transports?:string[]}
 type SecurityProps={
-  user:{id:string,name:string,createdAt:string,passkeys:number,devices:Device[]}
+  user:{id:string,name:string,createdAt:string,passkeys:number,devices:Device[],hybrid?:HybridBinding}
   addPasskey:()=>Promise<void>
   removePasskey:(fingerprint:string)=>Promise<void>
   logout:()=>Promise<void>
@@ -159,6 +161,7 @@ export function Security({user,addPasskey,removePasskey,logout}:SecurityProps){
         </div>
       </div>)}
     </section>
+    <HybridSecurity key={user.id+user.hybrid?.head} wallet={user.id} current={user.hybrid}/>
     <EnrollKit key={user.id} wallet={user.id}/>
   </div>
 }

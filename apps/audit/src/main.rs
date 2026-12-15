@@ -9,6 +9,20 @@ use serde::{
 use serde_json::{json, Value as V};
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, env, fmt, fs::File, io::Read};
+use time::{format_description::well_known::Rfc3339, macros::format_description, OffsetDateTime};
+
+fn canonical_time(dt: OffsetDateTime) -> String {
+    if dt.offset().is_utc() {
+        dt.format(format_description!(
+            "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
+        ))
+        .unwrap()
+    } else {
+        dt.format(format_description!(
+            "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3][offset_hour sign:mandatory]:[offset_minute]"
+        )).unwrap()
+    }
+}
 
 struct Strict(V);
 struct Decode;
@@ -195,10 +209,7 @@ fn audit(b: &V, pin: &str, head: Option<&str>) -> V {
         );
         let ts = text(&body["time"]);
         assert!(
-            chrono::DateTime::parse_from_rfc3339(ts)
-                .unwrap()
-                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-                == ts,
+            canonical_time(OffsetDateTime::parse(ts, &Rfc3339).unwrap()) == ts,
             "noncanonical time"
         );
         let kid = body.get("signingKid").map(text).unwrap_or(pin);
@@ -284,5 +295,19 @@ fn invalid_json() {
         "9007199254740992",
     ] {
         assert!(serde_json::from_str::<Strict>(s).is_err())
+    }
+}
+
+#[test]
+fn journal_time_retains_offset_and_exact_milliseconds() {
+    for stamp in [
+        "2024-02-29T23:59:59.001Z",
+        "2024-02-29T00:00:00.000-05:00",
+        "1969-12-31T23:59:59.999+01:30",
+    ] {
+        assert_eq!(
+            canonical_time(OffsetDateTime::parse(stamp, &Rfc3339).unwrap()),
+            stamp
+        );
     }
 }

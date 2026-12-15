@@ -1,7 +1,8 @@
 // Run one renewal tick under a trusted scheduler. No spending key or RPC in this process.
 import {Database} from 'bun:sqlite'
 import {createHash} from 'node:crypto'
-import {closeSync,constants,fstatSync,lstatSync,mkdirSync,openSync,readFileSync} from 'node:fs'
+import {spawnSync} from 'node:child_process'
+import {closeSync,constants,fstatSync,lstatSync,mkdirSync,mkdtempSync,openSync,readFileSync,rmSync,writeFileSync} from 'node:fs'
 import {homedir} from 'node:os'
 import {join,isAbsolute} from 'node:path'
 import {isDeepStrictEqual as same} from 'node:util'
@@ -10,7 +11,14 @@ import {validAddress} from '../apps/console/src/uaddress.ts'
 
 type Obj=Record<string,unknown>
 type Row={invoice:string,receiver:string,terms:string,tx:string|null,until:number|null}
-type Options={wallet?:Wallet,request?:PaymentRequest,now?:()=>number,directory?:string,reconcile?:string}
+export type ConsentMessage=
+  | {action:'head',journal:string}
+  | {action:'approve',journal:string,intent:Obj}
+  | {action:'commit',journal:string,previous:string,head:string,event:string}
+export type HybridRenewal={
+  binary:string,journal:string,controller:(message:ConsentMessage)=>unknown
+}
+type Options={wallet?:Wallet,hybrid?:HybridRenewal,request?:PaymentRequest,now?:()=>number,directory?:string,reconcile?:string}
 const hash=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex')
 const hex=(v:unknown):v is string=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v)
 const zats=(v:unknown):v is string=>typeof v==='string'&&/^[1-9][0-9]{0,15}$/.test(v)&&BigInt(v)<=2100000000000000n
@@ -56,7 +64,56 @@ function header(response:Response,name:string){
   check(text&&text.length<=16384&&/^[A-Za-z0-9+/]+={0,2}$/.test(text),'Invalid x402 header')
   return obj(JSON.parse(Buffer.from(text,'base64').toString('utf8')))
 }
-export async function renew(raw:unknown,{wallet,request=fetch,now=Date.now,
+function canonical(value:unknown):string{
+  if(Array.isArray(value))return '['+value.map(canonical).join(',')+']'
+  if(value!==null&&typeof value==='object')return '{'+Object.keys(value).sort()
+    .map(k=>JSON.stringify(k)+':'+canonical(obj(value)[k])).join(',')+'}'
+  check(value===null||typeof value==='boolean'||typeof value==='string'||Number.isSafeInteger(value),'Bad approval document')
+  return JSON.stringify(value)
+}
+function invoke(file:string,args:string[],input?:string){
+  check(isAbsolute(file),'Supply a trusted absolute executable')
+  const result=spawnSync(file,args,{shell:false,env:{PATH:'/usr/bin:/bin'},encoding:'utf8',
+    timeout:30000,killSignal:'SIGKILL',maxBuffer:2*1024*1024,stdio:['pipe','pipe','ignore'],input:input??''})
+  check(!result.error&&result.status===0,'Hybrid consent declined or unavailable')
+  return obj(JSON.parse(result.stdout))
+}
+const pin=(v:unknown):v is string=>typeof v==='string'&&/^[0-9a-f]{96}$/.test(v)
+async function consent(hybrid:HybridRenewal,directory:string,intent:Obj){
+  const {binary,journal,controller}=hybrid
+  const previous=obj(await controller({action:'head',journal})).head
+  check(pin(previous),'Independent payment checkpoint required')
+  const dir=mkdtempSync(join(directory,'approval-'))
+  try{
+    const save=(name:string,value:unknown)=>{
+      const path=join(dir,name)
+      writeFileSync(path,canonical(value),{mode:0o600,flag:'wx'})
+      return path
+    }
+    const prepared=invoke(binary,['prepare',journal,previous,'payments.renew',save('payload',intent)])
+    const path=save('intent',prepared)
+    check(prepared.purpose==='payments.renew'&&same(obj(prepared.body).payload,intent)&&pos(prepared.expires),
+      'Changed payment proposal')
+    const expires=prepared.expires*1000
+    const proofs=await controller({action:'approve',journal,intent:prepared})
+    const applied=invoke(binary,['apply',journal,previous,path,save('proofs',proofs)])
+    const {event,head}=applied
+    check(applied.purpose==='payments.renew'&&same(applied.payload,intent)&&pin(event)&&pin(head)&&head!==previous,
+      'Changed payment commitment')
+    check(same(await controller({action:'commit',journal,previous,head,event}),{head}),
+      'Independent payment checkpoint was not advanced')
+    check(Date.now()<expires,'Hybrid payment authorization expired')
+  }finally{rmSync(dir,{recursive:true,force:true})}
+}
+function hybridWallet(file:string){
+  const raw=obj(JSON.parse(privateText(file)))
+  const {wallet,binary,journal,controller}=raw
+  check(typeof wallet==='string'&&typeof binary==='string'&&typeof journal==='string'&&
+    typeof controller==='string'&&isAbsolute(controller)&&same(raw,{wallet,binary,journal,controller}),'Invalid hybrid configuration')
+  return {wallet:externalWallet(wallet),hybrid:{binary,journal,controller:(msg:ConsentMessage)=>invoke(controller,[],canonical(msg))}}
+}
+
+export async function renew(raw:unknown,{wallet,hybrid,request=fetch,now=Date.now,
     directory=join(homedir(),'.zweb-renewals'),reconcile}:Options={}){
   const grant=policy(raw)
   const {origin,token,terms,maxFee,period,cycles,deadline}=grant
@@ -82,6 +139,17 @@ export async function renew(raw:unknown,{wallet,request=fetch,now=Date.now,
     db.query('INSERT OR IGNORE INTO grants VALUES (?,?)').run(id,hash(grant))
     check(db.query<{policy:string},[string]>('SELECT policy FROM grants WHERE id=?').get(id)?.policy===hash(grant),
       'Policy changed. Review the grant.')
+    // Pin the grant to one mode and journal even across failed signing attempts.
+    // Recovery only resubmits evidence and never invokes the spending wallet.
+    if(wallet){
+      check(hybrid===undefined||(hybrid&&isAbsolute(hybrid.binary)&&isAbsolute(hybrid.journal)&&
+        typeof hybrid.controller==='function'),'Invalid hybrid consent configuration')
+      db.exec('CREATE TABLE IF NOT EXISTS consent(grant_id TEXT PRIMARY KEY,mode TEXT NOT NULL)')
+      const mode=hybrid?hash(['hybrid/1',hybrid.journal]):'pilot'
+      db.query('INSERT OR IGNORE INTO consent VALUES (?,?)').run(id,mode)
+      check(db.query<{mode:string},[string]>('SELECT mode FROM consent WHERE grant_id=?').get(id)?.mode===mode,
+        'Payment consent mode changed. Review the grant.')
+    }
     const rows=db.query<Row,[string]>('SELECT invoice,receiver,terms,tx,until FROM orders WHERE grant_id=? ORDER BY cycle').all(id)
     const last=rows.at(-1)
     let tx=last?.until===null?last.tx:null
@@ -126,13 +194,14 @@ export async function renew(raw:unknown,{wallet,request=fetch,now=Date.now,
         'Invoice changed or no longer open')
       const expiry=Math.min(time(order.expiresAt),deadline)
       check(expiry-now()>=45000&&time(order.expiresAt)-now()<=901000,'Quote outside payment window')
-      // Reserve a unique cycle and destination before crossing the external wallet boundary.
-      check(db.query('INSERT OR IGNORE INTO orders VALUES(?,?,?,?,?,NULL,NULL,NULL)')
-        .run(id,rows.length+1,invoice,hash(payTo),JSON.stringify(order)).changes===1,'Already reserved or reused invoice')
-      check(wallet&&expiry-now()>=30000,'Wallet unavailable or quote expired')
       const intent=Object.freeze({idempotencyKey:hash(['zweb.lease.v1',origin,invoice]),orchardOnly:true as const,
         pool:'ironwood' as const,network,payTo,amount,maxFee,dcxNonce,minHeight,confirmations,
         expiresAt:new Date(expiry).toISOString(),provider:origin,invoice,cycle:rows.length+1,cycles,lease:terms})
+      if(hybrid)await consent(hybrid,directory,intent)
+      check(wallet&&expiry-now()>=30000,'Wallet unavailable or quote expired')
+      // Reserve a unique cycle and destination before crossing the external wallet boundary.
+      check(db.query('INSERT OR IGNORE INTO orders VALUES(?,?,?,?,?,NULL,NULL,NULL)')
+        .run(id,rows.length+1,invoice,hash(payTo),JSON.stringify(order)).changes===1,'Already reserved or reused invoice')
       const result=obj(await wallet(intent))
       check(result.orchardOnly===true&&result.pool==='ironwood'&&hex(result.transaction)&&zats(result.fee)&&
         BigInt(result.fee)<=BigInt(maxFee),'Uncertain wallet outcome')
@@ -190,10 +259,10 @@ if(import.meta.main){
   try{
     const watch=Bun.argv[2]==='--watch'
     const [flag,file,mode,arg,...extra]=Bun.argv.slice(watch?3:2)
-    check(!watch||mode==='--wallet','Reconciliation is single-use')
-    check(flag==='--grant'&&file&&arg&&!extra.length&&(mode==='--wallet'||mode==='--recover-tx-file'),'Invalid arguments')
+    check(!watch||mode==='--wallet'||mode==='--hybrid-wallet','Reconciliation is single-use')
+    check(flag==='--grant'&&file&&arg&&!extra.length&&(mode==='--wallet'||mode==='--hybrid-wallet'||mode==='--recover-tx-file'),'Invalid arguments')
     const grant=JSON.parse(privateText(file))
-    const options=mode==='--wallet'?{wallet:externalWallet(arg)}:{reconcile:privateText(arg)}
+    const options=mode==='--hybrid-wallet'?hybridWallet(arg):mode==='--wallet'?{wallet:externalWallet(arg)}:{reconcile:privateText(arg)}
     const tick=async()=>{
       const result=await renew(grant,options)
       console.log(JSON.stringify(result))

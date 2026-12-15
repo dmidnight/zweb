@@ -161,10 +161,7 @@ pub fn apply(state: &mut V, cmd: &V, ctx: &V) -> Result<bool> {
         endpoint(text(&cmd["url"]))?;
         let key = &cmd["publicKey"];
         require(
-            key.as_object().is_some_and(|o| o.len() == 4)
-                && key["kty"] == "EC"
-                && key["crv"] == "P-256"
-                && p256::PublicKey::from_jwk_str(&canonical(key)).is_ok(),
+            key.as_object().is_some_and(|o| o.len() == 4) && es256_public_key(key).is_some(),
             "Use a public P-256 JWK with kty, crv, x and y only.",
         )?;
         push(

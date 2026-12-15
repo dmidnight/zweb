@@ -1,8 +1,9 @@
 // WebAuthn RP. Only the RP's own origin and "none" attestation are requested.
 // Authentication is proof of control of a user-verified credential, not identity.
+mod hybrid;
 use crate::common::*;
 use ciborium::Value as Cbor;
-use p256::ecdsa::{signature::Verifier, Signature, VerifyingKey};
+use p256::ecdsa::{Signature, VerifyingKey, signature::Verifier};
 use std::net::IpAddr;
 use unicode_normalization::UnicodeNormalization;
 const TTL: i64 = 28800;
@@ -10,11 +11,7 @@ fn denied() -> Error {
     err(403, "Passkey verification failed. Start again.")
 }
 fn ensure(ok: bool) -> Result<()> {
-    if ok {
-        Ok(())
-    } else {
-        Err(denied())
-    }
+    if ok { Ok(()) } else { Err(denied()) }
 }
 fn encoded(v: &V) -> Result<Vec<u8>> {
     let s = v.as_str().ok_or_else(denied)?;
@@ -33,7 +30,11 @@ fn fp(c: &V) -> String {
 }
 fn user_view(user: &V) -> V {
     let devices:Vec<V>=arr(&user["credentials"]).iter().map(|c|json!({"fingerprint":fp(c),"createdAt":c["createdAt"],"transports":c["transports"],"backedUp":c["backedUp"],"deviceType":c["deviceType"]})).collect();
-    json!({"id":user["id"],"name":user["name"],"createdAt":user["createdAt"],"devices":devices,"passkeys":devices.len()})
+    let mut result = json!({"id":user["id"],"name":user["name"],"createdAt":user["createdAt"],"devices":devices,"passkeys":devices.len()});
+    if !user["hybrid"].is_null() {
+        result["hybrid"] = hybrid::summary(user);
+    }
+    result
 }
 fn cookie_name(r: &Request) -> String {
     let host = r.header("host");
@@ -95,6 +96,10 @@ fn consume_for(db: &mut V, r: &Request, action: &str, approval: &str) -> Result<
                 && v["session"] == key
                 && v["proof"]["userId"] == user["id"]
                 && v["proof"]["digest"] == action
+                && v["authority"] == user["hybrid"]["checkpoint"]
+                && (!hybrid::required()
+                    || !user["hybrid"].is_null()
+                    || (v["enrollment"] == true && r.path == "/api/auth/hybrid/verify"))
                 && active(v)
         })
         .ok_or_else(|| {
@@ -417,6 +422,10 @@ fn options(r: &Request, kind: &str, rp: &str) -> Result<V> {
                 consume_for(db, r, &action, approval_id(r))?;
             }
         }
+        if matches!(kind, "approve" | "recover" | "add") {
+            let u = find(&db["auth"]["users"], "id", text(&ticket["userId"])).ok_or_else(denied)?;
+            hybrid::options(db, r, &mut ticket, u)?;
+        }
         push(&mut db["auth"]["requests"], ticket.clone());
         Ok(())
     })?;
@@ -429,6 +438,12 @@ fn options(r: &Request, kind: &str, rp: &str) -> Result<V> {
         json!({"rpId":rp,"challenge":ticket["challenge"],"timeout":120000,"allowCredentials":descriptors,"userVerification":"required"})
     };
     let mut result = json!({"requestId":ticket["id"],"options":opts});
+    if let Some(v) = ticket.get("hybrid") {
+        result["hybrid"] = v.clone();
+    }
+    if let Some(v) = ticket.get("hybridIntent") {
+        result["hybridIntent"] = v.clone();
+    }
     if kind == "recover" {
         result["revision"] = ticket["revision"].clone();
         result["confirmation"] = ticket["confirmation"].clone();
@@ -488,16 +503,15 @@ fn signature(key: &Cbor, signed: Option<(&[u8], &[u8])>) -> Result<()> {
         (3, -257) => {
             let n = bytes(key, -1)?;
             let e = bytes(key, -2)?;
-            ensure((256..=512).contains(&n.len()) && n[0] > 0 && e.len() <= 4)?;
-            let public = rsa::RsaPublicKey::new(
-                rsa::BigUint::from_bytes_be(n),
-                rsa::BigUint::from_bytes_be(e),
-            )
-            .map_err(|_| denied())?;
+            // Registration has no signature. Reject invalid public components
+            // here too. Some existing authenticators pad the exponent to u32.
+            ensure((256..=512).contains(&n.len()) && n[0] > 0 && n[n.len() - 1] & 1 == 1)?;
+            ensure((1..=4).contains(&e.len()))?;
+            let e = &e[e.iter().position(|&b| b != 0).ok_or_else(denied)?..];
+            ensure(e != [1] && e[e.len() - 1] & 1 == 1)?;
             if let Some((msg, sig)) = signed {
-                let s = rsa::pkcs1v15::Signature::try_from(sig).map_err(|_| denied())?;
-                rsa::pkcs1v15::VerifyingKey::<sha2::Sha256>::new(public)
-                    .verify(msg, &s)
+                ring::signature::RsaPublicKeyComponents { n, e }
+                    .verify(&ring::signature::RSA_PKCS1_2048_8192_SHA256, msg, sig)
                     .map_err(|_| denied())?;
             }
         }
@@ -665,6 +679,7 @@ fn verify(r: &mut Request, kind: &str, rp: &str) -> Result<V> {
     let commit = |db: &mut V| -> Result<V> {
         clean(db);
         ensure(active(&ticket))?;
+        hybrid::validate(db, r, &ticket)?;
         if !ticket["session"].is_null() {
             ensure(
                 ticket["session"] == session_key(r)
@@ -675,6 +690,7 @@ fn verify(r: &mut Request, kind: &str, rp: &str) -> Result<V> {
             ensure(current(db, r).is_none())?;
             authorize_rebind(db, r, &ticket)?;
             revoke_user(&mut db["auth"], &user_id);
+            hybrid::revoke_grants(db, &user_id);
         }
         let a = &mut db["auth"];
         let users = a["users"].as_array_mut().ok_or_else(denied)?;
@@ -740,7 +756,7 @@ fn verify(r: &mut Request, kind: &str, rp: &str) -> Result<V> {
             });
             push(
                 &mut a["approvals"],
-                json!({"id":digest(&secret),"session":ticket["session"],"expires":millis()+120000,"proof":proof}),
+                json!({"id":digest(&secret),"session":ticket["session"],"expires":millis()+120000,"proof":proof,"authority":ticket["prior"],"enrollment":ticket["enrollment"]}),
             );
             Ok(json!({"approvalId":secret}))
         } else {
@@ -779,6 +795,7 @@ pub fn handle(r: &mut Request) -> Result<V> {
             push(&mut db["auth"]["requests"],json!({"id":start,"kind":"recover-start","origin":r.origin,"expires":millis()+60000}));
             Ok(json!({"start":start}))
         }),
+        action @ ("hybrid/options"|"hybrid/verify"|"hybrid/recovery-intent") => hybrid::handle(r,action),
         "recovery/status" => Ok(recovery_status(member(&r.store.read()?, r)?)),
         "recovery/set" => r.store.update(|db| {
             clean(db);
@@ -816,13 +833,14 @@ pub fn handle(r: &mut Request) -> Result<V> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use p256::ecdsa::{signature::Signer, SigningKey};
+    use p256::ecdsa::{SigningKey, signature::Signer};
+    use p256::elliptic_curve::Generate;
 
     fn assertion(key: &SigningKey, create: bool, flags: u8, count: u32) -> V {
         assertion_at(key, create, flags, count, "nonce")
     }
     fn assertion_at(key: &SigningKey, create: bool, flags: u8, count: u32, challenge: &str) -> V {
-        let id = sha256(key.verifying_key().to_encoded_point(false).as_bytes());
+        let id = sha256(key.verifying_key().to_sec1_point(false).as_bytes());
         let client=json!({"type":if create{"webauthn.create"}else{"webauthn.get"},"challenge":challenge,"origin":"https://example.org"}).to_string();
         let mut data = sha256(b"example.org");
         data.push(flags | if create { 64 } else { 0 });
@@ -832,7 +850,7 @@ mod tests {
             data.extend_from_slice(&[0; 16]);
             data.extend_from_slice(&[0, 32]);
             data.extend_from_slice(&id);
-            let public = key.verifying_key().to_encoded_point(false);
+            let public = key.verifying_key().to_sec1_point(false);
             let cose = Cbor::Map(vec![
                 (1.into(), 2.into()),
                 (3.into(), (-7).into()),
@@ -859,8 +877,53 @@ mod tests {
     }
 
     #[test]
+    fn rs256_registration_and_assertion() {
+        // Web Crypto RSASSA-PKCS1-v1_5, SHA-256, 2048-bit public key.
+        let n = unb64(concat!(
+            "021qJmL3EURu_xkKM5JjWaf1n3N7aCN3k2UrBclLza8btKfbFqhNSyHLhKZjq9DI",
+            "mYzu41u8xz0scDNd3x8goEfh-V-hkrzMJ6FEv2OeGxVNmfAYNJxNtja9oE0aLTQT",
+            "qQ89YQqJDKq78uXBt8ahHQf7SUDnxsRyTxJW8FA1PHjbz_-fN9rq7siS9i5jQVSG",
+            "_mm6lz1dccePGzGUsCy0qSJkGgr6REZBxyB3phNme6UnaR4etzWftkd1X5XrA0wE",
+            "gpuAaX_owHpDgCKZtE5xWJv78qrpuOUhVTSsSyvn_9OB1XimM5_pDBDAlMF4t4sb",
+            "QHI22W-eTo_APcwNXFNMqw"
+        ))
+        .unwrap();
+        let sig = unb64(concat!(
+            "UAJqZjlNJsTj4PqFSNTo0J281zrrlxzEbavF5JuCWYlKxSuq0eH2jF-BNgrEZYYK",
+            "aVAPrjAiSgjzjBrDOTvCqwYUSgwDA6lmHH9zYeoY6E4asCyVV0gHQTwlY8Fd6QQv",
+            "21rMBFr9yzsNx-TjM8ZU8N1w4_mc2kFFYu3ORTC-QQUChfHM4tE9BkaM7ivnBzRt",
+            "KOxXfEjVnjYyZemNlngnhwvKP_ZbhREbDkrFxHUH3wasZjnRKdNFwkqkKrNYnsuD",
+            "0UIvlrZ5nyasyz0SnnUFticAHEzRMN4GZGwNmPcUTg0BshWVTKhxv6iv1R7w8RQW",
+            "Fim_b-zyELxPxYVT8NNsSw"
+        ))
+        .unwrap();
+        let key = |n: &[u8], e: &[u8]| {
+            Cbor::Map(vec![
+                (1.into(), 3.into()),
+                (3.into(), (-257).into()),
+                ((-1).into(), Cbor::Bytes(n.to_vec())),
+                ((-2).into(), Cbor::Bytes(e.to_vec())),
+            ])
+        };
+        let msg = b"Zweb RS256 test";
+        for e in [&[1, 0, 1][..], &[0, 1, 0, 1]] {
+            let public = key(&n, e);
+            signature(&public, None).unwrap();
+            signature(&public, Some((msg, &sig))).unwrap();
+            assert!(signature(&public, Some((b"changed", &sig))).is_err());
+            assert!(signature(&public, Some((msg, &sig[1..]))).is_err());
+        }
+        for e in [&[][..], &[0], &[1], &[0, 1], &[2], &[1, 0, 0, 0, 1]] {
+            assert!(signature(&key(&n, e), None).is_err());
+        }
+        for invalid in [vec![], vec![1; 255], vec![2; 256], vec![1; 513]] {
+            assert!(signature(&key(&invalid, &[1, 0, 1]), None).is_err());
+        }
+    }
+
+    #[test]
     fn verifies_cbor_registration_and_der_assertion() {
-        let key = SigningKey::random(&mut rand::rngs::OsRng);
+        let key = SigningKey::generate();
         let ticket = json!({"challenge":"nonce","origin":"https://example.org"});
         let registration = assertion(&key, true, 5, 0);
         let rp = "example.org";
@@ -871,16 +934,18 @@ mod tests {
         let updated = credential(&signed, &ticket, rp, Some(&c)).unwrap();
         assert_eq!(updated["counter"], 1);
         assert!(credential(&signed, &ticket, rp, Some(&updated)).is_err());
-        let wrong = SigningKey::random(&mut rand::rngs::OsRng);
+        let wrong = SigningKey::generate();
         assert!(credential(&assertion(&wrong, false, 5, 2), &ticket, rp, Some(&updated)).is_err());
         for flags in [1, 4, 21, 69, 133] {
-            assert!(credential(
-                &assertion(&key, false, flags, 2),
-                &ticket,
-                rp,
-                Some(&updated)
-            )
-            .is_err());
+            assert!(
+                credential(
+                    &assertion(&key, false, flags, 2),
+                    &ticket,
+                    rp,
+                    Some(&updated)
+                )
+                .is_err()
+            );
         }
         for field in ["excluded", "origin", "challenge"] {
             let mut bad = ticket.clone();
@@ -966,8 +1031,8 @@ mod tests {
         r.headers.insert("host", "example.org".parse().unwrap());
         r.headers
             .insert("origin", "https://example.org".parse().unwrap());
-        let first = SigningKey::random(&mut rand::rngs::OsRng);
-        let spare = SigningKey::random(&mut rand::rngs::OsRng);
+        let first = SigningKey::generate();
+        let spare = SigningKey::generate();
         let user = ceremony(&mut r, &first, "register", json!({"name":"Account"})).unwrap()["user"]
             .clone();
         assert_eq!(session(&r.store.read().unwrap(), &r), user);
@@ -981,13 +1046,15 @@ mod tests {
         assert!(ceremony(&mut r, &spare, "add", approval).is_err());
         let target = &user["devices"][0]["fingerprint"];
         let remove = remove_digest(target);
-        assert!(ceremony(
-            &mut r,
-            &first,
-            "approve",
-            json!({"digest":remove,"removeFingerprint":target})
-        )
-        .is_err());
+        assert!(
+            ceremony(
+                &mut r,
+                &first,
+                "approve",
+                json!({"digest":remove,"removeFingerprint":target})
+            )
+            .is_err()
+        );
         let proof = ceremony(
             &mut r,
             &spare,
@@ -1079,8 +1146,8 @@ mod tests {
         r.headers.insert("host", "example.org".parse().unwrap());
         r.headers
             .insert("origin", "https://example.org".parse().unwrap());
-        let first = SigningKey::random(&mut rand::rngs::OsRng);
-        let new = SigningKey::random(&mut rand::rngs::OsRng);
+        let first = SigningKey::generate();
+        let new = SigningKey::generate();
         let uid = ceremony(&mut r, &first, "register", json!({"name":"Recover"})).unwrap()["user"]
             ["id"]
             .clone();

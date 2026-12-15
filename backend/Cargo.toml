@@ -12,9 +12,9 @@ base64="0.22"
 sha2="0.10"
 rand="0.8"
 hex="0.4"
-p256={version="0.13",features=["ecdsa","jwk","pkcs8","pem","ecdh"]}
-ed25519-dalek={version="2",features=["rand_core","pkcs8","pem"]}
-chrono="0.4"
+p256={version="0.14",features=["ecdsa","pkcs8","pem","ecdh"]}
+ed25519-dalek={version="3",features=["rand_core","pkcs8","pem"]}
+time={version="0.3.55",features=["formatting","parsing","macros"]}
 uuid={version="1",features=["v4"]}
 reqwest={version="0.12",default-features=false,features=["blocking","json","rustls-tls"]}
 aes-gcm="0.10"
@@ -23,16 +23,20 @@ regex="1"
 url="2"
 subtle="2"
 postgres="0.19"
-rusqlite={version="0.37",features=["bundled"]}
+rusqlite={version="0.44",features=["bundled"]}
 tempfile="3"
 libc="0.2"
 zeroize="1"
 ciborium="0.2"
 unicode-normalization="0.1"
-rsa={version="0.9",features=["sha2"]}
-hpke={version="0.12",default-features=false,features=["std","x25519"]}
+ring="0.17.14"
+hpke={version="0.15.3",default-features=false,features=["alloc","aes","x25519","getrandom"]}
 zcash_address="0.15"
 zcash_protocol="0.12"
 ryu-js="1"
 web5-identity={path="../crates/identity"}
 zweb-discovery={path="../crates/discovery"}
+zweb-authority={path="../crates/authority"}
+
+[patch.crates-io]
+if-watch = { path = "../crates/discovery/vendor/if-watch" }

@@ -292,7 +292,9 @@ impl Service {
         let (identity,secret)=store.update(|db|{
     if db.is_null(){
       ok(!file.exists())?;
-      let sk=SigningKey::generate(&mut rand::rngs::OsRng);
+      let mut seed=zeroize::Zeroizing::new([0u8;32]);
+      rand::RngCore::try_fill_bytes(&mut rand::rngs::OsRng,seed.as_mut()).map_err(unavailable)?;
+      let sk=SigningKey::from_bytes(&seed);
       *db=json!({"profile":PROFILE,"rings":{},"token":token(32),"identity":{"kty":"OKP","crv":"Ed25519","d":b64(&sk.to_bytes()),"x":b64(&sk.verifying_key().to_bytes())}});
     }
     ok(db["profile"]==PROFILE)?;

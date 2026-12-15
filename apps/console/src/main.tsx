@@ -155,7 +155,7 @@ function Shell(){
  },[user?.id])
  async function init(){
    const session=await api('/api/session')
-   bind(session.user?.id||'')
+   bind(session.user?.id||'',session.user?.hybrid)
    if(session.user)list((await api('/api/org/list')).items)
    update(session)
  }

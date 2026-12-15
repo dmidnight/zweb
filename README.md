@@ -12,7 +12,7 @@ docker compose up --build
 
 Open <http://localhost:4180/> and create a passkey. A new installation starts empty. For local development with Bun and Rust, see the startup options below. The [public site](https://dmidnight.github.io/zweb/) runs independently of your wallet.
 
-**Private pilot only.** Public launch requires [post-quantum coverage](docs/post-quantum.md) and [safe protocol evolution](docs/evolution.md). Existing wallets use classical cryptography. This repository has not undergone an independent security audit. Use disposable data for evaluation. Keep real funds out of experimental custody software.
+**Private pilot only.** Public launch requires [post-quantum coverage](docs/post-quantum.md) and [safe protocol evolution](docs/evolution.md). Wallet security supports [opt-in hybrid approvals and sealed files](docs/hybrid-operations.md). Unbound wallets and legacy protocols retain classical trust assumptions. This repository has not undergone an independent security audit. Use disposable data for evaluation. Keep real funds out of experimental custody software.
 
 ## Production readiness
 

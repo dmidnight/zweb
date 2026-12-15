@@ -2,6 +2,7 @@
 //! journal remain on the observer host. Never sign caller-provided bytes.
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as BASE, Engine};
 use p256::ecdsa::{signature::Signer, Signature, SigningKey};
+use p256::elliptic_curve::Generate;
 use reqwest::{blocking::Client, redirect::Policy};
 use serde_json::{json, Value as V};
 use sha2::{Digest, Sha256};
@@ -50,7 +51,7 @@ fn write(path: &Path, data: &[u8]) -> R<()> {
         .map_err(|_| "Incomplete write")
 }
 fn public(key: &SigningKey) -> V {
-    let point = key.verifying_key().to_encoded_point(false);
+    let point = key.verifying_key().to_sec1_point(false);
     json!({"kty":"EC","crv":"P-256","x":BASE.encode(point.x().unwrap()),"y":BASE.encode(point.y().unwrap())})
 }
 fn digest(p: &V) -> String {
@@ -239,7 +240,7 @@ fn attest(dir: &Path, p: &V, evidence: &V) -> R<V> {
         .map_err(|_| "Journal not durable")?;
     let sig: Signature = key.sign(evidence.to_string().as_bytes());
     let mut out = evidence.clone();
-    out["signature"] = json!(BASE.encode(sig.normalize_s().unwrap_or(sig).to_bytes()));
+    out["signature"] = json!(BASE.encode(sig.normalize_s().to_bytes()));
     out["realm"] = p["realm"].clone();
     out["vaultId"] = p["vault"].clone();
     out["id"] = p["id"].clone();
@@ -306,9 +307,7 @@ fn close(dir: &Path, statement: &V, pin: &str, mut call: impl FnMut(&str, V) -> 
     let key = SigningKey::from_slice(&read(&dir.join("secret"), 32)?)
         .map_err(|_| "Invalid observer key")?;
     let sig: Signature = key.sign(statement.to_string().as_bytes());
-    Ok(
-        json!({"statement":statement,"signature":BASE.encode(sig.normalize_s().unwrap_or(sig).to_bytes())}),
-    )
+    Ok(json!({"statement":statement,"signature":BASE.encode(sig.normalize_s().to_bytes())}))
 }
 fn run(args: &[String]) -> R<V> {
     match args {
@@ -318,7 +317,7 @@ fn run(args: &[String]) -> R<V> {
                 .mode(0o700)
                 .create(root)
                 .map_err(|_| "Provide a new observer directory")?;
-            let key = SigningKey::random(&mut rand::rngs::OsRng);
+            let key = SigningKey::generate();
             write(&root.join("secret"), &key.to_bytes())?;
             let jwk = public(&key);
             write(&root.join("public.json"), jwk.to_string().as_bytes())?;
@@ -531,7 +530,9 @@ mod tests {
                         "getblockchaininfo" => info(NU8 + 20),
                         "getblockheader" => header(NU8 + 20),
                         "getrawtransaction" => entry.clone(),
-                        "getblock" => json!({"height":NU8,"hash":block,"confirmations":21,"tx":["coinbase",tx]}),
+                        "getblock" => {
+                            json!({"height":NU8,"hash":block,"confirmations":21,"tx":["coinbase",tx]})
+                        }
                         "getblockhash" => json!(block),
                         _ => V::Null,
                     })

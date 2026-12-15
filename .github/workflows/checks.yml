@@ -33,6 +33,7 @@ jobs:
           curl -fsS --retry 8 --retry-all-errors --retry-delay 2 http://localhost:4180/api/ready
           bun scripts/attest.ts build "$(docker inspect --format '{{.Image}}' "$(docker compose ps -q web)")"
           bun run check:deployment
+          bun --no-env-file scripts/pq-distribution.ts
       - name: Publish readiness matrix
         if: always()
         run: |
@@ -48,3 +49,19 @@ jobs:
           if-no-files-found: error
       - if: always()
         run: docker compose down --volumes
+
+  interop:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: |
+          rustup toolchain install 1.96.0 --profile minimal
+          bun run build:authority
+          export PATH="$(brew --prefix openssl@3)/bin:$PATH"
+          bun run test:interop

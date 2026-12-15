@@ -1,6 +1,6 @@
 # Hybrid authority signature candidate
 
-This isolated reference crate exercises one experimental profile for review. It does not enable a wallet, change KERI events, migrate credentials or establish a validated cryptographic module. No production keys or network service are required.
+This reference crate supplies the experimental [authority candidate](../authority/operator.md). It does not automatically enroll a wallet, change KERI events, migrate credentials or establish a validated cryptographic module. No production keys or network service are required.
 
 ## Exact bytes
 
