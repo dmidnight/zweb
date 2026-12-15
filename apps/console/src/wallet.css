@@ -7,7 +7,11 @@
 .wl-welcome label{display:block;font-weight:500;margin-bottom:7px}
 .wl-welcome input#wl-name,.wl-welcome .btn{width:100%;min-height:49px;border-radius:9px;font-size:16px}
 .wl-welcome input#wl-name{padding:10px 14px}
-.wl-welcome .btn.primary{margin-top:17px}
+.wl-welcome .wl-external{display:flex;align-items:center;gap:9px;color:#516176;font-size:14px;font-weight:400;margin:12px 0 16px;cursor:pointer}
+.wl-external input{width:16px;height:16px;margin:0;accent-color:var(--teal)}
+.wl-welcome .wl-error+.btn{margin-top:17px}
+.wl-welcome .wl-error+label{margin-top:14px}
+.wl-welcome .wl-line+p{font-size:14px;margin:0 0 14px}
 .wl-welcome .btn.primary:disabled{opacity:.78}
 .wl-line{display:flex;align-items:center;gap:12px;color:#627085;font-size:13px;margin:26px 0 18px}
 .wl-line:before,.wl-line:after{content:"";flex:1;height:1px;background:#e0e5ea}
@@ -24,7 +28,10 @@
 .wl-security code{font-size:13px;line-height:2}
 .wl-device{display:flex;gap:14px;align-items:baseline;border-top:1px solid var(--line);padding-top:16px}
 .wl-device svg{color:var(--teal)}
-.wl-device>div{min-width:0}
+.wl-device>div{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;min-width:0}
+.wl-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.wl-current{background:#dcf6ec;color:#06594e}
+.wl-device summary{cursor:pointer;color:#07584b;padding:5px 0}
 .wl-confirm{padding:14px;border-radius:9px;background:#fff6f2;margin-top:8px}
 .wl-confirm .row{margin-top:12px;flex-wrap:wrap}
 @media(max-width:800px){
@@ -43,6 +50,12 @@
  .wl-welcome form{padding-top:32px}
 }
 .wl-welcome .btn+.btn{margin-top:10px}
+.wl-welcome .wl-recover{display:block;color:#07584b;font-weight:500;margin:4px auto 0;padding:10px 8px}
+.wl-welcome .wl-recover:hover{text-decoration:underline}
+.wl-recover+.wl-info{margin-top:14px}
+.hub-links button.wl-suggest{background:#effbf7;border-color:#b4e5d9}
+.hub-links button.wl-suggest svg:first-child{color:var(--teal);background:#d6f2eb}
+.wl-security .wl-link .wl-error{margin-top:0}
 .recovery-kit{overflow-wrap:anywhere;min-width:0}
 .recovery-kit label,.recovery-kit details{display:block;min-width:0}
 .recovery-kit input:not([type=checkbox]),.recovery-kit select{display:block;max-width:100%;width:100%;font-size:16px;margin-top:6px}

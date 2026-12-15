@@ -16,7 +16,7 @@ const secret=crypto.randomUUID(),title=crypto.randomUUID()
 const click=(p:Page,name:string)=>p.getByRole('button',{name,exact:true}).click()
 const label=(p:Page,name:string)=>p.getByLabel(name,{exact:true})
 const put=(p:Page,name:string,file:unknown)=>label(p,name).setInputFiles({name:'key.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(file))})
-async function device(browser:Browser,url:string){
+async function device(browser:Browser,url:string,transport:'internal'|'usb'='internal'){
   const page=await browser.newPage({serviceWorkers:'block'})
   page.setDefaultTimeout(20000)
   page.on('pageerror',e=>errors.push(e.name))
@@ -28,9 +28,38 @@ async function device(browser:Browser,url:string){
   })
   const cdp=await page.context().newCDPSession(page)
   await cdp.send('WebAuthn.enable')
-  await cdp.send('WebAuthn.addVirtualAuthenticator',{options:{protocol:'ctap2',transport:'internal',hasResidentKey:true,hasUserVerification:true,isUserVerified:true,automaticPresenceSimulation:true}})
+  await cdp.send('WebAuthn.addVirtualAuthenticator',{options:{protocol:'ctap2',transport,hasResidentKey:true,hasUserVerification:true,isUserVerified:true,automaticPresenceSimulation:true}})
+  // Observe the actual browser API, including preferences added after the
+  // server challenge was issued. Keep credentials and challenges out of logs.
+  await page.addInitScript(()=>{
+    const create=navigator.credentials.create.bind(navigator.credentials)
+    navigator.credentials.create=options=>{
+      const key=options?.publicKey
+      if(key)document.documentElement.dataset.selection=JSON.stringify({
+        ...key.authenticatorSelection,hints:Reflect.get(key,'hints')
+      })
+      return create(options)
+    }
+  })
   await page.goto(url)
+  await page.getByText(/Link this browser or app from a device/).waitFor()
+  assert.equal(await page.getByRole('button',{name:'Sign in with passkey'}).count(),0)
   return page
+}
+async function register(page:Page,external=false){
+  const choice=label(page,'Use a phone or security key instead')
+  assert.equal(await choice.isChecked(),false)
+  if(external)await choice.check()
+  await label(page,'Display name').fill('Recovery exercise')
+  const [posted]=await Promise.all([page.waitForRequest('**/api/auth/register/verify'),click(page,'Create wallet')])
+  await page.getByText('No organizations yet').waitFor()
+  const chosen=external?'cross-platform':'platform'
+  assert.equal(posted.postDataJSON().response.authenticatorAttachment,chosen)
+  const selection=await page.evaluate(()=>JSON.parse(document.documentElement.dataset.selection!))
+  assert.equal(selection.authenticatorAttachment,chosen)
+  assert.equal(selection.userVerification,'required')
+  assert.equal(selection.residentKey,'required')
+  if(!external)assert.deepEqual(selection.hints,['client-device'])
 }
 async function download(page:Page,name:string){
   const [file]=await Promise.all([page.waitForEvent('download'),click(page,'Download '+name)])
@@ -59,10 +88,15 @@ try{
   service=await launchLocal({port:0,reuse:false,build:false,dataDir:join(root,'wallet'),env:{PATH:process.env.PATH}})
   const {url}=service
   browser=await chromium.launch()
+  const usb=await device(browser,url,'usb')
+  await register(usb,true)
+  await usb.goto(url+'/#/security')
+  await usb.getByRole('main').getByRole('button',{name:'Sign out',exact:true}).click()
+  await click(usb,'Sign in with passkey')
+  await usb.getByText('No organizations yet').waitFor()
+  await usb.close()
   const owner=await device(browser,url)
-  await label(owner,'Display name').fill('Recovery exercise')
-  await click(owner,'Create wallet')
-  await owner.getByText('No organizations yet').waitFor()
+  await register(owner)
   // Files written before enrollment must use the same key as the recovery archive.
   await owner.goto(url+'/#/storage')
   await click(owner,'New note')

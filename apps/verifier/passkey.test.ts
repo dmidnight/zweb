@@ -56,6 +56,19 @@ test('passkey verifier checks user verification, origin, pinned key and exact re
   await assert.rejects(verifyPasskeys(data,origin))
 })
 
+test('linked passkeys use exactly the handle derived from this wallet and device',async()=>{
+  const a=authenticator(),path='/api/org/create',input={name:'Linked wallet'}
+  const proof=a.approve(path,input)
+  const check=(actor:string,key:string)=>{
+    proof.assertion.response.userHandle=enc(sha(canonical(['zweb.link.handle/1',actor,key])))
+    Object.assign(proof,a.authorizeDevice(proof))
+    return verifyPasskeys({path,input,proof},origin,{actors:a.pins})
+  }
+  assert.equal((await check(a.user.id,proof.devicePublicKey)).approval!.actorBinding,'pinned')
+  await assert.rejects(check(random(),proof.devicePublicKey),/Invalid user handle/)
+  await assert.rejects(check(a.user.id,random()),/Invalid user handle/)
+})
+
 test('device signatures bind the complete passkey response and the enrolled key pair',async()=>{
   const a=authenticator(),path='/api/org/create',input={name:'Test organization'}
   const proof=a.approve(path,input)

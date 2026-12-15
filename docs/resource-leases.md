@@ -2,7 +2,7 @@
 
 ## Running your own DWN
 
-The local launcher and the default loopback-only Compose stack give private wallets self-hosted storage. Your wallet reports the bytes you use. There is no plan, payment, expiry or lease cap. Disk capacity and [record and history limits](dwn.md#leases-and-replication) still apply.
+The local launcher and the default loopback-only Compose stack give private wallets self-hosted storage. Your wallet reports the bytes you use. There is no plan, payment, expiry or lease cap. [Folder transfers](dwn.md#folder-transfers) split large files across requests. Leave room on disk for encrypted records, signatures, staging and backups.
 
 Keep this private configuration restricted to the machine you control. Set `ZWEB_STORAGE_MODE=hosted` before accepting other people's wallets. A public service origin, a trusted proxy, or an explicit storage price or allowance also selects hosted storage. The native launcher defaults to `auto`, which requires a loopback listener and loopback origin for self-hosting. Compose specifies `self-hosted` because the container binds internally and publishes the wallet port only to host loopback.
 
@@ -10,7 +10,9 @@ To host other tenants while using your own infrastructure, set `ZWEB_STORAGE_OWN
 
 ## Hosted storage
 
-Hosted tenants receive a free allowance of 10 MiB by default. A confirmed payment increases the byte limit for a fixed number of 24-hour days. Renewal before expiry preserves the unused time. Renewal after expiry starts at settlement. The service checks capacity on each write. Expiry restores the free allowance and preserves read, export and deletion access.
+Hosted tenants receive a free allowance of 10 MiB by default. A confirmed payment increases the byte limit for a fixed number of 24-hour days. Renewal before expiry preserves the unused time. Renewal after expiry starts at settlement. Expiry restores the free allowance and preserves read, export and deletion access.
+
+The service checks capacity for the entire upload at the start and again during transfer. The allowance covers live encrypted records, including file manifests and index pages. A smaller request size cannot bypass the allowance. Staging consumes disk space but does not reserve a lease or increase reported usage. If the lease expires and the selection no longer fits, the service rejects the transfer without publishing a partial folder.
 
 Paid leases are disabled until the operator supplies a shielded receiver, private Zcash node connection and lease price. Use the [receiver setup](../apps/api/X402.md) and [shielded Compose overlay](../compose.zec.yaml). Set the following variables on the wallet service. The credential price is independent and can remain unset.
 

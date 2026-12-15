@@ -193,7 +193,7 @@ export default function PortableSetup(props:Props){
       {!fresh&&<FileField label={available?'Use a DID backup instead (optional)':'DID backup'} name="history" required={!available}/>}
       <div className="kel-pass">
         <h3><KeyRound size={17}/> Protected by your wallet</h3>
-        <p>This wallet encrypts the signing key and keeps a local encrypted copy. Save your wallet recovery kit before clearing browser data. Keep the separate DID shares for rotation.</p>
+        <p>This wallet encrypts the signing key and keeps a local copy. Link another device to protect access to the wallet. Save your DID backup and the separate shares for rotation.</p>
       </div>
       <p className="kel-hint"><ShieldCheck size={17}/> The browser handles secrets locally. Saving sends your signed public history and proof of control to this wallet service.</p>
     </fieldset>:<>

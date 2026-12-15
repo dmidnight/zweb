@@ -100,6 +100,9 @@ fn decode(content_type: &str, path: &str, bytes: &[u8]) -> Result<V> {
         if path == dwn::BATCH_PATH {
             return dwn::decode_batch(bytes);
         }
+        if path == dwn::PART_PATH {
+            return dwn::decode_part(bytes);
+        }
         let v: V = serde_json::from_slice(bytes).map_err(|_| err(400, "Expected a JSON object"))?;
         check(v.is_object(), 400, "Expected a JSON object")?;
         v
@@ -111,20 +114,34 @@ fn decode(content_type: &str, path: &str, bytes: &[u8]) -> Result<V> {
 fn post(r: &mut Request, agent: bool) -> Result<V> {
     let path = r.path.clone();
     let expected = r.header("x-web5-user");
-    if !expected.is_empty() || path == dwn::READ_PATH {
-        let db = r.store.read()?;
-        let session = auth::session(&db, r);
+    let checked_session = |db: &V| {
+        let session = auth::session(db, r);
         check(
             expected.is_empty() || session["id"] == expected,
             401,
             "Account changed. Reload.",
         )?;
-        if path == dwn::READ_PATH {
-            // Authenticate and read from one snapshot for the whole group.
+        Ok::<_, Error>(session)
+    };
+    if path == dwn::READ_PATH {
+        // Resolve session, record metadata and ciphertexts in one snapshot.
+        return r.store.dwn_tx(false, |db, objects| {
+            let session = checked_session(db)?;
             let user = text(&session["id"]);
             check(!user.is_empty(), 401, "Sign in with a passkey.")?;
-            return dwn::read(&db, user, &r.input);
-        }
+            dwn::read_stored(db, user, &r.input, objects)
+        });
+    }
+    if path == dwn::PART_PATH {
+        // Authenticate the same account again after buffering. A part has
+        // no separate approvalId or command digest. The transfer transaction
+        // rechecks this session and the commitment signed at the start.
+        r.user = checked_session(&r.store.read()?)?;
+        check(!r.user.is_null(), 401, "Sign in with a passkey.")?;
+        return dwn::handle(r);
+    }
+    if !expected.is_empty() {
+        checked_session(&r.store.read()?)?;
     }
     if path.starts_with("/api/openid/wire/") {
         return openid::handle(r);
@@ -368,11 +385,11 @@ async fn route(app: &App, ip: String, req: axum::extract::Request) -> Result<Res
         403,
         "Untrusted origin",
     )?;
-    // Charge the request pool for the full wire budget. Only an authenticated
-    // storage batch may send 32 MiB of ciphertext plus base64 and JSON framing.
+    // Charge the request pool for the full wire budget. Only authenticated
+    // batches and parts may send 32 MiB of ciphertext plus base64 and JSON.
     const BATCH_MIB: u32 = 45;
-    let batch = path == dwn::BATCH_PATH;
-    let mib = if batch { BATCH_MIB } else { 1 };
+    let bulk = matches!(path, dwn::BATCH_PATH | dwn::PART_PATH);
+    let mib = if bulk { BATCH_MIB } else { 1 };
     let permit = app
         .slots
         .clone()
@@ -392,14 +409,14 @@ async fn route(app: &App, ip: String, req: axum::extract::Request) -> Result<Res
         status: 200,
         response_headers: HeaderMap::new(),
     };
-    if batch {
+    if bulk {
         check(
             !r.header("cookie").is_empty(),
             401,
             "Sign in with a passkey.",
         )?;
         // Reject stale sessions before buffering the request. post() checks
-        // again after transfer and the transaction rechecks the exact approval.
+        // again after transfer and the transaction checks the authorization.
         r = spawn_blocking(move || {
             let session = auth::session(&r.store.read()?, &r);
             check(!session.is_null(), 401, "Sign in with a passkey.")?;
@@ -411,7 +428,7 @@ async fn route(app: &App, ip: String, req: axum::extract::Request) -> Result<Res
     let bytes = if get {
         None
     } else {
-        let deadline = Duration::from_secs(if batch { 90 } else { 30 });
+        let deadline = Duration::from_secs(if bulk { 90 } else { 30 });
         let bytes = timeout(deadline, to_bytes(body, mib as usize * 1024 * 1024))
             .await
             .map_err(|_| err(408, "Request timed out"))?
@@ -718,22 +735,21 @@ mod tests {
                 .header("origin", &app.origin)
                 .header("content-type", "application/json")
         };
-        assert_eq!(call(post(dwn::BATCH_PATH)).await.status(), 401);
-        assert_eq!(call(post(dwn::READ_PATH)).await.status(), 401);
-        let token = token(32);
-        let cookie = format!("web5-local-4180={token}");
-        assert_eq!(
-            call(post(dwn::BATCH_PATH).header("cookie", &cookie))
-                .await
-                .status(),
-            401
-        );
+        let session_token = token(32);
+        let cookie = format!("web5-local-4180={session_token}");
+        for path in [dwn::BATCH_PATH, dwn::PART_PATH, dwn::READ_PATH] {
+            assert_eq!(call(post(path)).await.status(), 401);
+            assert_eq!(
+                call(post(path).header("cookie", &cookie)).await.status(),
+                401
+            );
+        }
         app.store
             .update(|db| {
                 db["auth"] = json!({
                     "users":[{"id":"owner"}],
                     "sessions":[{
-                        "hash":hex::encode(sha256(token.as_bytes())), "userId":"owner",
+                        "hash":hex::encode(sha256(session_token.as_bytes())), "userId":"owner",
                         "profile":"zweb.device/1", "expires":millis()+60000
                     }]
                 });
@@ -749,16 +765,32 @@ mod tests {
             call(read().header("x-web5-user", "owner")).await.status(),
             422
         );
-        // A >1 MiB request can reach the exact-action approval check only
-        // on the authenticated batch route. No approval means no mutation.
-        let upload = json!({"write":[b64(&vec![1;500000]),b64(&vec![2;500000])]}).to_string();
-        for (path, expected) in [("/api/dwn/write", 413), (dwn::BATCH_PATH, 403)] {
+        assert_eq!(
+            call(post(dwn::PART_PATH).header("cookie", &cookie))
+                .await
+                .status(),
+            422
+        );
+        // A >1 MiB body reaches the command or account check only on the
+        // authenticated bulk routes. None of these requests may mutate storage.
+        let upload = json!({"write":[b64(&vec![1;500000]),b64(&vec![2;500000])]});
+        let part = merge(
+            &upload,
+            &json!({"transfer":token(32),"cursor":0,"next":null}),
+        );
+        for (path, body, account, expected) in [
+            ("/api/dwn/write", &upload, "owner", 413),
+            (dwn::BATCH_PATH, &upload, "owner", 403),
+            ("/api/dwn/transfer/start", &part, "owner", 413),
+            (dwn::PART_PATH, &part, "other", 401),
+        ] {
             let response = handle(
                 State(app.clone()),
                 ConnectInfo("127.0.0.1:4040".parse().unwrap()),
                 post(path)
                     .header("cookie", &cookie)
-                    .body(axum::body::Body::from(upload.clone()))
+                    .header("x-web5-user", account)
+                    .body(axum::body::Body::from(body.to_string()))
                     .unwrap(),
             )
             .await;

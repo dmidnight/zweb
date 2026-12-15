@@ -5,8 +5,8 @@ import {cp,mkdir,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {chromium,type Browser,type Page} from 'playwright'
-import {fanout,recordID,verifyReceipt,type Scope,type Provider,type RecordItem,type Receipt} from '../packages/dwn/index.ts'
-import {chunkBytes,chunkPrefix,sealFile,openFile,openManifest} from '../packages/dwn/drive.ts'
+import {fanout,fingerprint,recordID,verifyReceipt,type Scope,type Provider,type RecordItem,type Receipt} from '../packages/dwn/index.ts'
+import {chunkBytes,chunksPerPage,chunkPrefix,indexPrefix,sealFile,openFile,openManifest} from '../packages/dwn/drive.ts'
 import {hash} from '../packages/kernel/index.ts'
 import {launchLocal,type LocalService} from './local.ts'
 import {browserProof} from './test-device.ts'
@@ -15,6 +15,8 @@ const root=await mkdtemp(join(tmpdir(),'z-dwn-'))
 const binary=join(import.meta.dir,'../backend/target',Bun.argv.includes('--optimized')?'release':'debug','web5')
 const freeBytes=768*1024
 const batchPath='/api/dwn/batch'
+const startPath='/api/dwn/transfer/start'
+const partPath='/api/dwn/transfer/part'
 const folder='folder-'+crypto.randomUUID()
 const title='note-'+crypto.randomUUID()
 const note='confidential note '+crypto.randomUUID()
@@ -33,6 +35,7 @@ const secrets=[folder,title,note,marker,largeName,filename,payload,
   ...[...folderFiles].flatMap(([path,data])=>[path.split('/').at(-1)!,data.toString()])]
   .flatMap(v=>[v,Buffer.from(v).toString('base64url'),Buffer.from(v).toString('hex')])
 const errors:string[]=[]
+const sessions=new WeakMap<Page,import('playwright').CDPSession>()
 let service:LocalService|undefined,browser:Browser|undefined
 const button=(page:Page,name:string)=>page.getByRole('button',{name,exact:true})
 const field=(page:Page,name:string)=>page.getByLabel(name,{exact:true})
@@ -58,8 +61,9 @@ async function wallet(browser:Browser,url:string,name:string){
       errors.push('External request')
       return route.abort()
     }
-    const traffic=[req.url(),JSON.stringify(req.headers()),req.postData()].join('\n')
-    if(secrets.some(s=>traffic.includes(s))){
+    const traffic=req.url()+'\n'+JSON.stringify(req.headers())
+    const body=req.postDataBuffer()
+    if(secrets.some(s=>traffic.includes(s)||body?.includes(s))){
       errors.push('Unencrypted data in request')
       return route.abort()
     }
@@ -67,6 +71,7 @@ async function wallet(browser:Browser,url:string,name:string){
   })
   page.on('pageerror',e=>errors.push(e.name))
   const cdp=await page.context().newCDPSession(page)
+  sessions.set(page,cdp)
   await cdp.send('WebAuthn.enable')
   await cdp.send('WebAuthn.addVirtualAuthenticator',{options:{protocol:'ctap2',transport:'internal',
     hasResidentKey:true,hasUserVerification:true,isUserVerified:true,automaticPresenceSimulation:true}})
@@ -88,8 +93,26 @@ async function ok<T>(page:Page,path:string,body:Body={}):Promise<T>{
   return result.json()
 }
 type Listed=RecordItem&{prefix?:string}
-type Snapshot={items:Listed[],usedBytes:number,storageMode:string,quotaBytes:number|null,head:number,publicKeyJwk:Scope['publicKeyJwk']}
+type Snapshot={items:Listed[],usedBytes:number,storageMode:string,quotaBytes:number|null,head:number,publicKeyJwk:Scope['publicKeyJwk'],cursor:number,more:boolean}
 const list=(page:Page,after=0)=>ok<Snapshot>(page,'/api/dwn/list',{after})
+
+async function verifiedChanges(page:Page,after:number,head:number,scope:Scope,deleted:boolean){
+  const items:Listed[]=[]
+  do{
+    const snapshot=await list(page,after)
+    assert.equal(snapshot.head,head)
+    assert(snapshot.items.length>0&&snapshot.items.length<=100)
+    for(const item of snapshot.items){
+      assert.equal(item.seq,++after)
+      assert.equal(item.deleted,deleted)
+      await verifyReceipt(item,scope)
+      items.push(item)
+    }
+    assert.equal(snapshot.cursor,after)
+    assert.equal(snapshot.more,after<head)
+  }while(after<head)
+  return items
+}
 
 // Exercise server-side controls independently of the UI's own validation.
 async function authorization(page:Page,path:string,body:Body){
@@ -180,62 +203,130 @@ async function pick(page:Page,button:string,files:Parameters<import('playwright'
   assert.ok(chooser.isMultiple())
   await chooser.setFiles(files)
 }
-async function batch(page:Page,action:()=>Promise<void>,scope:Scope){
+async function transfer(page:Page,action:()=>Promise<void>,scope:Scope,mode:'write'|'delete'='write'){
+  const before=await list(page)
+  let approvals=0,parts=0
+  const starts:{provider:string,mode:string,count:number,bytes:number,transfer:string}[]=[]
+  const observe=(req:import('playwright').Request)=>{
+    const path=new URL(req.url()).pathname
+    if(path==='/api/auth/approve/verify')approvals++
+    if(path===startPath)starts.push(req.postDataJSON())
+    if(path===partPath)parts++
+  }
+  page.on('request',observe)
+  try{
+    const [response]=await Promise.all([page.waitForResponse(async response=>
+      new URL(response.url()).pathname===partPath&&(!response.ok()||(await response.json()).done)),action()])
+    assert.equal(response.status(),200,await response.text())
+    const ack=await response.json()
+    assert.equal(approvals,1,'one authorization for the entire selection, including retries')
+    assert.equal(starts.length,1)
+    const [start]=starts
+    assert.equal(start.provider,fingerprint(scope.publicKeyJwk))
+    assert.equal(start.mode,mode)
+    assert.equal(ack.transfer,start.transfer)
+    assert.equal(ack.cursor,start.count)
+    assert.equal(ack.head,before.head+start.count)
+    const items=await verifiedChanges(page,before.head,ack.head,scope,mode==='delete')
+    assert.equal(start.bytes,mode==='delete'?0:items.reduce((n,item)=>n+item.bytes,0))
+    // Only decode the upload body for small readback fixtures.
+    const raw:string[]=mode==='write'&&parts===1?response.request().postDataJSON().write:[]
+    const ids=items.map(item=>item.id)
+    if(raw.length)assert.deepEqual(raw.map(recordID),ids)
+    return {items,ids,raw,parts}
+  }finally{page.off('request',observe)}
+}
+
+async function deleteBatch(page:Page,scope:Scope){
   let approvals=0
   const observe=(req:import('playwright').Request)=>{
     if(new URL(req.url()).pathname==='/api/auth/approve/verify')approvals++
   }
   page.on('request',observe)
   try{
-    const [response]=await Promise.all([page.waitForResponse('**'+batchPath),action()])
+    const [response]=await Promise.all([page.waitForResponse('**'+batchPath),click(page,'Confirm delete')])
     assert.equal(response.status(),200)
-    assert.equal(approvals,1,'one authorization for the entire group')
+    assert.equal(approvals,1)
     const request=response.request().postDataJSON()
     const {items}=await response.json() as {items:RecordItem[]}
-    const writing=Array.isArray(request.write)
-    assert.deepEqual(Object.keys(request).sort(),['approvalId',writing?'write':'delete'])
-    const ids:string[]=writing?request.write.map((value:string)=>{
-      const bytes=Buffer.from(value,'base64url')
-      assert.ok(!secrets.some(s=>bytes.includes(s)),'plaintext in a storage request')
-      return recordID(value)
-    }):request.delete
-    assert.ok(ids.length>0)
-    assert.deepEqual(items.map(i=>i.id),ids)
+    assert.deepEqual(Object.keys(request).sort(),['approvalId','delete'])
+    assert.deepEqual(items.map(i=>i.id),request.delete)
     for(const item of items){
-      assert.equal(item.deleted,!writing)
+      assert.ok(item.deleted)
       await verifyReceipt(item,scope)
     }
     assert.equal((await post(page,batchPath,request)).status(),403,'consumed approvals cannot be replayed')
-    return {items,ids,request}
+    return items.map(i=>i.id)
   }finally{page.off('request',observe)}
+}
+
+// Deliver a real directory handle through Chromium's drag pipeline. The wallet
+// must enumerate all entries, including the second readEntries() page.
+async function dropFolder(page:Page,path:string){
+  const target=page.locator('.z-drive-drop')
+  await target.scrollIntoViewIfNeeded()
+  const bounds=await target.boundingBox()
+  assert.ok(bounds)
+  const x=bounds.x+bounds.width/2,y=bounds.y+bounds.height/2
+  // Detaching a second protocol session also removes Chromium's virtual
+  // authenticator. Keep the original session through the approval gesture.
+  const cdp=sessions.get(page)
+  assert.ok(cdp)
+  for(const type of ['dragEnter','dragOver','drop'] as const)
+    await cdp.send('Input.dispatchDragEvent',{type,x,y,data:{files:[path],items:[],dragOperationsMask:1}})
 }
 
 async function checkSelfHosted(page:Page,local:Snapshot){
   const {user:{id:account}}=await ok<{user:{id:string}}>(page,'/api/session')
   const scope={account,origin:new URL(page.url()).origin,publicKeyJwk:local.publicKeyJwk}
-  // Cross the hosted allowance with one file, including a one-byte final chunk.
-  const bytes=Buffer.alloc(Math.ceil(10*1024*1024/chunkBytes)*chunkBytes+1,0x31)
-  bytes.write(marker)
-  page.setDefaultTimeout(120000)
-  const uploaded=await batch(page,()=>field(page,'Choose files').setInputFiles({
-    name:largeName,mimeType:'application/octet-stream',buffer:bytes
-  }),scope)
-  await stored(page,largeName)
+  // Exceed the old per-file limit, the per-request byte and record limits
+  // and one manifest index page. Include a one-byte tail and unique chunks.
+  const bytes=Buffer.alloc(chunksPerPage*chunkBytes+1,0x31)
+  for(let i=0;i<chunksPerPage;i++)bytes.write(marker+'-'+i,i*chunkBytes)
+  const path=join(root,'drop',folder)
+  const name=folder+'/nested/'+largeName
+  await mkdir(join(path,'nested'),{recursive:true})
+  await writeFile(join(path,'nested',largeName),bytes)
+  const siblings=Array.from({length:128},(_,i)=>'sibling-'+i+'.txt')
+  for(const sibling of siblings)await writeFile(join(path,sibling),payload)
+  page.setDefaultTimeout(240000)
+  const uploaded=await transfer(page,async()=>{
+    await dropFolder(page,path)
+    await page.locator('.z-drive [role=status], .z-drive [role=alert]').first().waitFor({timeout:10000})
+    await page.waitForFunction(()=>document.querySelector('.z-drive [role=alert]')||
+      /Stored 129/.test(document.querySelector('.z-drive [role=status]')?.textContent??''),undefined,{timeout:180000})
+    assert.equal(await page.locator('.z-drive [role=alert]').count(),0)
+  },scope).catch(async error=>{
+    const summary=await page.locator('.z-drive').innerText()
+    throw Error(String(error)+' '+summary.slice(0,430))
+  })
+  assert.ok(uploaded.parts>1&&uploaded.items.length>256)
+  assert.equal(uploaded.items.filter(i=>i.prefix===chunkPrefix).length,chunksPerPage+1)
+  assert.equal(uploaded.items.filter(i=>i.prefix===indexPrefix).length,2)
+  const expected=[name,...siblings.map(s=>folder+'/'+s)]
+  await page.getByText('Stored '+expected.length+' files.',{exact:true}).waitFor()
+  const labels=await page.getByRole('checkbox',{name:/^Select /}).evaluateAll(rows=>rows.map(el=>el.getAttribute('aria-label')))
+  assert.deepEqual(labels.sort(),['Select all',...expected.map(s=>'Select '+s)].sort())
   const used=await list(page)
   assert.ok(used.usedBytes>bytes.length)
   assert.equal(used.quotaBytes,null)
-  await checkDownload(page,largeName,bytes)
-  await selection(page,largeName).check()
+  await page.reload()
+  await storage(page)
+  await stored(page,name)
+  await checkDownload(page,name,bytes)
+  await field(page,'Select all').check()
   await click(page,'Delete')
-  const removed=await batch(page,()=>click(page,'Confirm delete'),scope)
+  const removed=await transfer(page,()=>click(page,'Confirm delete'),scope,'delete')
+  assert.ok(removed.parts>1)
   assert.deepEqual(removed.ids.sort(),uploaded.ids.sort())
+  await page.getByText('Deleted '+expected.length+' items.',{exact:true}).waitFor()
   assert.equal((await list(page)).usedBytes,0)
 }
 
 async function checkDownload(page:Page,name:string,expected:Buffer){
   await selection(page,name).check()
   const [download]=await Promise.all([page.waitForEvent('download'),click(page,'Download')])
-  assert.equal(download.suggestedFilename(),name)
+  assert.equal(download.suggestedFilename(),name.split('/').at(-1))
   assert.ok((await readFile(await download.path())).equals(expected),'inexact plaintext download')
   await selection(page,name).uncheck()
 }
@@ -285,24 +376,43 @@ async function uploadFolder(page:Page,scope:Scope){
   for(const [path,bytes] of folderFiles)await writeFile(join(root,path),bytes)
   // Drop the first reply after the server commits, then exercise the wallet's
   // retry. It must preserve both record IDs and the original signed receipts.
-  let committed:RecordItem[]=[]
-  await page.route('**'+batchPath,async route=>{
+  const initial=await list(page)
+  let committed:Snapshot|undefined
+  await page.route('**'+partPath,async route=>{
     const body=route.request().postData()!
     assert.ok(!secrets.some(s=>body.includes(s)))
     const response=await route.fetch({maxRedirects:0})
     assert.equal(response.status(),200)
-    committed=(await response.json()).items
+    assert.ok((await response.json()).done)
+    committed=await list(page,initial.head)
+    assert.equal(committed.items.length,folderFiles.size)
     await route.abort()
   },{times:1})
-  await pick(page,'Add folder',join(root,folder))
-  await button(page,'Retry upload').waitFor()
-  assert.equal(committed.length,folderFiles.size)
-  const before=await list(page)
-  const result=await batch(page,()=>click(page,'Retry upload'),scope)
-  assert.deepEqual(result.items,committed)
-  assert.deepEqual(await list(page),before)
+  const result=await transfer(page,async()=>{
+    await pick(page,'Add folder',join(root,folder))
+    await click(page,'Retry upload')
+  },scope)
+  assert.equal(result.parts,2,'a lost final reply must retry the same part')
+  assert.deepEqual(await list(page,initial.head),committed)
   for(const name of folderFiles.keys())await stored(page,name)
   return result
+}
+
+async function checkHostedDenial(page:Page){
+  const before=await list(page)
+  let sent=false
+  const observe=(req:import('playwright').Request)=>{
+    if(new URL(req.url()).pathname===partPath)sent=true
+  }
+  page.on('request',observe)
+  try{
+    const [response]=await Promise.all([page.waitForResponse('**'+startPath),
+      pick(page,'Add files',[{name:largeName,mimeType:'application/octet-stream',buffer:Buffer.alloc(freeBytes+1)}])])
+    assert.equal(response.status(),413)
+    await page.getByRole('alert').filter({hasText:/storage|capacity|quota/i}).waitFor()
+    assert.equal(sent,false,'a rejected selection must send no ciphertext')
+    assert.deepEqual(await list(page),before)
+  }finally{page.off('request',observe)}
 }
 
 async function tamperDownload(page:Page,id:string){
@@ -355,13 +465,13 @@ try{
   const scope={account,origin:url,publicKeyJwk:empty.publicKeyJwk}
 
   await owner.getByRole('progressbar',{name:'Storage used'}).waitFor()
-  const written=await batch(owner,()=>pick(owner,'Add files',[
+  const written=await transfer(owner,()=>pick(owner,'Add files',[
     {name:filename,mimeType:'text/plain',buffer:input},
     {name:largeName,mimeType:'application/octet-stream',buffer:large}
   ]),scope)
   await stored(owner,filename)
   await stored(owner,largeName)
-  const raw:string[]=written.request.write
+  const raw=written.raw
   assert(raw.length>2,'larger than one record must be chunked')
   const initial=await list(owner)
   assert.equal(initial.items.length,raw.length)
@@ -410,13 +520,14 @@ try{
   assert.equal((await approved(other,batchPath,{delete:[id]})).status(),404)
   assert.equal((await post(owner,batchPath,{delete:[id]})).status(),403)
   assert.deepEqual(await list(owner),initial)
+  await checkHostedDenial(other)
 
   await owner.bringToFront()
   const nested=await uploadFolder(owner,scope)
   await click(owner,'New note')
   await field(owner,'Title').fill(title)
   await field(owner,'Note').fill(note)
-  const saved=await batch(owner,()=>click(owner,'Save note'),scope)
+  const saved=await transfer(owner,()=>click(owner,'Save note'),scope)
   await stored(owner,title)
 
   await click(owner,'Sign out')
@@ -446,9 +557,9 @@ try{
   await field(owner,'Select all').check()
   const before=await list(owner)
   await click(owner,'Delete')
-  const removed=await batch(owner,()=>click(owner,'Confirm delete'),scope)
+  const removed=await deleteBatch(owner,scope)
   const all=[...written.ids,...nested.ids,...saved.ids].sort()
-  assert.deepEqual([...removed.ids].sort(),all)
+  assert.deepEqual(removed.sort(),all)
   const changes=await list(owner,before.head)
   assert.equal(changes.usedBytes,0)
   assert.deepEqual(changes.items.map(i=>i.id).sort(),all)
@@ -457,7 +568,7 @@ try{
   assert.equal((await approved(owner,batchPath,{write:[inline]})).status(),409)
   await replicas(browser,owner,staticDir)
   assert.deepEqual(errors,[])
-  console.log('Verified passwordless encrypted file, folder and note batches, one approval per group, byte-exact downloads after reauthentication, receipts, tamper rejection, tenant isolation, atomic quota failures, deletion and fanout.')
+  console.log('Verified a single approval for a dropped 129-file folder with a 62.5 MiB + 1 byte nested file, one approval for multipart deletion, retry after a lost reply, passwordless notes, byte-exact recovery, signed receipts, tamper rejection, tenant isolation, hosted quota rejection and fanout.')
 }finally{
   try{await browser?.close()}
   finally{

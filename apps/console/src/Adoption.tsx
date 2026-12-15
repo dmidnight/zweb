@@ -126,7 +126,7 @@ function Transfer({state,send,navigate,book,user}:Props) {
         {live?<><p>Stage an authorized snapshot for a published process. All members can read the journal. Omit credentials and private payloads.</p>
           <label>Independently verified source key fingerprint<input disabled={busy} value={sourcePin} onChange={e=>{pin(e.target.value.trim());inspect(null)}} placeholder="sha256:…"/></label>
           <details><summary>Receive a sealed exit</summary><div className="stack">
-            <p>Give the sender your public code and confirm its fingerprint separately. Keep a wallet recovery kit to open the journal on another device.</p>
+            <p>Give the sender your public code and confirm its fingerprint separately. <a href="#/security">Link another device</a> to open your journal there.</p>
             {myCode?<><label>Your public recipient code<textarea readOnly rows={3} value={myCode.invite} onFocus={e=>e.target.select()}/></label>
               <code>{myCode.pin}</code><button className="btn" disabled={busy} onClick={()=>doAction(()=>navigator.clipboard.writeText(myCode.invite))}>Copy recipient code</button>
             </>:<button className="btn" disabled={busy} onClick={()=>doAction(async()=>{

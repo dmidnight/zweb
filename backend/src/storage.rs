@@ -15,6 +15,9 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+mod blobs;
+pub(crate) use blobs::Objects;
+
 const SCHEMA: &str = include_str!("../../db/migrations/001_realm.sql");
 const SELECT: &str = "SELECT snapshot FROM web5_realm WHERE slot=1";
 const SEED: &str = "INSERT INTO web5_realm(slot) VALUES(1) ON CONFLICT(slot) DO NOTHING";
@@ -35,22 +38,6 @@ fn private(path: &Path, directory: bool) -> Result<()> {
         (if directory { m.is_dir() } else { m.is_file() }) && m.mode() & 0o077 == 0,
         503,
         "Expected private storage permissions",
-    )
-}
-fn create_file(path: &Path, bytes: &[u8]) -> Result<()> {
-    let mut file = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(path)
-        .map_err(storage_error)?;
-    file.write_all(bytes)
-        .and_then(|_| file.sync_all())
-        .map_err(storage_error)?;
-    sync_dir(
-        path.parent()
-            .filter(|d| !d.as_os_str().is_empty())
-            .unwrap_or(Path::new(".")),
     )
 }
 fn sync_dir(path: &Path) -> Result<()> {
@@ -90,6 +77,9 @@ fn key(dir: &Path, external: &str, init: bool) -> Result<Secret> {
     Ok(bytes)
 }
 fn seal(secret: &Secret, record: &V) -> Result<Vec<u8>> {
+    seal_json(secret, AAD, record)
+}
+fn seal_json(secret: &Secret, aad: &[u8], record: &V) -> Result<Vec<u8>> {
     // v1 order is nonce || tag || ciphertext (not the conventional trailing tag).
     let mut data = serde_json::to_vec(record).map_err(storage_error)?;
     let mut nonce = [0u8; 12];
@@ -97,13 +87,13 @@ fn seal(secret: &Secret, record: &V) -> Result<Vec<u8>> {
     let mut out = nonce.to_vec();
     let cipher = Aes256Gcm::new_from_slice(&secret[..]).map_err(storage_error)?;
     let tag = cipher
-        .encrypt_in_place_detached(&Nonce::from(nonce), AAD, &mut data)
+        .encrypt_in_place_detached(&Nonce::from(nonce), aad, &mut data)
         .map_err(storage_error)?;
     out.extend_from_slice(&tag);
     out.extend_from_slice(&data);
     Ok(out)
 }
-fn unseal(secret: &Secret, bytes: &[u8]) -> Result<V> {
+fn unseal_json(secret: &Secret, aad: &[u8], bytes: &[u8]) -> Result<V> {
     if bytes.len() < 28 {
         return Err(bad_key(()));
     }
@@ -112,12 +102,15 @@ fn unseal(secret: &Secret, bytes: &[u8]) -> Result<V> {
     cipher
         .decrypt_in_place_detached(
             &Nonce::from(<[u8; 12]>::try_from(&bytes[..12]).map_err(bad_key)?),
-            AAD,
+            aad,
             &mut data,
             &Tag::from(<[u8; 16]>::try_from(&bytes[12..28]).map_err(bad_key)?),
         )
         .map_err(bad_key)?;
-    let record: V = serde_json::from_slice(&data).map_err(bad_key)?;
+    serde_json::from_slice(&data).map_err(bad_key)
+}
+fn unseal(secret: &Secret, bytes: &[u8]) -> Result<V> {
+    let record = unseal_json(secret, AAD, bytes)?;
     if record["version"] != 1 || !record["keys"].is_array() || record.get("state").is_none() {
         return Err(bad_key(()));
     }
@@ -140,11 +133,11 @@ impl Database {
     fn transaction<T>(
         &mut self,
         write: bool,
-        f: impl FnOnce(Option<Vec<u8>>) -> Result<(T, Option<Vec<u8>>)>,
+        f: impl FnOnce(Option<Vec<u8>>, &mut dyn blobs::Table) -> Result<(T, Option<Vec<u8>>)>,
     ) -> Result<T> {
         match self {
             Self::SQLite(db) => {
-                let tx = db
+                let mut tx = db
                     .transaction_with_behavior(if write {
                         TransactionBehavior::Immediate
                     } else {
@@ -156,7 +149,7 @@ impl Database {
                     .optional()
                     .map_err(storage_error)?;
                 let empty = row.is_none();
-                let (out, next) = f(row)?;
+                let (out, next) = f(row, &mut tx)?;
                 if let Some(bytes) = next {
                     if empty {
                         tx.execute(SEED, []).map_err(storage_error)?;
@@ -176,7 +169,17 @@ impl Database {
                 if conn.is_closed() {
                     **conn = pg_connect(url)?;
                 }
-                let mut tx = conn.transaction().map_err(storage_error)?;
+                // Readers must see an object referenced by their snapshot even
+                // if another service deletes it before the object lookup.
+                let mut tx = if write {
+                    conn.transaction()
+                } else {
+                    conn.build_transaction()
+                        .isolation_level(postgres::IsolationLevel::RepeatableRead)
+                        .read_only(true)
+                        .start()
+                }
+                .map_err(storage_error)?;
                 let first = write && tx.execute(SEED, &[]).map_err(storage_error)? == 1;
                 let sql = if write {
                     "SELECT snapshot FROM web5_realm WHERE slot=1 FOR UPDATE"
@@ -184,11 +187,12 @@ impl Database {
                     SELECT
                 };
                 let row = tx.query_one(sql, &[]).map_err(storage_error)?;
-                let (out, next) = f(if first {
+                let snapshot = if first {
                     None
                 } else {
                     Some(row.try_get(0).map_err(storage_error)?)
-                })?;
+                };
+                let (out, next) = f(snapshot, &mut tx)?;
                 if let Some(bytes) = next {
                     check(
                         tx.execute("UPDATE web5_realm SET snapshot=$1 WHERE slot=1", &[&bytes])
@@ -240,7 +244,10 @@ impl Store {
         } else {
             let mut conn = pg_connect(database_url)?;
             if conn
-                .query_one("SELECT to_regclass('web5_realm') IS NULL", &[])
+                .query_one(
+                    "SELECT to_regclass('web5_realm') IS NULL OR to_regclass('web5_dwn_object') IS NULL",
+                    &[],
+                )
                 .map_err(storage_error)?
                 .get::<_, bool>(0)
             {
@@ -251,7 +258,7 @@ impl Store {
                 conn: Box::new(conn),
             }
         };
-        let secret = db.transaction(true, |row| {
+        let secret = db.transaction(true, |row, _| {
             let secret = key(data_dir, store_key, row.is_none())?;
             let next = if let Some(bytes) = row {
                 unseal(&secret, &bytes)?;
@@ -267,15 +274,23 @@ impl Store {
         })
     }
     fn run<T>(&self, write: bool, f: impl FnOnce(&mut V) -> Result<(T, bool)>) -> Result<T> {
+        self.run_with_objects(write, |record, _| f(record))
+    }
+    fn run_with_objects<T>(
+        &self,
+        write: bool,
+        f: impl FnOnce(&mut V, &mut Objects<'_>) -> Result<(T, bool)>,
+    ) -> Result<T> {
         self.db
             .lock()
             .map_err(storage_error)?
-            .transaction(write, |row| {
+            .transaction(write, |row, table| {
                 let mut record = unseal(
                     &self.secret,
                     &row.ok_or_else(|| err(503, "Missing snapshot"))?,
                 )?;
-                let (out, changed) = f(&mut record)?;
+                let mut objects = Objects::new(table, &self.secret, write);
+                let (out, changed) = f(&mut record, &mut objects)?;
                 Ok((
                     out,
                     if changed {
@@ -290,10 +305,22 @@ impl Store {
         self.run(false, |rec| Ok((rec["state"].take(), false)))
     }
     pub fn update<T>(&self, f: impl FnOnce(&mut V) -> Result<T>) -> Result<T> {
-        self.run(true, |rec| {
-            let out = f(&mut rec["state"])?;
-            check(rec["state"].is_object(), 500, "Expected a JSON object")?;
-            Ok((out, true))
+        self.dwn_tx(true, |state, _| f(state))
+    }
+    /// Resolve or change object references in the same transaction as their
+    /// encrypted index. Returning an error rolls back every object change.
+    pub(crate) fn dwn_tx<T>(
+        &self,
+        write: bool,
+        f: impl FnOnce(&mut V, &mut Objects<'_>) -> Result<T>,
+    ) -> Result<T> {
+        self.run_with_objects(write, |rec, objects| {
+            let out = f(&mut rec["state"], objects)?;
+            if write {
+                check(rec["state"].is_object(), 500, "Expected a JSON object")?;
+                crate::dwn::sweep(&mut rec["state"], objects)?;
+            }
+            Ok((out, write))
         })
     }
     pub fn read_key(&self, name: &str) -> Result<V> {
@@ -341,75 +368,8 @@ impl Store {
     }
 }
 
-// Recovery deliberately bypasses Store::open. A missing source cannot be
-// provisioned accidentally, and only a brand new target is acceptable.
-fn read_source(data_dir: &Path, url: &str) -> Result<Vec<u8>> {
-    if url.is_empty() {
-        let path = data_dir.join("realm.sqlite");
-        private(&path, false)?;
-        let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(storage_error)?;
-        db.query_row(SELECT, [], |r| r.get(0))
-            .map_err(storage_error)
-    } else {
-        let mut client = pg_connect(url)?;
-        let mut tx = client
-            .build_transaction()
-            .read_only(true)
-            .start()
-            .map_err(storage_error)?;
-        let bytes = tx
-            .query_one(SELECT, &[])
-            .map_err(storage_error)?
-            .try_get(0)
-            .map_err(storage_error)?;
-        tx.commit().map_err(storage_error)?;
-        Ok(bytes)
-    }
-}
-fn install(dir: &str, url: &str, bytes: &[u8]) -> Result<()> {
-    require(dir.is_empty() != url.is_empty(), "Select one new target")?;
-    if url.is_empty() {
-        let dir = Path::new(dir);
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .create(dir)
-            .map_err(storage_error)?;
-        let path = dir.join("realm.sqlite");
-        create_file(&path, &[])?;
-        let mut db = Connection::open(path).map_err(storage_error)?;
-        db.execute_batch("PRAGMA synchronous=FULL")
-            .map_err(storage_error)?;
-        let tx = db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(storage_error)?;
-        tx.execute_batch(SCHEMA).map_err(storage_error)?;
-        tx.execute("INSERT INTO web5_realm VALUES(1,?)", [bytes])
-            .map_err(storage_error)?;
-        let saved: Vec<u8> = tx
-            .query_row(SELECT, [], |r| r.get(0))
-            .map_err(storage_error)?;
-        require(saved == bytes, "Restore readback failed")?;
-        tx.commit().map_err(storage_error)?;
-        sync_dir(dir)
-    } else {
-        let mut client = pg_connect(url)?;
-        let mut tx = client.transaction().map_err(storage_error)?;
-        tx.batch_execute(
-            "CREATE TABLE public.web5_realm(slot INTEGER PRIMARY KEY CHECK(slot=1),snapshot BYTEA)",
-        )
-        .map_err(storage_error)?;
-        tx.execute("INSERT INTO public.web5_realm VALUES (1,$1)", &[&bytes])
-            .map_err(storage_error)?;
-        let saved: Vec<u8> = tx
-            .query_one("SELECT snapshot FROM public.web5_realm WHERE slot=1", &[])
-            .map_err(storage_error)?
-            .try_get(0)
-            .map_err(storage_error)?;
-        require(saved == bytes, "Restore readback failed")?;
-        tx.commit().map_err(storage_error)
-    }
-}
+mod archive;
+
 fn uncertainty(state: &V) -> Vec<&'static str> {
     let mut reasons = vec![];
     if state["journalPending"]
@@ -482,21 +442,14 @@ fn recover_with(
         "Expected backup, inspect or restore",
     )?;
     let secret = key(data_dir, store_key, false)?;
-    let bytes = if action == "backup" {
-        read_source(data_dir, database_url)?
+    let mut archive = if action == "backup" {
+        archive::Archive::capture(file, data_dir, database_url, &secret)?
     } else {
-        private(file, false)?;
-        fs::read(file).map_err(storage_error)?
+        archive::Archive::inspect(file, &secret)?
     };
-    let mut record = unseal(&secret, &bytes)?;
-    let state = &mut record["state"];
-    require(
-        state["profile"] == "zweb.wallet/1",
-        "Wrong deployment profile",
-    )?;
-    let digest = format!("sha256:{}", hex::encode(sha256(&bytes)));
+    let state = &archive.record["state"];
     let mut blockers = uncertainty(state);
-    if action != "backup" && env("WEB5_CURRENT_SNAPSHOT") != digest {
+    if action != "backup" && env("WEB5_CURRENT_SNAPSHOT") != archive.digest {
         blockers.push("no matching independent current snapshot digest")
     }
     let count = arr(&state["organizations"]).len();
@@ -511,23 +464,15 @@ fn recover_with(
             blockers.push("latest witness unavailable or mismatched")
         }
     }
-    if action == "backup" {
-        create_file(file, &bytes)?
-    }
     if action == "restore" && blockers.is_empty() {
         require(
             env("WEB5_WRITER_FENCED") == "yes",
             "Fence writers and reconcile external state",
         )?;
-        if state["auth"].is_object() {
-            for k in ["sessions", "requests", "approvals", "limits"] {
-                state["auth"][k] = json!([])
-            }
-        }
-        install(
+        archive.install(
             &env("WEB5_RESTORE_DIR"),
             &env("WEB5_RESTORE_DATABASE_URL"),
-            &seal(&secret, &record)?,
+            &secret,
         )?;
     }
     let status = if !blockers.is_empty() {
@@ -539,7 +484,9 @@ fn recover_with(
             _ => "verified",
         }
     };
-    Ok(json!({"action":action,"digest":digest,"realms":count,"status":status,"blockers":blockers}))
+    Ok(
+        json!({"action":action,"digest":archive.digest,"realms":count,"status":status,"blockers":blockers}),
+    )
 }
 
 #[cfg(test)]
@@ -565,13 +512,31 @@ mod tests {
         // Created by the previous AES-GCM JavaScript writer with a fixture key.
         let bytes=hex::decode("82824425ec5f07adeeed29f2147c713386f9322b47bea0f5d03eda506d0e1a05ff2c9a0937f68e492f2795ac64b72b775f5fe5a9fc1311f3c4207f9b509e01c41683833acdb8c0697fb4b5198121a7b75e8b23a0d2b80a412a76f343ff955ff62c79cc494439d04610d36fdd20fab502cdfc71544047389fa175c1").unwrap();
         let dir = fixture();
-        let d = dir.path().join("old");
-        install(d.to_str().unwrap(), "", &bytes).unwrap();
-        let db = Store::open(&d, "", &"44".repeat(32)).unwrap();
+        let d = dir.path();
+        let path = d.join("realm.sqlite");
+        OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&path)
+            .unwrap();
+        let source = Connection::open(path).unwrap();
+        source
+            .execute_batch("CREATE TABLE web5_realm(slot INTEGER PRIMARY KEY, snapshot BYTEA)")
+            .unwrap();
+        source
+            .execute("INSERT INTO web5_realm VALUES(1,?)", [&bytes])
+            .unwrap();
+        let db = Store::open(d, "", &"44".repeat(32)).unwrap();
         assert_eq!(db.read().unwrap()["auth"]["users"][0]["name"], "Alice");
-        assert_eq!(read_source(&d, "").unwrap(), bytes);
-        assert!(Store::open(&d, "", "invalid").is_err());
-        assert!(Store::open(&d, "", &"23".repeat(32)).is_err());
+        assert_eq!(
+            source
+                .query_row(SELECT, [], |r| r.get::<_, Vec<u8>>(0))
+                .unwrap(),
+            bytes
+        );
+        assert!(Store::open(d, "", "invalid").is_err());
+        assert!(Store::open(d, "", &"23".repeat(32)).is_err());
         let mut corrupt = bytes;
         corrupt[20] ^= 1;
         assert!(unseal(&db.secret, &corrupt).is_err());
@@ -679,6 +644,16 @@ mod tests {
             })
         };
         let backup = run("backup", "", "").unwrap();
+        // No external records. Existing ciphertext and pins must be unchanged.
+        let source_bytes: Vec<u8> = Connection::open(d.path().join("realm.sqlite"))
+            .unwrap()
+            .query_row(SELECT, [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(fs::read(&file).unwrap(), source_bytes);
+        assert_eq!(
+            backup["digest"],
+            format!("sha256:{}", hex::encode(sha256(&source_bytes)))
+        );
         assert!(run("backup", "", "").is_err());
         assert_eq!(run("restore", "", "yes").unwrap()["status"], "quarantined");
         let pin = text(&backup["digest"]);

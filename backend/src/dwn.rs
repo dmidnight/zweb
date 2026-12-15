@@ -3,8 +3,14 @@
 use crate::{common::*, custody, lease};
 
 mod batch;
+mod objects;
+mod transfer;
+pub(crate) use transfer::sweep;
+mod transfer_wire;
+pub(crate) use objects::read_stored;
+pub(crate) use transfer_wire::{PART_PATH, decode_part};
 pub(crate) mod signature;
-pub(crate) use batch::{decode_batch, digest_batch, BATCH_PATH};
+pub(crate) use batch::{BATCH_PATH, decode_batch, digest_batch};
 
 pub(crate) const PURPOSE: &str = "dwn-ml-dsa-65";
 pub(crate) const READ_PATH: &str = "/api/dwn/read";
@@ -111,6 +117,8 @@ fn view(row: &V) -> V {
         .filter(|b| b.len() >= 8)
     {
         item["prefix"] = json!(b64(&raw[..8]));
+    } else if row["prefix"].is_string() {
+        item["prefix"] = row["prefix"].clone();
     }
     item
 }
@@ -151,9 +159,10 @@ fn list(db: &V, user: &str, input: &V, signer: &Signer, origin: &str) -> Result<
         "usedBytes":used(db,user),"quotaBytes":quota,"publicKeyJwk":signer.public}),
     )
 }
-pub(crate) fn read(db: &V, user: &str, input: &V) -> Result<V> {
+#[cfg(test)]
+fn read(db: &V, user: &str, input: &V) -> Result<V> {
     if input.get("ids").is_some() {
-        return batch::read_many(db, user, input);
+        return batch::read_many(db, user, input, read_item);
     }
     fields(input, &["id"])?;
     let id = object_id(&input["id"])?;
@@ -176,6 +185,13 @@ fn read_item(row: &V, id: &str) -> Result<V> {
     Ok(item)
 }
 
+// Only inline writes consume the bounded journal budget. Streamed objects
+// store their payloads and receipts in a separate table.
+fn inline_count(rows: &[V]) -> usize {
+    rows.iter()
+        .filter(|row| row.get("receiptRef").is_none())
+        .count()
+}
 fn capacity(db: &V, user: &str, size: i64, limit: Option<i64>) -> Result<()> {
     check(
         used(db, user)
@@ -185,7 +201,7 @@ fn capacity(db: &V, user: &str, size: i64, limit: Option<i64>) -> Result<()> {
         "Insufficient storage capacity. Renew the lease or remove records.",
     )?;
     check(
-        records(db, user).len() < MAX_IDS,
+        inline_count(records(db, user)) < MAX_IDS,
         409,
         "Storage record history limit reached.",
     )
@@ -302,6 +318,9 @@ fn bearer<'a>(db: &'a V, r: &Request) -> Result<&'a V> {
 }
 pub fn handle(r: &mut Request) -> Result<V> {
     let path = r.path.as_str();
+    if path.starts_with("/api/dwn/transfer/") {
+        return transfer::handle(r);
+    }
     if path == "/api/dwn/deliver" {
         check(
             r.header("cookie").is_empty(),
@@ -311,7 +330,7 @@ pub fn handle(r: &mut Request) -> Result<V> {
         bearer(&r.store.read()?, r)?;
         let (id, bytes) = opaque(&r.input)?;
         let signer = Signer::load(&r.store)?;
-        return r.store.update(|db| {
+        return r.store.dwn_tx(true, |db, objects| {
             let g = bearer(db, r)?;
             check(
                 g["id"] == id && g["bytes"] == bytes && g["publicKeyJwk"] == signer.public,
@@ -320,25 +339,29 @@ pub fn handle(r: &mut Request) -> Result<V> {
             )?;
             let user = text(&g["account"]).to_string();
             let approval = g["approval"].clone();
-            Commit {
-                user: &user,
-                origin: &r.origin,
-                signer: &signer,
-                quota: lease::quota(db, &user, &r.origin),
-            }
-            .change(
-                db,
-                &id,
-                Some((text(&r.input["ciphertext"]), bytes)),
-                approval,
-            )
+            objects::mutate(db, &user, objects, &r.input, |db| {
+                Commit {
+                    user: &user,
+                    origin: &r.origin,
+                    signer: &signer,
+                    quota: lease::quota(db, &user, &r.origin),
+                }
+                .change(
+                    db,
+                    &id,
+                    Some((text(&r.input["ciphertext"]), bytes)),
+                    approval,
+                )
+            })
         });
     }
     let user = text(&r.user["id"]);
     if path == "/api/dwn/list" {
-        let db = r.store.read()?;
-        r.check_user(&db)?;
-        return list(&db, user, &r.input, &Signer::load(&r.store)?, &r.origin);
+        let signer = Signer::load(&r.store)?;
+        return r.store.dwn_tx(false, |db, objects| {
+            r.check_user(db)?;
+            objects::list_stored(db, user, &r.input, &signer, &r.origin, objects)
+        });
     }
     check(
         matches!(
@@ -357,40 +380,42 @@ pub fn handle(r: &mut Request) -> Result<V> {
         .then(|| batch::prepare(&r.input))
         .transpose()?;
     let signer = Signer::load(&r.store)?;
-    r.store.update(|db| {
+    r.store.dwn_tx(true, |db, objects| {
         let approval = r.authorize(db)?;
-        let commit = Commit {
-            user,
-            origin: &r.origin,
-            signer: &signer,
-            quota: lease::quota(db, user, &r.origin),
-        };
-        if let Some(group) = group {
-            return batch::apply(&commit, db, group, approval);
-        }
-        match path {
-            "/api/dwn/write" => {
-                let (id, bytes) = opaque(&r.input)?;
-                commit.change(
-                    db,
-                    &id,
-                    Some((text(&r.input["ciphertext"]), bytes)),
-                    approval,
-                )
+        objects::mutate(db, user, objects, &r.input, |db| {
+            let commit = Commit {
+                user,
+                origin: &r.origin,
+                signer: &signer,
+                quota: lease::quota(db, user, &r.origin),
+            };
+            if let Some(group) = group {
+                return batch::apply(&commit, db, group, approval);
             }
-            "/api/dwn/grant" => grant(db, r, user, &signer, approval),
-            _ => {
-                fields(&r.input, &["id"])?;
-                let id = object_id(&r.input["id"])?;
-                if path == "/api/dwn/delete" {
-                    return commit.change(db, id, None, approval);
+            match path {
+                "/api/dwn/write" => {
+                    let (id, bytes) = opaque(&r.input)?;
+                    commit.change(
+                        db,
+                        &id,
+                        Some((text(&r.input["ciphertext"]), bytes)),
+                        approval,
+                    )
                 }
-                if let Some(a) = db["dwn"][user]["grants"].as_array_mut() {
-                    a.retain(|g| g["id"] != id)
+                "/api/dwn/grant" => grant(db, r, user, &signer, approval),
+                _ => {
+                    fields(&r.input, &["id"])?;
+                    let id = object_id(&r.input["id"])?;
+                    if path == "/api/dwn/delete" {
+                        return commit.change(db, id, None, approval);
+                    }
+                    if let Some(a) = db["dwn"][user]["grants"].as_array_mut() {
+                        a.retain(|g| g["id"] != id)
+                    }
+                    Ok(json!({"revoked":true}))
                 }
-                Ok(json!({"revoked":true}))
             }
-        }
+        })
     })
 }
 

@@ -1,7 +1,7 @@
 import {homedir} from 'node:os'
 import {dirname,join,resolve} from 'node:path'
 import {launchLocal} from '../../scripts/local.ts'
-import {browserPath,localOrigin,privateDirectory,windowArgs} from './window.ts'
+import {browserPath,checkWallet,hostedOrigin,localOrigin,privateDirectory,profileName,windowArgs} from './window.ts'
 
 async function main() {
   const check = process.argv.includes('--check')
@@ -10,23 +10,23 @@ async function main() {
   const app=dirname(process.execPath)
   const root=packaged?resolve(app,'../Resources'):resolve(import.meta.dir,'../..')
   const home=privateDirectory(resolve(process.env.WEB5_DESKTOP_HOME || join(homedir(),'Library','Application Support','Zweb Desktop')))
-  const server=await launchLocal({
+  // Only this explicit setting opts into a remote service. Never launch a
+  // replacement local wallet when a configured service cannot be reached.
+  const configured=process.env.ZWEB_DESKTOP_ORIGIN
+  const server=configured===undefined?await launchLocal({
     root,
     dataDir:join(home,'service'),
     ...(packaged ? {build:false,binary:join(app,'zweb-node')} : {}),
-  })
+  }):undefined
   try {
-    const origin=localOrigin(server.url)
-    const response=await fetch(origin+'/',{redirect:'error',signal:AbortSignal.timeout(5000)})
-    if (!response.ok || !response.headers.get('content-type')?.includes('text/html'))
-      throw Error('Wallet console failed to load.')
-    await response.body?.cancel()
+    const origin=server?localOrigin(server.url):hostedOrigin(configured??'')
+    await checkWallet(origin)
     if (check) {
       console.log('Desktop console is ready at '+origin)
       return
     }
-    const profile=privateDirectory(join(home,'profile-'+new URL(origin).port))
-    const window=Bun.spawn([browser,...windowArgs(origin,profile)],{
+    const profile=privateDirectory(join(home,profileName(origin)))
+    const window=Bun.spawn([browser,...windowArgs(origin,profile,configured)],{
       stdin:'ignore',stdout:'ignore',stderr:'ignore',
       env:{HOME:homedir(),LOGNAME:process.env.LOGNAME,USER:process.env.USER,PATH:'/usr/bin:/bin:/usr/sbin:/sbin',TMPDIR:process.env.TMPDIR},
     })
@@ -39,7 +39,7 @@ async function main() {
     process.once('SIGTERM',stop)
     process.once('SIGINT',stop)
     try {
-      const end=await Promise.race([window.exited.then(code=>({code})),...(server.owned ? [server.exited.then(()=>{throw Error('Local wallet service stopped.')})] : [])])
+      const end=await Promise.race([window.exited.then(code=>({code})),...(server?.owned ? [server.exited.then(()=>{throw Error('Local wallet service stopped.')})] : [])])
       if (end.code!==0 && window.signalCode===null) throw Error('Desktop browser could not open the wallet window.')
     } finally {
       process.off('SIGTERM',stop)
@@ -47,7 +47,7 @@ async function main() {
       stop()
       await window.exited
     }
-  } finally { await server.close() }
+  } finally { await server?.close() }
 }
 
 await main()

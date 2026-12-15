@@ -9,9 +9,10 @@ PORT=4198 docker compose -p zweb-pq-test up --build
 ```
 
 1. Open <http://localhost:4198/> and create a wallet. The browser creates a local ML-DSA-65 signer for the passkey and a separate random wallet storage key. Keep this origin and browser profile. Syncing a passkey alone cannot move the wallet.
-2. In **Passkeys**, set up [wallet recovery](wallet-recovery.md). Save the encrypted archive and store its three shares separately. Test with two shares and activate before losing the browser. The kit protects the keys. Back up the encrypted records too.
-3. In **Private storage**, select multiple files or a folder. The browser encrypts the names, paths and contents. Approve a batch with the passkey. Verify a download and inspect usage. The private loopback stack has [no lease cap](resource-leases.md). Batch and storage engine limits still apply.
-4. Test recovery in a second browser profile at the same address. Confirm the replacement passkey, open the files and activate a fresh kit. Account replacement removes the previous passkeys and sessions.
+2. Open a second browser profile at the same address. On the first profile choose **Passkeys → Set up another device**. On the second choose **Link this device**. Complete the [comparison and approval](wallet-recovery.md#link-another-device). Verify the same wallet ID and distinct enrollment fingerprints.
+3. In **Private storage**, drag in a folder with nested paths and a file larger than 32 MiB. The wallet encrypts names, paths and contents locally. Approve the whole selection once. Check that the files appear together, compare a download with the original and inspect usage. The private loopback stack has [no lease cap](resource-leases.md).
+4. Sign out of each profile and sign back in independently. Confirm both can open the same files. Remove a passkey from one profile using the other. Check both sessions end and the removed credential can no longer sign in.
+5. To test the separate [optional recovery kit](wallet-recovery.md#prepare-a-kit), prepare and activate it with the remaining passkey. Use the archive and two distinct shares to replace all passkeys in a fresh profile. Verify file access and revocation of the previous sessions. Back up encrypted records separately.
 
 ## Test a solo controller
 
@@ -28,7 +29,7 @@ ZWEB_REQUIRE_WITNESSES=1 PORT=4199 docker compose -p zweb-witness-test up --buil
 1. Create a wallet at <http://localhost:4199/>. The server blocks ordinary approvals and account recovery until the group is connected.
 2. Follow the [offline ceremony](../crates/authority/operator.md) on separately protected hosts. Use private encrypted directories outside the repository. The software signer writes **unencrypted seeds**. Keep controllers, successors, recovery holders and witnesses under separate control.
 3. Under **Passkeys → Offline co-approval**, select **Connect a signing group**. Compare the `did:zwebpq` identifier, network, epoch and head against an independent checkpoint. Download the exact intent. Verify the audience, account, action and expected digest independently before signing. Return only public proofs. Never upload a key file.
-4. Prepare the account recovery kit. A bound wallet needs the controller quorum for approvals and replacement. Simultaneous loss of the passkey and signing authority also requires a witnessed recovery event and replacement quorum. Advance one event at a time and keep independent checkpoints outside the server backup.
+4. Link another device. Prepare an optional account recovery kit if you want to test total device loss. A bound wallet needs the controller quorum for approvals and replacement. Simultaneous loss of the passkeys and signing authority also requires a witnessed recovery event and replacement quorum. Advance one event at a time and keep independent checkpoints outside the server backup.
 5. Publish the public history only if needed. Both lookup routes carry the same history. A signed locator lasts ten minutes. Refresh requires a new signature. Withdrawal cannot erase existing copies. An initial lookup cannot prove that no newer history exists.
 
 ## Reproduce the checks
@@ -52,7 +53,7 @@ See [device signing](../crates/device-signature/README.md) for the WebAssembly r
 | Wallet | [Browser drill](../scripts/pq-wallet.ts) exercises enrollment, replacement, replay rejection and simultaneous loss | Virtual WebAuthn cannot qualify physical device loss or software delivery. |
 | Governance | [Journal checks](../apps/api/JOURNAL.md) verify service seals. The [archive verifier](../crates/authority/governance.md) replays versioned rules and witness handoff | Coverage is limited to the declared rules and evaluator. |
 | Discovery | [Kademlia service](../crates/discovery/) checks histories, withdrawal, pins and fork quarantine | Independent routing, ongoing publication and metadata privacy need separate evidence. |
-| Storage | [KEM tests](../crates/kem/README.md) and [DWN round trip](../scripts/pq-dwn.ts) exercise sealed records and offline recovery after provider loss | A sealed DWN package is capped at 512 KiB. The private drive has separate [batch limits](dwn.md). |
+| Storage | [KEM tests](../crates/kem/README.md) and [DWN round trip](../scripts/pq-dwn.ts) exercise sealed records and offline recovery after provider loss | A sealed DWN package is capped at 512 KiB. The private drive can [split large files across requests](dwn.md#folder-transfers). |
 | Credentials | [Federation](../apps/api/FEDERATION.md) checks signed and sealed messages. The [issuer and verifier](../crates/authority/credentials.md) exercise one-time age facts, suspension and reissue | Issuers can correlate use. The post-quantum private predicate path remains unavailable. |
 | Agents | [Handoff verifier](../crates/authority/agents.md) binds grants, worker, inputs, artifacts and encrypted delivery | The host supplies the wallet snapshot, presence check and independent checkpoint. |
 | Payments | The [consent journal](../crates/authority/payments.md) checks renewal caps and revocation. [Provider disbursement](disbursement.md) checks officer approvals and observer signatures | Tests use a fixture wallet. Separate approval custody and the external Zcash payment rail need independent evaluation. |

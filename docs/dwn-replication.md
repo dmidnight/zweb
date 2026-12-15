@@ -4,7 +4,7 @@ Use [the replication SDK](../packages/dwn/replication.ts) in a trusted client wi
 
 1. Obtain each provider's signing key from an independently authenticated channel. Match the fingerprint against the configured pin. Supply the matching public key, canonical HTTPS origin and local owner account in each `Reader`. Implement `read(id, signal)` with that provider's own session and the JSON response from `POST /api/dwn/read`. Disable redirects, bound response sizes, honor cancellation and never share cookies between providers. The drill uses isolated browser contexts for this reason.
 2. Choose a read threshold before an outage. Call `recoverReplicas(id, readers, required)`. Each counted response must have a valid ML-DSA-65 signature from its own provider over the exact account, origin, byte count and immutable ID. The SDK recalculates the digest of the downloaded ciphertext and excludes unreadable, substituted and deleted objects.
-3. For an intended copy, sign in to a new provider and approve `POST /api/dwn/grant` with the same immutable ID and ciphertext length. Give the resulting grant and the separately pinned target reader to `migrateReplicas`. Repeat for every encrypted chunk and the encrypted manifest. Grants are sensitive. Keep them in memory, outside logs and command arguments.
+3. For an intended copy, sign in to a new provider and approve `POST /api/dwn/grant` with the same immutable ID and ciphertext length. Give the resulting grant and the separately pinned target reader to `migrateReplicas`. Repeat for every encrypted chunk, index page and manifest. Grants are sensitive. Keep them in memory, outside logs and command arguments.
 4. Inspect the returned `met`, `failed`, `unavailable` and `receipts`. A confirmed destination needs both an authenticated delivery acknowledgment and a session read returning the matching version and ciphertext. Reissue expired grants and retry the same object. A partial failure may have left valid copies on some nodes. No source is removed. Before retiring a provider, recheck the required count against your inventory, exercise independent restore and obtain a separate explicit deletion approval.
 
 ```ts
@@ -17,13 +17,13 @@ for (const {id, approvedDestinations} of fileRecords) {
   if (!result.met) throw Error('Keep all existing replicas and review failures.')
 }
 const read = async (id: string) => (await recoverReplicas(id, newReaders, 2)).ciphertext
-const manifest = await openManifest(walletKey, originalAccountId, manifestId, await read(manifestId))
+const manifest = await openManifest(walletKey, originalAccountId, manifestId, await read(manifestId), read)
 const file = await openFile(walletKey, originalAccountId, manifest, read)
 ```
 
 The unlocked wallet supplies the non-extractable AES-256-GCM key. Keep the original wallet account ID with the recovery inventory. A destination provider may use a different account ID for its own receipts. The encrypted file remains bound to the original ID.
 
-Approval applies to one explicitly selected live object. Do not use this as an automatic mirroring loop. A local tombstone does not propagate across providers. Immutable signed receipts do not prove freshness against a malicious operator replaying old state. Exclude retired IDs from the owner inventory before initiating deletion. Replicas of identical ciphertext are correlatable.
+Each delivery grant applies to one explicitly selected live object. A [folder approval](dwn.md#folder-transfers) at your own node gives other providers no authority. Do not use this as an automatic mirroring loop. A local tombstone does not propagate across providers. Immutable signed receipts do not prove freshness against a malicious operator replaying old state. Exclude retired IDs from the owner inventory before initiating deletion. Replicas of identical ciphertext are correlatable.
 
 ## Local acceptance
 

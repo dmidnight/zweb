@@ -189,7 +189,7 @@ export default function Identity({user}:{user:{id:string}}){
       </>}
       <section className="card stack">
         <h2><ShieldCheck size={19}/> Other wallet keys</h2>
-        <p><a href="#/security">Passkeys</a> confirm your presence. This browser’s wallet key signs changes. Save a recovery kit before clearing browser data.</p>
+        <p>Passkeys confirm your presence. This browser’s wallet key signs changes. <a href="#/security">Link a second device</a> before clearing browser data.</p>
         <p><a href="#/federation">Exchange</a> uses separate keys. A did:jwk embeds its public key, so replacing that key changes the identifier. Rotating your wallet DID key leaves exchange keys and existing credentials unchanged.</p>
       </section>
     </>}

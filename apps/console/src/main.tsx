@@ -112,7 +112,7 @@ function Home({user,items,open,created,navigate}:HomeProps){
    <button className="card" onClick={()=>navigate('storage')}><HardDrive/><span><b>Private storage</b><small>Manage your encrypted files</small></span><ChevronRight/></button>
    <button className="card" onClick={()=>navigate('network')}><Network/><span><b>Discovery</b><small>Resolve a public DID through peers</small></span><ChevronRight/></button>
    <button className="card" onClick={()=>navigate('credentials')}><CreditCard/><span><b>Credentials</b><small>Request, verify and export credentials</small></span><ChevronRight/></button>
-   <button className="card" onClick={()=>navigate('security')}><KeyRound/><span><b>{user.passkeys} passkey{user.passkeys>1?'s':''}</b><small>{user.passkeys===1?'Add a backup before losing access':'Manage account access'}</small></span><ChevronRight/></button>
+   <button className={'card'+(user.passkeys===1?' wl-suggest':'')} onClick={()=>navigate('security')}><KeyRound/><span><b>{user.passkeys===1?'Set up another device':user.passkeys+' passkeys'}</b><small>{user.passkeys===1?'Link another browser or app':'Manage passkeys and devices'}</small></span><ChevronRight/></button>
   </div>
   <section className="card hub-orgs">
    <div className="page-head"><h2>Organizations</h2><div className="row"><button className="btn" onClick={()=>choose('join')}>Join with code</button><button className="btn" onClick={()=>navigate('founding')}>Found together</button><button className="btn primary" onClick={()=>choose('create')}><Plus size={16}/>New organization</button></div></div>
@@ -166,11 +166,17 @@ function Shell(){
    addEventListener('hashchange',change);addEventListener('pageshow',restore)
    return ()=>{removeEventListener('hashchange',change);removeEventListener('pageshow',restore)}
  },[])
- async function authenticate(kind:string,name?:string){
-   await ceremony(kind,{name});localStorage.setItem('web5.session.changed',crypto.randomUUID());navigate('home');await init()
+ async function signedIn(){
+   localStorage.setItem('web5.session.changed',crypto.randomUUID())
+   navigate('home')
+   await init()
+ }
+ async function authenticate(kind:string,name?:string,attachment?:AuthenticatorAttachment){
+   await ceremony(kind,{name},attachment)
+   await signedIn()
  }
  if(!account)return <main className="w5-body">{error||'Opening wallet…'} {error&&<button className="btn" onClick={()=>location.reload()}>Retry</button>}</main>
- if(!user)return <Welcome enroll={(name:string)=>authenticate('register',name)} login={()=>authenticate('login')}/>
+ if(!user)return <Welcome enroll={(name,attachment)=>authenticate('register',name,attachment)} login={()=>authenticate('login')} signedIn={signedIn}/>
  async function logout(){await api('/api/auth/logout');bind('');localStorage.setItem('web5.session.changed',crypto.randomUUID());location.replace('/')}
  async function refresh(){
    const at=epoch.current

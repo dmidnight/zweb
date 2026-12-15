@@ -1,6 +1,24 @@
-# Passkey loss and recovery authority
+# Linking devices and recovering wallet access
 
-Enroll a [wallet recovery kit](wallet-recovery.md) before losing your device. Keep the encrypted archive and all three shares in separate secure places. The original service must still hold your account. With the archive and two different shares, a signed-out user can replace all previous passkeys after completing any required witnessed approvals. Prior membership stays attached to the account. Recovery cannot rotate an independent DID, appoint an officer, recall completed actions or move external funds.
+[Link another device](wallet-recovery.md#link-another-device) while you can approve its enrollment. Each device keeps its own passkey and ML-DSA-65 signer. Both can access the wallet and the same encrypted files. The optional [wallet recovery kit](wallet-recovery.md#prepare-a-kit) provides a separate path if every device is lost. Both paths require the original service to retain the account.
+
+## Device linking
+
+The [wallet](../apps/console/src/device-link.ts) and [service](../backend/src/auth/link.rs) use JSON POST under `/api/auth/link/` at one exact origin. The service can see the enrolled credentials, account and timing. The [client protocol](../apps/console/src/link-crypto.ts) keeps the link code, private device keys and unwrapped storage key out of the requests.
+
+1. A signed-in device generates a 32-byte random link code and sends a channel identifier derived from it and the origin to `options`. The offer binds the account, relying party, request ID, registration challenge, separate confirmation challenge and five-minute expiry. The receiving device derives the same channel locally and calls `fetch`.
+2. The receiving device generates a fresh ML-DSA-65 signer and ephemeral ML-KEM-768 recipient. It creates a discoverable passkey with user verification and proves possession with the separate confirmation assertion. The passkey’s user handle is the unpadded base64url SHA-256 digest of the canonical UTF-8 JSON array `["zweb.link.handle/1",account,devicePublicKey]`. The wallet ID stays the same.
+3. The receiving device signs `["zweb.device/1",origin,"link",requestId,challenge,response,devicePublicKey,recipient]`. It sends the registration, device proof, confirmation assertion and recipient public key through `submit` in an authenticated AES-256-GCM message. The signed-in device retrieves it through `review`. The eight-digit comparison number binds the code, origin, offer and complete enrollment packet using HMAC-SHA-384. The owner reads it from the receiving device and enters it on the signed-in device.
+4. The signed-in device encrypts the storage key and any saved storage provider fingerprint to the new recipient using ML-KEM-768, HKDF-SHA-384 and AES-256-GCM. A fresh wallet approval covers the exact `verify` command, including the enrollment packet and encrypted reply. Witness requirements still apply. The service verifies the device proofs and commits the new credential and encrypted reply together. The original session stays active.
+5. The receiving device retrieves the encrypted reply through `result`, decrypts it locally and saves its protected keys. It must still sign in using the newly enrolled credential and signer. Only the new authenticated session can `finish` the link. A pending link can be cancelled before approval. After approval, [remove the passkey](wallet-recovery.md#if-a-device-is-lost) to revoke access. Revocation cannot erase a copied storage key.
+
+Only one pending link per source session is allowed. A new request replaces the previous pending one. Signing out of the source cancels an unapproved request. An approved reply remains available for retries until completion or expiry, subject to revocation and the same witnessed authority. The account supports up to ten passkeys, including additional credentials in existing profiles.
+
+During sign-in, a profile with one known credential and handle can identify them before requesting an assertion. The service binds both to the ticket and checks the stored pair and device signature. A contradictory handle fails. For [WebAuthn assertions](https://www.w3.org/TR/webauthn-3/#sctn-verifying-assertion) with no preselected credential, sign-in always requires a matching user handle. The browser also checks that the selected credential has a local signing key.
+
+## Optional recovery authority
+
+Keep the encrypted archive and all three shares in separate secure places. With the archive and two different shares, a signed-out user can replace all previous passkeys after completing any required witnessed approvals. Prior membership stays attached to the account. Recovery cannot rotate an independent DID, appoint an officer, recall completed actions or move external funds.
 
 ## Key derivation and protocol
 
@@ -14,6 +32,6 @@ The [browser adapter](../apps/console/src/account-recovery.ts) signs canonical J
 4. `/api/auth/recover/verify` consumes the request before checking signatures. The committing transaction checks the authority and revision again, invalidates prior account-bound requests, sessions and unspent approvals, replaces credentials, consumes the authority, and opens a fresh session. Replaying the old request or activating a previously used authority fails.
 5. The browser checks the returned account ID before restoring storage. If a response is lost, sign in with the new passkey on the same browser. Authenticated recovery status includes the current authority fingerprint, if enabled, and the fingerprint of the last successfully consumed authority, if any. A matching kit can restore missing local storage access. Neither fingerprint is accepted as a login proof.
 
-Keep a fresh kit after recovery. Review delegated authority and external grants after losing a device. A malicious service can replace browser code or modify its own login state. Use reviewed clients, independently protect the deployment, and enforce [snapshot freshness](recovery.md) during restoration. Restoring stale authentication state can reactivate a revoked authority.
+Link another device after recovery. If you rely on the optional kit, activate a new one. Review delegated authority and external grants after losing a device. A malicious service can replace browser code or modify its own login state. Use reviewed clients, independently protect the deployment, and enforce [snapshot freshness](recovery.md) during restoration. Restoring stale authentication state can reactivate a revoked authority.
 
 Run `cargo +1.96.0 test --locked --manifest-path backend/Cargo.toml auth::tests` for protocol checks. Verify both replacement prompts with the target physical authenticator and browser before relying on this path.

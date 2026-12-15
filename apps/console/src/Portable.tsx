@@ -148,7 +148,7 @@ function Active({item,start}:{item:Item,start:(m:Mode)=>void}){
         <button className="btn" onClick={()=>start('mirror')}>{published?'Stop publishing':'Publish mirror'}</button>
       </div>
       {published&&<Announcement did={did} head={head}/>}
-      <p>Share the public history for offline verification. Rotation requires two separate shares from the latest recovery kit. Your <a href="#/security">wallet recovery kit</a> restores the file key, but it cannot replace DID shares. Save a fresh DID backup and three shares after each rotation.</p>
+      <p>Share the public history for offline verification. <a href="#/security">Linked devices</a> share access to your wallet files. DID rotation still requires two separate shares from the latest DID backup. Save a fresh backup and three shares after each rotation.</p>
     </section>
     <Document bundle={bundle}/>
   </>

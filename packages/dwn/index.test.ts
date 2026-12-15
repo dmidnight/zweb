@@ -1,6 +1,18 @@
 import {fixtureSigner} from '../../scripts/fixture-signature.ts'
+import {createHash} from 'node:crypto'
 import {test,expect} from 'bun:test'
 import {deliveryProvider,fanout,recordID,verifyReceipt,type Provider,type RecordItem} from './index.ts'
+
+test('ciphertext IDs hash exactly the decoded bytes and require canonical unpadded base64url',()=>{
+ for(const n of [48,49,50,524288]){
+  const raw=Buffer.alloc(n,0xfb)
+  const canonical=raw.toString('base64url')
+  expect(recordID(canonical)).toBe('sha256:'+createHash('sha256').update(raw).digest('hex'))
+  for(const bad of [canonical+'=',canonical+'\n',raw.toString('base64')])expect(()=>recordID(bad)).toThrow()
+ }
+ // Nonzero padding bits encode the same bytes as AA and AAA.
+ for(const bad of ['', 'A', 'AB', 'AAB',Buffer.alloc(524289).toString('base64url')])expect(()=>recordID(bad)).toThrow()
+})
 
 async function provider(origin:string):Promise<Provider>{
  const signer=fixtureSigner()

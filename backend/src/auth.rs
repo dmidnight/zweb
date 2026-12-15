@@ -1,5 +1,6 @@
 // A passkey supplies local user verification. Each credential also requires
 // proof of control of its pinned ML-DSA-65 key for the exact ceremony.
+mod link;
 mod witnessed;
 use crate::common::*;
 use ciborium::Value as Cbor;
@@ -117,7 +118,12 @@ pub(crate) fn verify_device_receipt(proof: &V) -> Result<()> {
     )?;
     let assertion = &proof["assertion"];
     let handle = &assertion["response"]["userHandle"];
-    ensure(handle.is_null() || handle == "" || *handle == proof["userId"])?;
+    ensure(
+        handle.is_null()
+            || handle == ""
+            || *handle == proof["userId"]
+            || *handle == link::user_handle(&proof["userId"], &proof["devicePublicKey"]),
+    )?;
     let auth = encoded(&assertion["response"]["authenticatorData"])?;
     let flags = auth.get(32).ok_or_else(denied)?;
     let credential_key = json!({
@@ -185,7 +191,7 @@ fn cookie(r: &mut Request, value: &str) -> Result<()> {
         ),
     )
 }
-fn session_key(r: &Request) -> String {
+pub(crate) fn session_key(r: &Request) -> String {
     let key = cookie_name(r) + "=";
     r.header("cookie")
         .split(';')
@@ -244,7 +250,7 @@ fn clean(db: &mut V) {
     if db["auth"].is_null() {
         db["auth"] = json!({"users":[]});
     }
-    for k in ["sessions", "approvals", "requests", "limits"] {
+    for k in ["sessions", "approvals", "requests", "limits", "links"] {
         let a = &mut db["auth"][k];
         if let Some(items) = a.as_array_mut() {
             items.retain(active)
@@ -254,6 +260,11 @@ fn clean(db: &mut V) {
     }
 }
 fn revoke(a: &mut V, key: &str) {
+    // An approved, encrypted result remains available for a lost response
+    // until expiry. Logout must terminate every pending enrollment.
+    if let Some(links) = a["links"].as_array_mut() {
+        links.retain(|v| v["session"] != key || v["box"].is_string());
+    }
     for (k, field) in [
         ("sessions", "hash"),
         ("approvals", "session"),
@@ -370,6 +381,9 @@ fn remove(db: &mut V, r: &Request) -> Result<()> {
     Ok(())
 }
 fn revoke_user(a: &mut V, id: &V) {
+    if let Some(links) = a["links"].as_array_mut() {
+        links.retain(|v| &v["userId"] != id);
+    }
     for key in ["sessions", "requests", "approvals"] {
         a[key].as_array_mut().unwrap().retain(|v| {
             if key == "approvals" {
@@ -456,6 +470,19 @@ fn authorize_rebind(db: &V, r: &Request, ticket: &V) -> Result<()> {
     verify_wallet_proof(&user["recovery"]["key"], &message, &r.input["signature"])
 }
 
+fn creation_options(ticket: &V, rp: &str) -> V {
+    json!({
+        "rp":{"id":rp,"name":"Zweb"},
+        "user":{
+            "name":format!("{} · {}",text(&ticket["name"]),text(&ticket["userId"]).chars().take(8).collect::<String>()),
+            "displayName":ticket["name"],"id":ticket["userId"]
+        },
+        "pubKeyCredParams":[{"type":"public-key","alg":-7},{"type":"public-key","alg":-257},{"type":"public-key","alg":-8}],
+        "challenge":ticket["challenge"],"timeout":120000,"attestation":"none",
+        "authenticatorSelection":{"residentKey":"required","requireResidentKey":true,"userVerification":"required"}
+    })
+}
+
 fn options(r: &Request, kind: &str, rp: &str) -> Result<V> {
     let nonce = token(32);
     let mut ticket = json!({"id":token(32),"kind":kind,"origin":r.origin,"nonce":nonce,"challenge":nonce,"expires":millis()+180000});
@@ -503,7 +530,22 @@ fn options(r: &Request, kind: &str, rp: &str) -> Result<V> {
                 .iter()
                 .map(|c| json!({"id":c["id"],"type":"public-key"}))
                 .collect();
-        } else if kind != "login" {
+        } else if kind == "login" {
+            // A local profile may already know its passkey. Bind both IDs
+            // before the ceremony, without revealing whether either exists.
+            if r.input.get("credentialId").is_some() || r.input.get("userHandle").is_some() {
+                let id = &r.input["credentialId"];
+                let handle = &r.input["userHandle"];
+                ensure(encoded(id)?.len() <= 1023 && encoded(handle)?.len() == 32)?;
+                ticket["credentialId"] = id.clone();
+                ticket["userHandle"] = handle.clone();
+                ticket["challenge"] = json!(b64(&sha256(
+                    canonical(&json!(["zweb.login.target/1", r.origin, nonce, id, handle]))
+                        .as_bytes()
+                )));
+                descriptors.push(json!({"id":id,"type":"public-key"}));
+            }
+        } else {
             let user = member(db, r)?;
             ticket["userId"] = user["id"].clone();
             ticket["name"] = user["name"].clone();
@@ -548,10 +590,9 @@ fn options(r: &Request, kind: &str, rp: &str) -> Result<V> {
         Ok(())
     })?;
     let opts = if matches!(kind, "register" | "add" | "recover") {
-        json!({"rp":{"id":rp,"name":"Zweb"},"user":{"name":format!("{} · {}",text(&ticket["name"]),text(&ticket["userId"]).chars().take(8).collect::<String>()),"displayName":ticket["name"],"id":ticket["userId"]},
- "pubKeyCredParams":[{"type":"public-key","alg":-7},{"type":"public-key","alg":-257},{"type":"public-key","alg":-8}],
- "challenge":ticket["challenge"],"timeout":120000,"attestation":"none","excludeCredentials":descriptors,
- "authenticatorSelection":{"residentKey":"required","requireResidentKey":true,"userVerification":"required"}})
+        let mut create = creation_options(&ticket, rp);
+        create["excludeCredentials"] = V::Array(descriptors);
+        create
     } else {
         json!({"rpId":rp,"challenge":ticket["challenge"],"timeout":120000,"allowCredentials":descriptors,"userVerification":"required"})
     };
@@ -775,7 +816,15 @@ fn verify(r: &mut Request, kind: &str, rp: &str) -> Result<V> {
         ensure(user_id.is_null() || user_id == user["id"])?;
         user_id = user["id"].clone();
         let handle = &data["userHandle"];
-        ensure(handle == &user_id || (kind == "approve" && (handle.is_null() || handle == "")))?;
+        let expected = cred.get("userHandle").unwrap_or(&user_id);
+        let targeted = kind == "login" && ticket["credentialId"].is_string();
+        if targeted {
+            ensure(ticket["credentialId"] == response["id"] && &ticket["userHandle"] == expected)?;
+        }
+        ensure(
+            handle == expected
+                || ((kind == "approve" || targeted) && (handle.is_null() || handle == "")),
+        )?;
         check(
             cred["devicePublicKey"].is_string(),
             403,
@@ -904,7 +953,7 @@ fn verify(r: &mut Request, kind: &str, rp: &str) -> Result<V> {
             revoke(a, &session_key(r));
             push(
                 &mut a["sessions"],
-                json!({"hash":digest(&secret),"userId":user_id,"expires":millis()+TTL*1000,"profile":DEVICE_PROFILE}),
+                json!({"hash":digest(&secret),"userId":user_id,"credentialId":verified["id"],"expires":millis()+TTL*1000,"profile":DEVICE_PROFILE}),
             );
             Ok(result)
         }
@@ -925,6 +974,7 @@ pub fn handle(r: &mut Request) -> Result<V> {
     )?;
     let path = r.path.clone();
     match path.strip_prefix("/api/auth/").unwrap_or("") {
+        action if action.starts_with("link/") => link::handle(r, &action["link/".len()..], rp),
         // Issue the same random challenge before looking up any account. The
         // start proof cannot be reused to enumerate devices or request options.
         "recover/start" => r.store.update(|db| {
@@ -1566,5 +1616,243 @@ pub(crate) mod tests {
         );
         assert_eq!(recovery_status(user)["enabled"], false);
         assert!(!db.to_string().contains(&b64(&[12; 32])));
+    }
+
+    mod linking {
+        use super::*;
+        use ml_kem::{KeyExport, Seed, ml_kem_768::DecapsulationKey};
+
+        fn call(r: &mut Request, action: &str, body: &V) -> Result<V> {
+            r.path = format!("/api/auth/link/{action}");
+            r.input = body.clone();
+            r.response_headers.clear();
+            let result = handle(r);
+            assert!(r.response_headers.get("set-cookie").is_none());
+            result
+        }
+
+        fn approve(r: &mut Request, signer: &SigningKey, mut body: V) -> Result<V> {
+            let digest = hash(&json!(["web5.command.v1", "/api/auth/link/verify", body]));
+            body["approvalId"] =
+                ceremony(r, signer, "approve", json!({"digest":digest}))?["approvalId"].clone();
+            Ok(body)
+        }
+
+        fn recipient(seed: u8) -> String {
+            let sk = DecapsulationKey::from_seed(Seed::try_from(&[seed; 64][..]).unwrap());
+            b64(&sk.encapsulation_key().to_bytes())
+        }
+
+        fn packet(r: &Request, offer: &V, key: &SigningKey) -> V {
+            let device = device_key(key);
+            let public = public_key(&device);
+            let recipient = recipient(1);
+            let challenge = &offer["options"]["challenge"];
+            let response = assertion_at(key, true, 5, 0, text(challenge));
+            let mut assertion = assertion_at(key, false, 5, 0, text(&offer["confirmation"]));
+            assertion["response"]["userHandle"] =
+                json!(link::user_handle(&offer["options"]["user"]["id"], &public));
+            let proof = sign_message(
+                &device,
+                &json!([
+                    "zweb.device/1",
+                    r.origin,
+                    "link",
+                    offer["requestId"],
+                    challenge,
+                    response,
+                    public,
+                    recipient
+                ]),
+            );
+            json!({"response":response,"assertion":assertion,"devicePublicKey":public,"deviceSignature":proof,"recipient":recipient})
+        }
+
+        #[test]
+        fn enrolls_independent_credential_and_requires_both_device_and_source_proofs() -> Result<()>
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let mut owner = request(&dir);
+            let mut target = request(&dir);
+            let first = SigningKey::generate();
+            let second = SigningKey::generate();
+            let user =
+                ceremony(&mut owner, &first, "register", json!({"name":"Owner"}))?["user"].clone();
+            let channel = json!({"channel":hash(&json!(token(32)))});
+            let offer = call(&mut owner, "options", &channel)?;
+            assert_eq!(offer, call(&mut owner, "options", &channel)?);
+            assert_eq!(offer, call(&mut target, "fetch", &channel)?);
+            assert_ne!(offer["options"]["challenge"], offer["confirmation"]);
+            assert_eq!(
+                offer["options"]["authenticatorSelection"]["userVerification"],
+                "required"
+            );
+            assert!(offer["options"].get("excludeCredentials").is_none());
+            assert!(call(&mut target, "review", &channel).is_err());
+            assert!(call(&mut owner, "fetch", &channel).is_err());
+            let body = merge(
+                &channel,
+                &json!({"requestId":offer["requestId"],"packet":packet(&target,&offer,&second),"box":token(1200)}),
+            );
+            let approved = approve(&mut owner, &first, body.clone())?;
+            assert!(call(&mut owner, "verify", &approved).is_err());
+            assert!(
+                call(
+                    &mut target,
+                    "submit",
+                    &merge(&channel, &json!({"message":"+"}))
+                )
+                .is_err()
+            );
+            let submission = merge(&channel, &json!({"message":token(100)}));
+            call(&mut target, "submit", &submission)?;
+            call(&mut target, "submit", &submission)?;
+            assert!(
+                call(
+                    &mut target,
+                    "submit",
+                    &merge(&channel, &json!({"message":token(100)}))
+                )
+                .is_err()
+            );
+            assert_eq!(
+                call(&mut owner, "review", &channel)?["message"],
+                submission["message"]
+            );
+            for field in ["requestId", "box", "approvalId"] {
+                let mut tampered = approved.clone();
+                tampered[field] = json!(token(32));
+                assert!(call(&mut owner, "verify", &tampered).is_err(), "{field}");
+            }
+            let mut wrong = body.clone();
+            wrong["packet"]["recipient"] = json!(recipient(2));
+            let mut no_uv = body.clone();
+            no_uv["packet"]["assertion"] =
+                assertion_at(&second, false, 1, 0, text(&offer["confirmation"]));
+            let mut wrong_handle = body.clone();
+            wrong_handle["packet"]["assertion"]["response"]["userHandle"] = user["id"].clone();
+            let mut extra = body.clone();
+            extra["packet"]["unapproved"] = json!(true);
+            for invalid in [wrong, no_uv, wrong_handle, extra] {
+                let signed = approve(&mut owner, &first, invalid)?;
+                assert!(call(&mut owner, "verify", &signed).is_err());
+                assert!(call(&mut target, "result", &channel)?["box"].is_null());
+                assert_eq!(session(&owner.store.read()?, &owner)["passkeys"], 1);
+            }
+            call(&mut owner, "verify", &approved)?;
+            call(&mut owner, "verify", &approved)?;
+            assert_eq!(session(&owner.store.read()?, &owner)["passkeys"], 2);
+            assert_eq!(call(&mut target, "result", &channel)?["box"], body["box"]);
+            assert!(call(&mut owner, "finish", &channel).is_err());
+            assert!(call(&mut owner, "cancel", &channel).is_err());
+
+            // A synced passkey may have the same display name, but its
+            // credential ID, user handle, and signing key must all match.
+            let alias = &body["packet"]["assertion"]["response"]["userHandle"];
+            let cid = &body["packet"]["response"]["id"];
+            let binding = json!({"credentialId":cid,"userHandle":alias});
+            for bad in [
+                json!({}),
+                json!({"userId":user["id"]}),
+                json!({"credentialId":token(32),"userHandle":alias}),
+                json!({"credentialId":cid,"userHandle":user["id"]}),
+                json!({"credentialId":cid,"userHandle":alias,"userId":token(32)}),
+            ] {
+                prepare(&mut target, &second, "login", bad)?;
+                assert_eq!(handle(&mut target).unwrap_err().status, 403);
+            }
+            // Explicit prebinding permits an omitted handle.
+            let logged = ceremony(&mut target, &second, "login", binding)?;
+            assert_eq!(logged["user"]["id"], user["id"]);
+            call(&mut target, "finish", &channel)?;
+            call(&mut owner, "verify", &approved)?;
+            assert!(call(&mut owner, "review", &channel).is_err());
+            target.headers.remove("cookie");
+            assert!(call(&mut target, "result", &channel).is_err());
+            assert!(call(&mut target, "fetch", &channel).is_err());
+            let logged = ceremony(&mut target, &second, "login", json!({"userId":alias}))?;
+            assert_eq!(logged["user"]["id"], user["id"]);
+            let challenge = prepare(
+                &mut target,
+                &second,
+                "approve",
+                json!({"digest":hash(&channel)}),
+            )?;
+            target.input["response"]["response"]["userHandle"] = alias.clone();
+            device_proof(
+                &mut target.input,
+                &device_key(&second),
+                "approve",
+                &challenge,
+            );
+            let receipt = handle(&mut target)?;
+            let db = target.store.read()?;
+            let proof = find(
+                &db["auth"]["approvals"],
+                "id",
+                &digest(text(&receipt["approvalId"])),
+            )
+            .unwrap();
+            verify_device_receipt(&proof["proof"])?;
+            assert_eq!(session(&db, &owner)["id"], user["id"]);
+            Ok(())
+        }
+
+        #[test]
+        fn expires_pending_mailboxes_and_keeps_only_approved_delivery_after_logout() -> Result<()> {
+            let dir = tempfile::tempdir().unwrap();
+            let mut owner = request(&dir);
+            let mut target = request(&dir);
+            let mut other = request(&dir);
+            let first = SigningKey::generate();
+            let second = SigningKey::generate();
+            let uid =
+                ceremony(&mut owner, &first, "register", json!({"name":"Owner"}))?["user"]["id"]
+                    .clone();
+            ceremony(&mut other, &first, "login", json!({"userId":uid}))?;
+            let channel = json!({"channel":hash(&json!(token(32)))});
+            call(&mut owner, "options", &channel)?;
+            for action in ["review", "cancel", "options"] {
+                assert!(call(&mut other, action, &channel).is_err());
+            }
+            owner.store.update(|db| {
+                db["auth"]["users"][0]["witnessed"] = json!({"checkpoint":"changed"});
+                Ok(())
+            })?;
+            assert!(call(&mut target, "fetch", &channel).is_err());
+            owner.store.update(|db| {
+                db["auth"]["users"][0]["witnessed"] = V::Null;
+                db["auth"]["links"][0]["expires"] = json!(millis() - 1);
+                Ok(())
+            })?;
+            assert!(call(&mut target, "fetch", &channel).is_err());
+            let channel = json!({"channel":hash(&json!(token(32)))});
+            let offer = call(&mut owner, "options", &channel)?;
+            let body = merge(
+                &channel,
+                &json!({"requestId":offer["requestId"],"packet":packet(&target,&offer,&second),"box":token(1200)}),
+            );
+            let approved = approve(&mut owner, &first, body.clone())?;
+            call(
+                &mut target,
+                "submit",
+                &merge(&channel, &json!({"message":token(100)})),
+            )?;
+            call(&mut owner, "verify", &approved)?;
+            let pending = json!({"channel":hash(&json!(token(32)))});
+            call(&mut owner, "options", &pending)?;
+            owner.path = "/api/auth/logout".into();
+            handle(&mut owner)?;
+            assert!(call(&mut target, "fetch", &pending).is_err());
+            assert!(call(&mut owner, "verify", &approved).is_err());
+            assert_eq!(call(&mut target, "result", &channel)?["box"], body["box"]);
+            owner.store.update(|db| {
+                revoke_user(&mut db["auth"], &uid);
+                Ok(())
+            })?;
+            assert!(call(&mut target, "result", &channel).is_err());
+            assert!(arr(&owner.store.read()?["auth"]["links"]).is_empty());
+            Ok(())
+        }
     }
 }

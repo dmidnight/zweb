@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
 pub(crate) const BATCH_PATH: &str = "/api/dwn/batch";
-const MAX_ITEMS: usize = 256;
+pub(super) const MAX_ITEMS: usize = 256;
 const MAX_BYTES: i64 = 32 * 1024 * 1024;
 
 // The upload endpoint has a larger HTTP body budget than other commands.
@@ -25,7 +25,9 @@ struct Submission<'a> {
     delete: Option<Vec<V>>,
     approval_id: Option<&'a str>,
 }
-fn strings<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Option<Vec<V>>, D::Error> {
+pub(super) fn strings<'de, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<Vec<V>>, D::Error> {
     struct Entries;
     impl<'de> Visitor<'de> for Entries {
         type Value = Option<Vec<V>>;
@@ -87,7 +89,12 @@ fn index(rows: &[V]) -> HashMap<&str, &V> {
 
 // A read uses a single tenant snapshot. Check bounds before copying large
 // ciphertexts. A missing, deleted or corrupt member fails the entire read.
-pub(super) fn read_many(db: &V, user: &str, input: &V) -> Result<V> {
+pub(super) fn read_many(
+    db: &V,
+    user: &str,
+    input: &V,
+    mut fetch: impl FnMut(&V, &str) -> Result<V>,
+) -> Result<V> {
     fields(input, &["ids"])?;
     let ids = arr(&input["ids"]);
     require(!ids.is_empty(), "Expected a non-empty list of record IDs.")?;
@@ -115,7 +122,7 @@ pub(super) fn read_many(db: &V, user: &str, input: &V) -> Result<V> {
     }
     let items = selected
         .into_iter()
-        .map(|(row, id)| read_item(row, id))
+        .map(|(row, id)| fetch(row, id))
         .collect::<Result<Vec<_>>>()?;
     let mut output = json!({});
     output["items"] = V::Array(items);
@@ -124,15 +131,19 @@ pub(super) fn read_many(db: &V, user: &str, input: &V) -> Result<V> {
 
 #[derive(Debug)]
 pub(super) struct Change<'a> {
-    id: String,
-    write: Option<(&'a str, i64)>,
+    pub(super) id: String,
+    pub(super) write: Option<(&'a str, i64)>,
 }
 
 pub(super) fn prepare(input: &V) -> Result<Vec<Change<'_>>> {
     let writing = input.get("write").is_some();
     let key = if writing { "write" } else { "delete" };
     fields(input, &[key])?;
-    let entries = arr(&input[key]);
+    changes(&input[key], writing)
+}
+
+pub(super) fn changes(values: &V, writing: bool) -> Result<Vec<Change<'_>>> {
+    let entries = arr(values);
     require(!entries.is_empty(), "Expected a non-empty storage batch.")?;
     check(entries.len() <= MAX_ITEMS, 413, "Too many storage records.")?;
     let mut total = 0;
@@ -194,7 +205,7 @@ pub(super) fn apply(
     if count > 0 {
         capacity(db, commit.user, bytes, commit.quota)?;
         check(
-            rows.len() + count <= MAX_IDS,
+            inline_count(rows) + count <= MAX_IDS,
             409,
             "Storage record history limit reached.",
         )?;

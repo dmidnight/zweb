@@ -27,7 +27,7 @@ The second command creates a fresh offer with a 15-minute lifetime. Send offer.j
 bun scripts/proofs.ts issue /private/issuer /private/issued.json < /private/verified-input.json
 ```
 
-The browser seals both private files with the wallet storage key using AES-256-GCM and a fresh random 96-bit nonce per file. It authenticates the profile `zweb.age.file/1`, wallet origin, wallet ID and file purpose (`state` or `credential`). Use the same wallet at the same origin to open the files. Keep a [wallet recovery kit](wallet-recovery.md) before clearing browser data or changing devices. Anyone with access to the wallet’s storage key and the files can open them. Issuer and verifier exchange files have separate privacy requirements. In particular, protect issued.json in transit and at rest.
+The browser seals both private files with the wallet storage key using AES-256-GCM and a fresh random 96-bit nonce per file. It authenticates the profile `zweb.age.file/1`, wallet origin, wallet ID and file purpose (`state` or `credential`). Use the same wallet at the same origin to open the files. [Link another device](wallet-recovery.md#link-another-device) and confirm access to the files before clearing browser data. Anyone with access to the wallet’s storage key and the files can open them. Issuer and verifier exchange files have separate privacy requirements. In particular, protect issued.json in transit and at rest.
 
 ## Request and verify
 

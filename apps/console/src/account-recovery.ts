@@ -1,6 +1,6 @@
-import { startAuthentication, startRegistration } from '@simplewebauthn/browser'
+import { startAuthentication } from '@simplewebauthn/browser'
 import { bytes, hash } from '../../../packages/kernel/index.ts'
-import { api, command } from './session.ts'
+import { api, command, enrollPasskey } from './session.ts'
 import { chooseRecovery, requestProofs } from './WitnessedApproval'
 import { createDeviceProof } from './device-keys'
 import { devicePublic, signDevice } from './device-signature'
@@ -57,10 +57,11 @@ export async function recoverAccount(backup: WalletBackup): Promise<void> {
   const {requestId, options, revision, confirmation, witnessedIntent, witnessed} = await api('/api/auth/recover/options', {userId,proof,start})
   if (options.user.id !== userId || options.rp.id !== location.hostname) throw Error('Wrong account or service.')
   const replacement = witnessedIntent ? await chooseRecovery(witnessed) : null
-  const response = await startRegistration({optionsJSON: options})
+  const response = await enrollPasskey(options)
   const assertion = await startAuthentication({optionsJSON: {
     challenge: confirmation, rpId: location.hostname, userVerification: 'required',
-    allowCredentials: [{type:'public-key', id:response.id}], timeout:90000
+    hints:['client-device'],
+    allowCredentials: [{type:'public-key', id:response.id, transports:response.response.transports}], timeout:90000
   }})
   if (assertion.id !== response.id) throw Error('Wrong replacement passkey.')
   const device = await createDeviceProof('recover',requestId,options.challenge,response,userId)

@@ -86,7 +86,10 @@ export async function verifyApproval(proof:Proof, {origin,actor,actors,path,inpu
   ensure(message.length<=1048576,'Oversized device message')
   ensure(verify(deviceKey,message,deviceSignature),'ML-DSA-65 approval signature verification failed')
   const response=assertion.response
-  ensure(!response.userHandle || response.userHandle===actor,'Invalid user handle')
+  // Linked devices use distinct resident credentials even when a passkey
+  // provider syncs them. Reconstruct the handle from the verified signer.
+  const linked=sha(ordered(['zweb.link.handle/1',actor,proof.devicePublicKey])).digest('base64url')
+  ensure(!response.userHandle || response.userHandle===actor || response.userHandle===linked,'Invalid user handle')
   const client=parseExport(new TextDecoder('utf-8',{fatal:true}).decode(bytes(response.clientDataJSON)))
   ensure(object(client) && !client.crossOrigin && !client.topOrigin,'Unexpected cross-origin assertion')
   const result=await verifyAuthenticationResponse({

@@ -78,6 +78,7 @@ services:
         GRANT CONNECT ON DATABASE web5 TO web5_app;
         GRANT USAGE ON SCHEMA public TO web5_app;
         GRANT SELECT, INSERT (slot), UPDATE (snapshot) ON public.web5_realm TO web5_app;
+        GRANT SELECT, INSERT, DELETE ON public.web5_dwn_object TO web5_app;
         COMMIT;
         SQL
   custody:

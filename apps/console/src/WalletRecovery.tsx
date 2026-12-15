@@ -69,7 +69,7 @@ export function EnrollKit({wallet}:{wallet:string}){
       await confirmStorageBackup(backup,wallet)
       await restoreStorage(wallet,backup.storage)
       setMissing(false)
-      say('Storage restored on this device. Set up a new recovery kit if recovery is disabled.')
+      say('Storage restored on this device. Link a second device to keep access to your files.')
     },'Could not verify or save your storage key. Use your active kit or the one that last restored this wallet.')
   }
   function prepare(){
@@ -99,7 +99,8 @@ export function EnrollKit({wallet}:{wallet:string}){
     },'Recovery was not confirmed. Select the new archive and two different shares, then approve with a current passkey. Refresh to check status before replacing it.')
   }
   return <section className="card stack recovery-kit">
-    <h2>Wallet recovery</h2>
+    <h2>Optional recovery kit</h2>
+    <p>A kit can help if you lose access to every device. If you still have a signed-in device, use <b>Set up another device</b> above to keep your existing passkeys.</p>
     <p>Recovery on this service is {status===undefined?'unconfirmed':status?'enabled':'disabled'}. Anyone with your archive and two of its three shares can unlock your files and start replacing your passkeys. Keep each share in a separate secure place.</p>
     <p>The archive protects your wallet keys. Back up encrypted files, independent signing keys and organization keys separately. Never send a share to support.</p>
     {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
@@ -163,13 +164,13 @@ export function RestoreKit({cancel}:{cancel:()=>void}){
   return <form method="dialog" className="stack recovery-kit" autoComplete="off" onSubmit={submit}>
     <h1>Recover wallet</h1>
     {!payload?<>
-      <p>Use your archive and two wallet shares on the original service. This device opens them locally.</p>
+      <p>Use an archive and two wallet shares if you’ve lost access to every device. If you can still sign in elsewhere, choose <b>Link this device</b> instead.</p>
       <Inputs/>
       <button className="btn primary" disabled={busy}>Open wallet archive</button>
     </>:<>
       <p>Wallet on {location.origin}</p><code>{payload.account.userId}</code>
       {!replaced&&<>
-        <p>Create a new passkey and confirm it to restore your files on this device. This removes all prior passkeys and sessions. Set up a new recovery kit afterward.</p>
+        <p>Create a new passkey and confirm it to restore your files on this device. This removes all prior passkeys and sessions and disables this kit. Link another device afterward.</p>
         <p>If you enabled witnessed approvals, have your separate signing device ready. Those keys stay separate from this kit.</p>
       </>}
       <button disabled={busy} className="btn primary">{replaced?'Retry storage restore':'Replace all passkeys'}</button>

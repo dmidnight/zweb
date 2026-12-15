@@ -1,18 +1,19 @@
 import {fingerprint,recordID,verifyReceipt,type RecordItem,type Scope} from '../../../packages/dwn/index.ts'
-import {chunkPrefix,manifestPrefix,maxManifestBytes,openFile,openManifest,storedBytes,type Manifest} from '../../../packages/dwn/drive.ts'
+import {chunkPrefix,indexPrefix,manifestPrefix,maxManifestBytes,openFileChunks,openManifest,storedBytes,type Manifest} from '../../../packages/dwn/drive.ts'
 import {api,command} from './session'
-import {maxGroupBytes,maxRecords} from './drive-files'
+import {maxRecords} from './drive-files'
 import {errorMessage} from './errors'
 
 type Row=RecordItem&{prefix?:string}
 type Usage={storageMode:'self-hosted'|'hosted',quotaBytes:number|null,usedBytes:number,cursor:number}
 type Page=Usage&Pick<Scope,'publicKeyJwk'>&{items:Row[],more:boolean}
-export type Entry=Pick<Manifest,'kind'|'size'|'path'|'name'|'chunks'>&{item:Row}
+export type Entry=Pick<Manifest,'kind'|'size'|'path'|'name'|'chunks'>&{item:Row,indexes:string[]}
 export type Drive=Usage&{records:Map<string,Row>,scope:Scope,files:Map<string,Entry>,packages:Row[],warning:string}
 
 type Read=Row&{ciphertext:string}
 async function checked(scope:Scope,item:Row,response:Read) {
-  if(response.id!==item.id || response.deleted || response.seq!==item.seq || storedBytes(response.ciphertext)!==item.bytes ||
+  if(response.id!==item.id || response.deleted || response.seq!==item.seq || response.createdAt!==item.createdAt ||
+    response.bytes!==item.bytes || storedBytes(response.ciphertext)!==item.bytes ||
     recordID(response.ciphertext)!==item.id)throw Error('The downloaded record does not match its receipt.')
   await verifyReceipt(response,scope)
   return response.ciphertext
@@ -28,62 +29,115 @@ async function readMany(scope:Scope,rows:Row[]) {
   for(const [i,row] of rows.entries())records.set(row.id,await checked(scope,row,items[i]))
   return records
 }
-function chunk(data:Drive,id:string) {
-  const record=data.records.get(id)
-  if(!record)throw Error('A file chunk is missing. Sync records and try again.')
-  return record
+function record(records:Map<string,Row>,id:string) {
+  const item=records.get(id)
+  if(!item)throw Error('A file chunk is missing. Sync records and try again.')
+  return item
 }
-function rowsFor(data:Drive,entry:Entry) {
-  return [entry.item,...entry.chunks.map(id=>chunk(data,id))]
-}
-async function open(key:CryptoKey,account:string,entry:Entry,records:Map<string,string>) {
-  const id=entry.item.id
-  const m=await openManifest(key,account,id,records.get(id)!)
-  return openFile(key,account,m,async id=>records.get(id)!)
-}
-export async function downloadFile(key:CryptoKey,data:Drive,entry:Entry) {
-  return open(key,data.scope.account,entry,await readMany(data.scope,rowsFor(data,entry)))
+function* dependencies(entry:Entry) {
+  yield* entry.indexes
+  yield* entry.chunks
 }
 
-// Read at most one bounded group at a time. A folder of tiny files takes a
-// single node snapshot per group, just like a file with many encrypted chunks.
+// Download in authenticated traversal order. A read page can span many small
+// files, or stop anywhere within a large file. Never accumulate the ciphertext
+// for the entire selection in a map or in one JSON string.
 function* downloadGroups(data:Drive,entries:Entry[]) {
-  let rows:Row[]=[],files:Entry[]=[],bytes=0
+  let rows:Row[]=[],bytes=0
   for(const entry of entries) {
-    const next=rowsFor(data,entry)
-    const size=next.reduce((sum,row)=>sum+row.bytes,0)
-    if(size>maxGroupBytes||next.length>maxRecords)throw Error('Invalid file size.')
-    if(bytes+size>maxGroupBytes||rows.length+next.length>maxRecords) {
-      yield {files,rows}
-      rows=[];files=[];bytes=0
+    for(const id of fileIds(entry)) {
+      const row=record(data.records,id)
+      if(bytes+row.bytes>4*1024*1024||rows.length===maxRecords) {
+        yield rows
+        rows=[];bytes=0
+      }
+      rows.push(row);bytes+=row.bytes
     }
-    files.push(entry);rows.push(...next);bytes+=size
   }
-  if(rows.length)yield {files,rows}
+  if(rows.length)yield rows
+}
+function* fileIds(entry:Entry) {
+  yield entry.item.id
+  yield* dependencies(entry)
+}
+function reader(data:Drive,entries:Entry[]) {
+  const pages=downloadGroups(data,entries)
+  let records=new Map<string,string>()
+  return async (id:string)=>{
+    if(!records.size){
+      const page=pages.next()
+      if(page.done)throw Error('Incomplete file.')
+      records=await readMany(data.scope,page.value)
+    }
+    const ciphertext=records.get(id)
+    if(!ciphertext)throw Error('The file does not match its manifest.')
+    records.delete(id)
+    return ciphertext
+  }
+}
+
+async function* plaintext(key:CryptoKey,account:string,entry:Entry,read:ReturnType<typeof reader>) {
+  const id=entry.item.id
+  const manifest=await openManifest(key,account,id,await read(id),read)
+  for await(const bytes of openFileChunks(key,account,manifest,read)){
+    try {yield bytes} finally {bytes.fill(0)}
+  }
+}
+export function downloadChunks(key:CryptoKey,data:Drive,entry:Entry) {
+  return plaintext(key,data.scope.account,entry,reader(data,[entry]))
+}
+// Consume each file before advancing the archive iterator. Await the write of
+// each plaintext buffer before requesting the next, which wipes the previous.
+export async function* streamFiles(key:CryptoKey,data:Drive,entries:Entry[]) {
+  const read=reader(data,entries)
+  for(const entry of entries)yield {
+    path:entry.path+(entry.kind==='note'?'.txt':''),size:entry.size,
+    chunks:plaintext(key,data.scope.account,entry,read)
+  }
+}
+async function blob(chunks:AsyncIterable<Uint8Array<ArrayBuffer>>,type='application/octet-stream') {
+  const parts:Blob[]=[]
+  for await(const bytes of chunks)parts.push(new Blob([bytes]))
+  return new Blob(parts,{type})
+}
+export function downloadFile(key:CryptoKey,data:Drive,entry:Entry) {
+  return blob(downloadChunks(key,data,entry))
 }
 export async function* downloadFiles(key:CryptoKey,data:Drive,entries:Entry[]) {
-  for(const {files,rows} of downloadGroups(data,entries)) {
-    const records=await readMany(data.scope,rows)
-    for(const entry of files) {
-      const blob=await open(key,data.scope.account,entry,records)
-      yield {path:entry.path+(entry.kind==='note'?'.txt':''),blob}
-    }
-  }
-}
-export async function encryptedBackup(data:Drive,entry:Entry) {
-  const records=await readMany(data.scope,rowsFor(data,entry))
-  const id=entry.item.id,ciphertext=records.get(id)!
-  records.delete(id)
-  return {id,ciphertext,chunks:Object.fromEntries(records)}
+  for await(const {path,chunks} of streamFiles(key,data,entries))yield {path,blob:await blob(chunks)}
 }
 
-export async function syncDrive(account:string,key:CryptoKey,previous?:Drive):Promise<Drive> {
+// Keep index pages ahead of chunks so the offline wallet can authenticate
+// dependencies in a single pass, even for exports above the JS string limit.
+export async function* encryptedChunks(data:Drive,entry:Entry) {
+  const text=new TextEncoder()
+  const read=reader(data,[entry]),id=entry.item.id
+  const ciphertext=await read(id)
+  yield text.encode('{"id":'+JSON.stringify(id)+',"ciphertext":'+JSON.stringify(ciphertext)+',"chunks":{')
+  let comma=''
+  for(const dependency of dependencies(entry)){
+    yield text.encode(comma+JSON.stringify(dependency)+':'+JSON.stringify(await read(dependency)))
+    comma=','
+  }
+  yield text.encode('}}')
+}
+// Small programmatic exports only. Wallet downloads use encryptedChunks.
+export async function encryptedBackup(data:Drive,entry:Entry) {
+  const read=reader(data,[entry]),id=entry.item.id
+  const ciphertext=await read(id),chunks:Record<string,string>={}
+  for(const dependency of dependencies(entry))chunks[dependency]=await read(dependency)
+  return {id,ciphertext,chunks}
+}
+
+export async function syncDrive(account:string,key:CryptoKey,previous?:Drive,expectedDeletedIds?:string[]):Promise<Drive> {
   const pin='zweb.storage.pin/'+account
   const records=new Map(previous?.records)
+  const deletions=new Set(expectedDeletedIds)
   let cursor=previous?.cursor??0
   let page:Page,scope:Scope
   do {
     page=await api('/api/dwn/list',{after:cursor,limit:100})
+    if(!Array.isArray(page.items)||page.items.length>100||typeof page.more!=='boolean')throw Error('Invalid storage page.')
     const {storageMode,usedBytes,quotaBytes}=page
     const usageValid=storageMode==='self-hosted'?quotaBytes===null:
       storageMode==='hosted'&&quotaBytes!==null&&Number.isSafeInteger(quotaBytes)&&quotaBytes>=0
@@ -96,9 +150,15 @@ export async function syncDrive(account:string,key:CryptoKey,previous?:Drive):Pr
     for(const item of page.items) {
       await verifyReceipt(item,scope)
       if(item.seq<=cursor)throw Error('Out-of-order storage receipt.')
-      if(item.deleted)records.delete(item.id)
+      if(item.deleted) {
+        records.delete(item.id)
+        deletions.delete(item.id)
+      }
       else {
         if(!item.prefix||!/^[a-zA-Z0-9_-]{11}$/.test(item.prefix))throw Error('Missing encrypted record header.')
+        // Reuse the provider key after verification. Otherwise each 500 KiB
+        // chunk retains another copy of the same ML-DSA key in memory.
+        item.receipt.publicKeyJwk=scope.publicKeyJwk
         records.set(item.id,item)
       }
       cursor=item.seq
@@ -106,19 +166,25 @@ export async function syncDrive(account:string,key:CryptoKey,previous?:Drive):Pr
     if(cursor!==page.cursor || page.more&&start===cursor)throw Error('Stale storage snapshot.')
     if(!saved)localStorage.setItem(pin,fp)
   } while(page.more)
+  if(deletions.size||expectedDeletedIds?.some(id=>records.has(id)))throw Error('Missing deletion receipts. Sync records and try again.')
 
   // Prefixes are untrusted routing hints. Only authenticated manifests supply
   // names and chunk IDs. Never cache decrypted file contents or note bodies.
   const files=new Map<string,Entry>()
   const packages:Row[]=[],pending:Row[]=[]
   for(const item of records.values()) {
-    if(item.prefix===chunkPrefix)continue
+    if(item.prefix===chunkPrefix||item.prefix===indexPrefix)continue
     if(item.prefix!==manifestPrefix){packages.push(item);continue}
     const known=previous?.files.get(item.id)
     if(known)files.set(item.id,known)
     else pending.push(item)
   }
   let warning=''
+  async function readIndex(id:string) {
+    const row=record(records,id)
+    if(row.bytes>maxManifestBytes)throw Error('Invalid index page.')
+    return readRecord(scope,row)
+  }
   for(let i=0;i<pending.length;i+=maxRecords) {
     // Even a forged prefix on a full-size chunk must not inflate the manifest read budget.
     const rows=pending.slice(i,i+maxRecords).filter(item=>item.bytes<=maxManifestBytes)
@@ -127,15 +193,15 @@ export async function syncDrive(account:string,key:CryptoKey,previous?:Drive):Pr
     const contents=await readMany(scope,rows)
     for(const item of rows) {
       try {
-        const {path,name,kind,size,chunks}=await openManifest(key,account,item.id,contents.get(item.id)!)
-        files.set(item.id,{item,path,name,kind,size,chunks})
+        const {path,name,kind,size,chunks,indexes=[]}=await openManifest(key,account,item.id,contents.get(item.id)!,readIndex)
+        files.set(item.id,{item,path,name,kind,size,chunks,indexes})
       } catch (error) {
         warning='Some records could not be opened. '+errorMessage(error)
       }
     }
   }
   for(const entry of files.values()) {
-    if(entry.chunks.some(id=>!records.has(id)))warning='Some file chunks are missing. Sync records again or restore from a backup.'
+    if(entry.indexes.some(id=>!records.has(id))||entry.chunks.some(id=>!records.has(id)))warning='Some file chunks are missing. Sync records again or restore from a backup.'
   }
   const {storageMode,usedBytes,quotaBytes}=page
   return {cursor,records,scope,files,packages,warning,usedBytes,storageMode,quotaBytes}
@@ -152,14 +218,15 @@ export async function batch(scope:Scope,action:{write:string[]}|{delete:string[]
     await verifyReceipt(item,scope)
   }
 }
-export function* deletionGroups(entries:Entry[]) {
-  let ids:string[]=[]
+export function deletionIds(entries:Entry[]) {
+  const ids:string[]=[]
   for(const entry of entries) {
-    if(ids.length+1+entry.chunks.length>maxRecords) {
-      yield ids
-      ids=[]
-    }
-    ids.push(...entry.chunks,entry.item.id)
+    for(const id of dependencies(entry))ids.push(id)
+    ids.push(entry.item.id)
   }
-  if(ids.length)yield ids
+  return ids
+}
+export function* deletionGroups(entries:Entry[]) {
+  const ids=deletionIds(entries)
+  for(let i=0;i<ids.length;i+=maxRecords)yield ids.slice(i,i+maxRecords)
 }

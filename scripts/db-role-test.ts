@@ -13,7 +13,20 @@ function docker(...args:string[]){
   return result.stdout.toString().trim()
 }
 const run=(...args:string[])=>docker('compose','-p',project,'--env-file','/dev/null','-f','compose.yaml',...args)
-const sql=(q:string)=>run('exec','-T','db','psql','-XAt','-U','web5','-d','web5','-c',q)
+const sql=(q:string)=>run('exec','-T','db','psql','-XqAt','-U','web5','-d','web5','-c',q)
+function checkObjectAccess(){
+  assert.equal(sql(`SELECT has_table_privilege('web5_app','public.web5_dwn_object','TRUNCATE,TRIGGER,MAINTAIN')
+    OR has_any_column_privilege('web5_app','public.web5_dwn_object','UPDATE,REFERENCES')`),'f')
+  // Exercise both columns as the application role without adding a row to the backup.
+  const ref=randomBytes(32).toString('base64url')
+  assert.equal(sql(`BEGIN;
+    SET LOCAL ROLE web5_app;
+    INSERT INTO public.web5_dwn_object(ref,payload) VALUES ('${ref}',decode('abcd','hex'));
+    SELECT encode(payload,'hex') FROM public.web5_dwn_object WHERE ref='${ref}';
+    DELETE FROM public.web5_dwn_object WHERE ref='${ref}';
+    SELECT count(*) FROM public.web5_dwn_object WHERE ref='${ref}';
+    ROLLBACK`),'abcd\n0')
+}
 try{
   if(provisionOnly){
     run('up','--wait','--wait-timeout','90','db')
@@ -24,22 +37,24 @@ try{
     OR has_table_privilege(rolname,'web5_realm','TRUNCATE,DELETE')
     OR has_column_privilege(rolname,'web5_realm','slot','UPDATE')
     FROM pg_roles WHERE rolname='web5_app'`),'f')
+  checkObjectAccess()
   if(!provisionOnly){
     assert.equal(sql("SELECT count(*)>0 FROM pg_stat_activity WHERE usename='web5_app'"),'t')
     run('exec','-T','web','sh','-ec','test ! -e /run/bootstrap/password && test -r /run/appauth/password')
-    run('exec','-T','web','web5','ready')
+    run('exec','-T','web','zweb-node','ready')
   }else{
     sql("SET ROLE web5_app; INSERT INTO web5_realm(slot) VALUES (1); UPDATE web5_realm SET snapshot=decode('abcd','hex') WHERE slot=1")
   }
   function capture(){
     if(provisionOnly)return sql("SELECT encode(snapshot,'hex') FROM web5_realm WHERE slot=1")
     const file='/data/'+randomBytes(10).toString('hex')+'.enc'
-    const digest=JSON.parse(run('exec','-T','web','web5','backup',file)).digest
+    const digest=JSON.parse(run('exec','-T','web','zweb-node','backup',file)).digest
     assert.match(digest,/^sha256:[a-f0-9]{64}$/)
     return digest
   }
   const before=capture()
   run('run','--rm','--no-deps','provision')
+  checkObjectAccess()
   assert.equal(capture(),before)
   console.log('Database privileges and repeated provisioning passed'+(provisionOnly?'.':' including isolated password and backup checks.'))
 }catch(error){

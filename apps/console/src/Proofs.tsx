@@ -166,7 +166,7 @@ function Panel({task,userId}:{task:Task,userId:string}){
        <label>Purpose<input name="purpose" required maxLength={128}/></label></>}
      </>}
     {(accept||preview)&&file(accept?'Encrypted state':'Encrypted credential','locked')}
-    {(accept||preview||enroll)&&<p>This wallet protects your private files on this device. Keep your wallet recovery kit safe.</p>}
+    {(accept||preview||enroll)&&<p>To keep access to your private files, <a href="#/security">link another device</a> before clearing site data.</p>}
     <div className="row"><button type="submit" className="btn primary">{busy?'Working locally…':enroll?'Create blinded response':accept?'Seal credential':pending?'Verify proof':verify?'Create request':preview?'Generate proof':'Review request'}</button>
      {(pending||preview)&&<button type="button" className="btn" onClick={()=>{request(undefined);review(undefined);resultsSet({});status('');fail(false)}}>Cancel</button>}</div>
    </fieldset>

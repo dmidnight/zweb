@@ -189,6 +189,28 @@ fn launch(name: &str) -> Service {
 fn secret() -> String {
     hex::encode(rand::random::<[u8; 32]>())
 }
+// A full-size record and its signed object, shared with SQLite recovery tests.
+pub(super) fn recovery_row(store: &Store, byte: u8, seq: u64, deleted: bool) -> (V, V) {
+    let raw = vec![byte; 512 * 1024];
+    let key = store.read_key(crate::dwn::PURPOSE).unwrap();
+    let at = now();
+    let mut row = json!({
+        "id":format!("sha256:{}", hex::encode(sha256(&raw))),
+        "bytes":raw.len(),"seq":seq,"createdAt":at,"deleted":deleted
+    });
+    let body = merge(
+        &row,
+        &json!({"profile":"zweb.storage/1","origin":"https://example.test","account":"owner","at":at}),
+    );
+    let signature = sign_ml_dsa(&key, canonical(&body).as_bytes()).unwrap();
+    let receipt = json!({"body":body,"publicKeyJwk":public_jwk(&key),"signature":signature});
+    let mut object = json!({"receipt":receipt});
+    if !deleted {
+        row["prefix"] = json!(b64(&raw[..8]));
+        object["ciphertext"] = json!(b64(&raw));
+    }
+    (row, object)
+}
 #[test]
 #[ignore = "runs only with a disposable Docker PostgreSQL container"]
 fn recovery() {
@@ -200,28 +222,129 @@ fn recovery() {
     db.client().batch_execute("CREATE DATABASE target").unwrap();
     let target = db.url.replace("/postgres?", "/target?");
     let store = db.store(dir, &k);
-    store.update(|s|{*s=json!({"profile":"zweb.wallet/1","auth":{"sessions":["old"],"approvals":["stale"],"requests":["request"]}});Ok(())}).unwrap();
+    let (mut row, object) = recovery_row(&store, 1, 1, false);
+    let (mut tombstone, deletion) = recovery_row(&store, 2, 2, true);
+    let (mut pending, staged) = recovery_row(&store, 3, 3, false);
+    let ciphertext = json!({"ciphertext":object["ciphertext"]});
+    let receipt = json!({"receipt":object["receipt"]});
+    store
+        .dwn_tx(true, |s, objects| {
+            row["blobRef"] = json!(objects.put(&ciphertext)?);
+            row["receiptRef"] = json!(objects.put(&receipt)?);
+            tombstone["receiptRef"] = json!(objects.put(&deletion)?);
+            pending["blobRef"] = json!(objects.put(&json!({"ciphertext":staged["ciphertext"]}))?);
+            pending["receiptRef"] = json!(objects.put(&json!({"receipt":staged["receipt"]}))?);
+            *s = json!({
+                "profile":"zweb.wallet/1",
+                "auth":{"sessions":["old"],"approvals":["stale"],"requests":["request"],"links":[{"channel":"obsolete"}]},
+                "dwn":{"owner":{
+                    "head":2,"records":[row,tombstone],"grants":[{"session":"old","id":"obsolete"}],
+                    "uploads":[{"session":"old","rows":[pending]}]
+                }}
+            });
+            Ok(())
+        })
+        .unwrap();
     drop(store);
     let file = dir.join("copy.enc");
     let backup = recover_with("backup", &file, dir, &db.url, &k, |_| String::new()).unwrap();
-    let restore = |digest: &str| {
+    let restore_to = |digest: &str, destination: &str| {
         recover_with("restore", &file, dir, &db.url, &k, |key| match key {
             "WEB5_CURRENT_SNAPSHOT" => digest.to_owned(),
             "WEB5_WRITER_FENCED" => "yes".into(),
-            "WEB5_RESTORE_DATABASE_URL" => target.clone(),
+            "WEB5_RESTORE_DATABASE_URL" => destination.into(),
             _ => String::new(),
         })
     };
+    let restore = |digest: &str| restore_to(digest, &target);
     assert_eq!(restore("wrong").unwrap()["status"], "quarantined");
+    let archive = fs::read(&file).unwrap();
+    let pin = text(&backup["digest"]);
+    assert_eq!(pin, format!("sha256:{}", hex::encode(sha256(&archive))));
+    // Even a matching external digest cannot authenticate damaged or extra frames.
+    let reject = |bytes: &[u8]| {
+        fs::write(&file, bytes).unwrap();
+        let digest = format!("sha256:{}", hex::encode(sha256(bytes)));
+        assert!(restore(&digest).is_err());
+    };
+    let mut damaged = archive.clone();
+    *damaged.last_mut().unwrap() ^= 1;
+    reject(&damaged);
+    damaged.copy_from_slice(&archive);
+    damaged.push(0);
+    reject(&damaged);
+    fs::write(&file, &archive).unwrap();
+    // Even an empty, pre-existing object table disqualifies the destination.
+    db.client()
+        .batch_execute("CREATE DATABASE occupied")
+        .unwrap();
+    let occupied = db.url.replace("/postgres?", "/occupied?");
+    let mut existing = Client::connect(&occupied, NoTls).unwrap();
+    existing
+        .batch_execute(
+            "CREATE TABLE public.web5_dwn_object(ref TEXT PRIMARY KEY, payload BYTEA NOT NULL)",
+        )
+        .unwrap();
+    assert!(restore_to(pin, &occupied).is_err());
+    assert!(existing
+        .query_one("SELECT to_regclass('public.web5_realm') IS NULL AND NOT EXISTS (SELECT 1 FROM public.web5_dwn_object)", &[])
+        .unwrap()
+        .get::<_, bool>(0));
+    assert_eq!(restore(pin).unwrap()["status"], "installed");
+    let mut target_db = Client::connect(&target, NoTls).unwrap();
+    let saved = target_db
+        .query_one(SELECT, &[])
+        .unwrap()
+        .get::<_, Vec<u8>>(0);
+    assert!(restore(pin).is_err());
     assert_eq!(
-        restore(text(&backup["digest"])).unwrap()["status"],
-        "installed"
+        target_db
+            .query_one(SELECT, &[])
+            .unwrap()
+            .get::<_, Vec<u8>>(0),
+        saved
     );
-    assert!(restore(text(&backup["digest"])).is_err());
-    let copy = Store::open(dir, &target, &k).unwrap().read().unwrap();
+    let mut object_count = || {
+        target_db
+            .query_one("SELECT count(*) FROM web5_dwn_object", &[])
+            .unwrap()
+            .get::<_, i64>(0)
+    };
+    assert_eq!(object_count(), 3);
+    let restored = Store::open(dir, &target, &k).unwrap();
+    let copy = restored.read().unwrap();
+    assert!(copy["auth"]["links"].is_null());
     for field in ["sessions", "approvals", "requests"] {
         assert_eq!(copy["auth"][field], json!([]));
     }
+    for field in ["uploads", "grants"] {
+        assert!(arr(&copy["dwn"]["owner"][field]).is_empty());
+    }
+    assert_eq!(copy["dwn"]["owner"]["records"], json!([row, tombstone]));
+    // A separate writer deletes the active pair after the reader has loaded metadata.
+    // The reader must still see the same committed bytes and signed receipt.
+    let writer = Store::open(dir, &target, &k).unwrap();
+    restored
+        .dwn_tx(false, |state, objects| {
+            let rows = &state["dwn"]["owner"]["records"];
+            let blob_ref = text(&rows[0]["blobRef"]);
+            let receipt_ref = text(&rows[0]["receiptRef"]);
+            writer.dwn_tx(true, |s, blobs| {
+                s["dwn"]["owner"]["records"] = json!([tombstone]);
+                blobs.remove(blob_ref)?;
+                blobs.remove(receipt_ref)
+            })?;
+            assert!(objects.get(blob_ref)? == ciphertext);
+            assert!(objects.get(receipt_ref)? == receipt);
+            assert!(objects.get(text(&rows[1]["receiptRef"]))? == deletion);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        restored.read().unwrap()["dwn"]["owner"]["records"],
+        json!([tombstone])
+    );
+    assert_eq!(object_count(), 1);
     println!("DRILL PASSED recovery");
 }
 fn submit(store: &Store, realm: &str) -> Result<V> {

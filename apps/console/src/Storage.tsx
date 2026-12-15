@@ -1,17 +1,21 @@
-import {useCallback,useEffect,useRef,useState,type ChangeEvent,type DragEvent} from 'react'
+import {useCallback,useEffect,useMemo,useRef,useState,type ChangeEvent,type DragEvent} from 'react'
 import {CheckCircle2,CloudUpload,Download,FileText,FolderOpen,HardDrive,LockKeyhole,NotebookPen,RefreshCw,Search,ShieldCheck,Trash2,Upload} from 'lucide-react'
 import {fingerprint,type RecordItem} from '../../../packages/dwn/index.ts'
 import SealedFiles from './SealedFiles'
 import {NewNote,OpenNote} from './ClientVault'
 import {storageKey} from './device-keys'
-import {downloadName,droppedFiles,encryptedGroups,pickedFiles,zip,type Source} from './drive-files'
-import {batch,deletionGroups,downloadFile,downloadFiles,encryptedBackup,readRecord,syncDrive,type Drive,type Entry} from './drive-sync'
+import {downloadName,droppedFiles,maxRecords,pickedFiles,type Source} from './drive-files'
+import {batch,deletionIds,downloadChunks,downloadFile,encryptedChunks,readRecord,streamFiles,syncDrive,type Drive,type Entry} from './drive-sync'
+import {prepareDelete,prepareUpload,retryableTransferError,type Transfer} from './drive-transfer'
+import {zipChunks} from './drive-zip'
 import {errorMessage} from './errors'
 import './storage.css'
 
 function size(n:number) {
-  const unit=n>=1073741824?3:n>=1048576?2:n>=1024?1:0
-  return Number((n/1024**unit).toFixed(2))+' '+['B','KiB','MiB','GiB'][unit]
+  const units=['B','KiB','MiB','GiB','TiB','PiB']
+  let unit=0
+  while(n>=1024&&unit<units.length-1){n/=1024;unit++}
+  return Number(n.toFixed(2))+' '+units[unit]
 }
 function save(name:string,blob:Blob) {
   const url=URL.createObjectURL(blob)
@@ -21,6 +25,25 @@ function save(name:string,blob:Blob) {
 }
 function saveJSON(name:string,data:unknown) {
   save(name,new Blob([JSON.stringify(data)],{type:'application/json'}))
+}
+type Job={
+  action:'upload'|'delete'
+  controller:AbortController
+  transfer?:Transfer
+  resume?:()=>Promise<void>
+}
+type PickerWindow=Window&{showSaveFilePicker?:(options:{suggestedName:string})=>Promise<FileSystemFileHandle>}
+const pageSize=500
+
+async function* receipts(data:Drive,entry:Entry) {
+  const encoder=new TextEncoder()
+  yield encoder.encode('['+JSON.stringify(entry.item.receipt))
+  for(const ids of [entry.indexes,entry.chunks])for(const id of ids) {
+    const row=data.records.get(id)
+    if(!row)throw Error('Missing storage receipt. Sync records and try again.')
+    yield encoder.encode(','+JSON.stringify(row.receipt))
+  }
+  yield encoder.encode(']')
 }
 function Usage({data}:{data:Drive}) {
   const hosted=data.storageMode==='hosted'&&data.quotaBytes!==null
@@ -47,6 +70,7 @@ function WalletDrive({account}:{account:string}) {
   const [syncing,sync]=useState(false)
   const [dragging,drag]=useState(false)
   const [query,search]=useState('')
+  const [shown,showMore]=useState(pageSize)
   const [selected,select]=useState(new Set<string>())
   const [confirm,ask]=useState(false)
   const [draft,compose]=useState(false)
@@ -55,18 +79,21 @@ function WalletDrive({account}:{account:string}) {
   const active=useRef(true),working=useRef(false),epoch=useRef(0),syncActive=useRef(false)
   const current=useRef<Drive|undefined>(undefined)
   const picker=useRef<HTMLInputElement>(null),folder=useRef<HTMLInputElement>(null)
-  const retry=useRef<(()=>Promise<void>)|undefined>(undefined)
+  const job=useRef<Job|undefined>(undefined)
+  const [stopping,stop]=useState(false)
 
-  async function refresh() {
+  async function refresh(deleted?:string[],previous=current.current) {
     const generation=++epoch.current
     syncActive.current=true;sync(true)
     try {
-      const next=await syncDrive(account,await storageKey(account),current.current)
+      const next=await syncDrive(account,await storageKey(account),previous,deleted)
       if(generation!==epoch.current)return
+      if(current.current&&next.cursor<current.current.cursor)throw Error('Stale storage snapshot.')
       current.current=next
       set(next);warn('')
       select(prior=>new Set([...prior].filter(id=>next.files.has(id))))
       show(prior=>prior&&next.files.has(prior.id)?prior:undefined)
+      return next
     } catch(e) {
       if(generation===epoch.current){warn(errorMessage(e));closeNote()}
     } finally {
@@ -76,110 +103,178 @@ function WalletDrive({account}:{account:string}) {
   useEffect(()=>{
     active.current=true
     void refresh()
-    const timer=setInterval(()=>{if(!document.hidden&&!syncActive.current&&!working.current)void refresh()},30000)
-    return ()=>{active.current=false;clearInterval(timer);epoch.current++}
+    const timer=setInterval(()=>{if(!document.hidden&&!syncActive.current&&!working.current&&!job.current)void refresh()},30000)
+    return ()=>{
+      active.current=false;clearInterval(timer);epoch.current++
+      job.current?.controller.abort()
+      void job.current?.transfer?.cancel().catch(()=>{})
+    }
   },[account])
 
   async function run(fn:()=>Promise<void>) {
     if(working.current||!active.current)return
     working.current=true
     pending(true);report('');say('');ask(false)
-    try {await fn()} catch(e) {say('');report(errorMessage(e))}
+    try {await fn()} catch(e) {
+      if(e instanceof DOMException&&e.name==='AbortError')say('Cancelled.')
+      else {say('');report(errorMessage(e))}
+    }
     finally {working.current=false;pending(false)}
   }
 
-  async function upload(sources:Promise<Source[]>,isNote=false) {
-    if(!data)return
-    const scope=data.scope
-    const files=await sources
-    const groups=encryptedGroups(await storageKey(account),account,files)
-    let done=0
-    // Reuse exactly the same ciphertext if a reply gets lost after the node
-    // commits. Do not repeat successful groups or re-encrypt committed files.
-    async function send(write:string[],n:number) {
+  async function start(action:Job['action'],prepare:(signal:AbortSignal)=>Promise<Transfer>,confirm:(ids:string[])=>Promise<void>) {
+    const task:Job={action,controller:new AbortController()}
+    const {signal}=task.controller
+    job.current=task
+    let transfer:Transfer
+    try {transfer=await prepare(signal)}
+    catch(error) {
+      if(signal.aborted)return
+      job.current=undefined
+      throw error
+    }
+    if(signal.aborted)return
+    task.transfer=transfer
+    let committed=false
+    task.resume=async()=>{
       try {
-        say('Approve '+count(n,isNote?'note':'file')+' in your wallet…')
-        await batch(scope,{write})
-        retry.current=undefined
-        done+=n
-      } catch(e) {
-        retry.current=async()=>{await send(write,n);await continueUpload()}
-        if(active.current)await refresh()
-        throw Error((done?count(done,'file')+' confirmed. ':'')+errorMessage(e))
+        if(!committed)await transfer.send()
+        if(signal.aborted)return
+        committed=true
+        say('Verifying storage receipts…')
+        await confirm(transfer.ids)
+        if(!signal.aborted)job.current=undefined
+      } catch(error) {
+        if(signal.aborted)return
+        // Retry the same plan on transport failure. Once published, retry
+        // only the receipt check, never a new wallet approval.
+        if(!committed&&!retryableTransferError(error)){
+          await transfer.cancel().catch(()=>{})
+          job.current=undefined
+        }
+        throw error
       }
     }
-    async function continueUpload() {
-      while(active.current) {
-        say('Encrypting on this device… '+done+' of '+files.length+' complete')
-        const next=await groups.next()
-        if(next.done)break
-        if(!active.current)return
-        await send(next.value.write,next.value.count)
-      }
-      if(!active.current)return
+    await task.resume()
+  }
+  async function cancel(task:Job) {
+    stop(true);task.controller.abort()
+    report('');say('Stopping…')
+    try {
+      await task.transfer?.cancel()
+      say('Stopped. Check the file list for changes the node already confirmed.')
+    } catch(error) {
+      say('');report('Could not confirm cancellation. '+errorMessage(error))
+    } finally {
+      if(active.current)await refresh()
+      job.current=undefined;stop(false)
+    }
+  }
+  async function upload(sources:Source[]|DataTransfer,isNote=false) {
+    if(!data)return
+    let total=0
+    await start('upload',async signal=>{
+      say('Reading your selection…')
+      const files=Array.isArray(sources)?sources:await droppedFiles(sources,signal)
+      total=files.length
+      return prepareUpload(await storageKey(account),data.scope,files,say,signal)
+    },async ids=>{
+      // Replay from the pre-transfer cursor on retry. A prior page might
+      // have omitted an earlier receipt while advancing to a later one.
+      const after=await refresh(undefined,data)
+      if(!active.current||job.current?.controller.signal.aborted)return
+      if(!after||ids.some(id=>!after.records.has(id))||ids.reduce((n,id)=>n+Number(after.files.has(id)),0)!==total)
+        throw Error('The node accepted your upload. Retry to verify every file and receipt.')
       if(isNote)compose(false)
-      search('')
-      await refresh()
-      say(isNote?'Note saved.':'Stored '+count(done,'file')+'.')
-    }
-    await continueUpload()
+      search('');showMore(pageSize)
+      say(isNote?'Note saved.':'Stored '+count(total,'file')+'.')
+    })
   }
   function choose(e:ChangeEvent<HTMLInputElement>) {
     const input=e.currentTarget
     const files=input.files&&pickedFiles(input.files)
     input.value=''
-    if(files?.length)void run(()=>upload(Promise.resolve(files)))
+    if(files?.length)void run(()=>upload(files))
   }
   const full=!!data&&data.storageMode==='hosted'&&data.quotaBytes!==null&&data.usedBytes>=data.quotaBytes
-  const locked=busy||!!network
-  const cannotAdd=locked||full||!!retry.current
+  const task=job.current
+  const locked=busy||!!network||!!task
+  const cannotAdd=locked||full
   function drop(event:DragEvent) {
     event.preventDefault();drag(false)
-    if(!cannotAdd)void run(()=>upload(droppedFiles(event.dataTransfer)))
+    if(!cannotAdd)void run(()=>upload(event.dataTransfer))
   }
-  const entries=Array.from(data?.files.values()??[]).sort((a,b)=>b.item.seq-a.item.seq)
-  const visible=entries.filter(e=>e.path.toLowerCase().includes(query.trim().toLowerCase()))
-  const chosen=visible.filter(e=>selected.has(e.item.id))
+  const entries=useMemo(()=>Array.from(data?.files.values()??[]).sort((a,b)=>b.item.seq-a.item.seq),[data])
+  const visible=useMemo(()=>entries.filter(e=>e.path.toLowerCase().includes(query.trim().toLowerCase())),[entries,query])
+  const chosen=useMemo(()=>visible.filter(e=>selected.has(e.item.id)),[visible,selected])
   const all=visible.length>0&&chosen.length===visible.length
   function toggle(items:Entry[],check:boolean) {
     const next=new Set(selected)
     for(const e of items)if(check)next.add(e.item.id);else next.delete(e.item.id)
     select(next);ask(false)
   }
+  // Invoke the picker during the click. Do not commit a partial download if
+  // a later receipt or authenticated chunk fails, or the wallet closes.
+  async function saveStream(name:string,bytes:number,type:string,chunks:AsyncIterable<Uint8Array<ArrayBuffer>>) {
+    const browser=window as PickerWindow
+    const handle=bytes>=512*1024*1024&&browser.showSaveFilePicker
+      ?await browser.showSaveFilePicker({suggestedName:name}):undefined
+    const writer=await handle?.createWritable()
+    const parts:Blob[]=[]
+    try {
+      for await (const chunk of chunks) {
+        if(!active.current)throw new DOMException('Wallet closed.','AbortError')
+        if(writer)await writer.write(chunk)
+        else parts.push(new Blob([chunk])) // Snapshot before the next read wipes the bytes.
+      }
+      if(!active.current)throw new DOMException('Wallet closed.','AbortError')
+      if(writer)await writer.close()
+      else save(name,new Blob(parts,{type}))
+    } catch(error) {
+      await writer?.abort().catch(()=>{})
+      throw error
+    }
+  }
   async function download() {
     if(!data||!chosen.length)return
-    if(chosen.reduce((bytes,file)=>bytes+file.size,0)>0xffffffff)
-      throw Error('This selection is too large for a ZIP download. Choose fewer files.')
-    const key=await storageKey(account)
     const drive=data
-    async function* files() {
+    async function* archive(key:CryptoKey) {
       let index=0
-      for await(const file of downloadFiles(key,drive,chosen)) {
-        if(!active.current)return
+      for await(const file of streamFiles(key,drive,chosen)) {
         say('Decrypting '+(++index)+' of '+chosen.length+' on this device…')
         yield file
       }
     }
-    say('Checking download receipts…')
-    if(chosen.length===1) {
-      const entry=chosen[0]
-      const blob=await downloadFile(key,drive,entry)
-      if(active.current)save(downloadName(entry.name)+(entry.kind==='note'?'.txt':''),blob)
-    } else {
-      const bundle=await zip(files())
-      if(active.current)save('Zweb files.zip',bundle)
+    async function* content() {
+      const key=await storageKey(account)
+      if(chosen.length===1)yield* downloadChunks(key,drive,chosen[0])
+      else yield* zipChunks(archive(key))
     }
+    say('Checking download receipts…')
+    const entry=chosen[0]
+    const single=chosen.length===1
+    const name=single?downloadName(entry.name)+(entry.kind==='note'?'.txt':''):'Zweb files.zip'
+    await saveStream(name,chosen.reduce((bytes,file)=>bytes+file.size,0),
+      single?'application/octet-stream':'application/zip',content())
     say('Downloaded '+count(chosen.length)+'. These copies are unencrypted.')
   }
   async function remove() {
     if(!data)return
-    try {
-      for(const ids of deletionGroups(chosen)) {
-        if(!active.current)return
-        await batch(data.scope,{delete:ids})
-      }
+    const ids=deletionIds(chosen)
+    const verify=async()=>{
+      // Start at the pre-delete cursor on every retry to verify all tombstones.
+      const after=await refresh(ids,data)
+      if(!active.current||job.current?.controller.signal.aborted)return
+      if(!after||ids.some(id=>after.records.has(id)))throw Error('Could not verify every deletion receipt. Sync records and check your file list.')
       select(new Set());say('Deleted '+count(chosen.length)+'.')
-    } finally {if(active.current)await refresh()}
+    }
+    if(ids.length>maxRecords) {
+      await start('delete',signal=>prepareDelete(data.scope,ids,say,signal),verify)
+    } else {
+      try {await batch(data.scope,{delete:ids})}
+      catch(error){if(active.current)await refresh();throw error}
+      if(active.current)await verify()
+    }
   }
   async function view(entry:Entry) {
     if(!data)return
@@ -189,7 +284,7 @@ function WalletDrive({account}:{account:string}) {
   return <div className="stack z-storage">
     <div className="page-head">
       <div><div className="eyebrow">Personal wallet</div><h1>Encrypted storage</h1></div>
-      <button className="btn" disabled={syncing||busy} onClick={refresh}><RefreshCw size={16}/>{syncing?'Syncing…':'Sync records'}</button>
+      <button className="btn" disabled={syncing||busy||stopping} onClick={()=>refresh()}><RefreshCw size={16}/>{syncing?'Syncing…':'Sync records'}</button>
     </div>
     {network&&<p role="alert">{network} <a href="#/security">Wallet security</a></p>}
     {data&&<>
@@ -200,7 +295,7 @@ function WalletDrive({account}:{account:string}) {
         <div className="z-drive-drop">
           <CloudUpload size={32} strokeWidth={1.6}/>
           <div><h2>{dragging?'Drop to encrypt':<><span className="z-drive-desktop">Drop files or folders here</span><span className="z-drive-touch">Choose files or folders</span></>}</h2>
-            <p>Up to 31 MiB per file. Large selections may need several approvals.</p></div>
+            <p>Approve the whole selection once. Your wallet uploads large files in encrypted chunks.</p></div>
           <div className="row">
             <input type="file" multiple hidden id="drive-files" ref={picker} aria-label="Choose files" disabled={cannotAdd} onChange={choose}/>
             <input type="file" multiple hidden id="drive-folder" ref={el=>{folder.current=el;el?.setAttribute('webkitdirectory','')}} aria-label="Choose folder" disabled={cannotAdd} onChange={choose}/>
@@ -215,13 +310,14 @@ function WalletDrive({account}:{account:string}) {
           <p>Your wallet encrypts names and contents here. Your node sees sizes and activity.
             {' '}<a href="#/security">Back up your wallet</a> before clearing browser data or changing devices.</p>
         </div>
-        {draft&&<NewNote save={file=>void run(()=>upload(Promise.resolve([{file,path:file.name,kind:'note'}]),true))}
+        {draft&&<NewNote save={file=>void run(()=>upload([{file,path:file.name,kind:'note'}],true))}
           disabled={cannotAdd} close={()=>compose(false)}/>}
-        {notice&&<p role="status">{!busy&&<CheckCircle2 size={16}/>} {notice}</p>}
+        {notice&&<p role="status">{!busy&&!stopping&&<CheckCircle2 size={16}/>} {notice}</p>}
         {error&&<p role="alert">{error}</p>}
-        {retry.current&&<div className="row">
-          <button className="btn" disabled={locked} onClick={()=>{if(retry.current)void run(retry.current)}}>Retry upload</button>
-          <button className="btn" disabled={busy} onClick={()=>{retry.current=undefined;report('');say('Upload stopped. Check the file list for completed uploads.')}}>Stop upload</button>
+        {task&&<div className="row">
+          {!busy&&!stopping&&task.resume&&<button className="btn" onClick={()=>task.resume&&run(task.resume)}>Retry {task.action}</button>}
+          <button className="btn" disabled={stopping} onClick={()=>cancel(task)}>Cancel {task.action}</button>
+          <small>Keep this page open until the transfer finishes.</small>
         </div>}
       </section>
       {data.warning&&<p role="alert">{data.warning}</p>}
@@ -229,13 +325,13 @@ function WalletDrive({account}:{account:string}) {
         <div className="page-head">
           <h2>Files and notes <span>{entries.length}</span></h2>
           {!!entries.length&&<label className="z-drive-search"><Search size={16}/><input type="search" aria-label="Search files and notes" autoComplete="off" spellCheck={false}
-            placeholder="Search this wallet" value={query} disabled={busy} onChange={e=>{search(e.target.value);select(new Set());ask(false);closeNote()}}/></label>}
+            placeholder="Search this wallet" value={query} disabled={busy||!!task} onChange={e=>{search(e.target.value);showMore(pageSize);select(new Set());ask(false);closeNote()}}/></label>}
         </div>
         {!entries.length?<p>Your encrypted files and notes will appear here.</p>:!visible.length?<p>No matching names.</p>:<>
           <div className="page-head z-drive-actions">
-            <label><input type="checkbox" aria-label="Select all" checked={all} disabled={busy}
+            <label><input type="checkbox" aria-label="Select all" checked={all} disabled={busy||!!task}
               ref={e=>{if(e)e.indeterminate=!!chosen.length&&!all}} onChange={e=>toggle(visible,e.currentTarget.checked)}/>
-              {chosen.length?chosen.length+' selected':'Select all'}</label>
+              {chosen.length?chosen.length+' selected':visible.length>shown?'Select all '+visible.length:'Select all'}</label>
             <div className="row">
               <button className="btn small" disabled={locked||!chosen.length} onClick={()=>run(download)}><Download size={15}/>Download</button>
               <button className="btn small danger" disabled={locked||!chosen.length} onClick={()=>ask(true)}><Trash2 size={15}/>Delete</button>
@@ -248,13 +344,13 @@ function WalletDrive({account}:{account:string}) {
               <button className="btn" disabled={busy} onClick={()=>ask(false)}>Cancel</button>
             </div>
           </div>}
-          <div>{visible.map(entry=>{
+          <div>{visible.slice(0,shown).map(entry=>{
             const {item,path,kind}=entry
             const id=item.id
             const Icon=kind==='note'?NotebookPen:FileText
             return <article className="z-drive-row" key={id}>
               <div className="z-drive-line">
-                <input type="checkbox" disabled={busy} aria-label={'Select '+path} checked={selected.has(id)} onChange={e=>toggle([entry],e.currentTarget.checked)}/>
+                <input type="checkbox" disabled={busy||!!task} aria-label={'Select '+path} checked={selected.has(id)} onChange={e=>toggle([entry],e.currentTarget.checked)}/>
                 <span className="z-drive-icon"><Icon size={17}/></span>
                 <div className="z-drive-name">
                   {kind==='note'?<button disabled={locked} onClick={()=>run(()=>view(entry))}>{path}</button>:<b>{path}</b>}
@@ -266,23 +362,23 @@ function WalletDrive({account}:{account:string}) {
                 <code>{id}</code>
                 <div className="row">
                   <button className="btn small" onClick={()=>saveJSON(id.slice(7)+'.receipt.json',item.receipt)}>Export receipt</button>
-                  {entry.chunks.length>0&&<button className="btn small" disabled={entry.chunks.some(id=>!data.records.has(id))}
-                    onClick={()=>saveJSON(id.slice(7)+'.receipts.json',[item.receipt,...entry.chunks.map(id=>data.records.get(id)?.receipt)])}>Export all receipts</button>}
-                  <button className="btn small" disabled={locked} onClick={()=>run(async()=>{
-                    const result=await encryptedBackup(data,entry)
-                    if(active.current)saveJSON(id.slice(7)+'.encrypted.json',result)
-                  })}>Export ciphertext</button>
+                  {entry.chunks.length>0&&<button className="btn small" disabled={locked}
+                    onClick={()=>run(()=>saveStream(id.slice(7)+'.receipts.json',(1+entry.chunks.length+entry.indexes.length)*8192,
+                      'application/json',receipts(data,entry)))}>Export all receipts</button>}
+                  <button className="btn small" disabled={locked} onClick={()=>run(()=>saveStream(id.slice(7)+'.encrypted.json',
+                    entry.size*4/3,'application/json',encryptedChunks(data,entry)))}>Export ciphertext</button>
                 </div>
               </details>
             </article>
           })}</div>
+          {visible.length>shown&&<button className="btn" onClick={()=>showMore(shown+pageSize)}>Show more · {shown} of {visible.length}</button>}
         </>}
       </section>
       <details className="card"><summary><ShieldCheck size={16}/> Storage signing key</summary>
         <p>This browser remembers the first key it sees for this wallet. Compare the fingerprint with your node before relying on its receipts.</p>
         <code>{fingerprint(data.scope.publicKeyJwk)}</code>
       </details>
-      <SealedFiles scope={data.scope} records={data.packages} disabled={locked} full={full} refresh={refresh}
+      <SealedFiles scope={data.scope} records={data.packages} disabled={locked} full={full} refresh={async()=>{await refresh()}}
         read={(item:RecordItem)=>readRecord(data.scope,item)} save={save}/>
     </>}
   </div>

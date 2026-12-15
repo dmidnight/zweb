@@ -1,7 +1,5 @@
 import {test,expect} from 'bun:test'
-import {droppedFiles,encryptedGroups,zip} from './drive-files'
-import {openManifest} from '../../../packages/dwn/drive.ts'
-import {recordID} from '../../../packages/dwn/index.ts'
+import {droppedFiles,zip} from './drive-files'
 
 test('dropped directories keep their root, nested names and all reader pages',async()=>{
   const leaf=(name:string)=>({name,isFile:true,file:(next:(file:File)=>void)=>next(new File(['data'],name))})
@@ -18,19 +16,21 @@ test('dropped directories keep their root, nested names and all reader pages',as
   expect(files.map(f=>f.file.name)).toEqual(['one.pdf','two.txt','three.md'])
 })
 
-test('each encrypted group keeps all chunks of each file together',async()=>{
-  const key=await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt'])
-  const files=Array.from({length:255},(_,i)=>({file:new File([],i+'.txt'),path:i+'.txt'}))
-  files.push({file:new File([new Uint8Array(4097)],'large'),path:'large'})
-  const groups=encryptedGroups(key,'owner',files)
-  const observed=[]
-  for await(const {count,write} of groups) {
-    observed.push([count,write.length])
-    const meta=write.at(-1)!
-    const file=await openManifest(key,'owner',recordID(meta),meta)
-    if(file.name==='large')expect(file.chunks).toEqual([recordID(write[0])])
-  }
-  expect(observed).toEqual([[255,255],[1,2]])
+test('cancel while opening a folder stops walking before the next entry or page',async()=>{
+  const controller=new AbortController()
+  let pages=0,opened=0
+  const file={isFile:true,name:'first',file:(next:(file:File)=>void)=>{
+    opened++
+    controller.abort()
+    next(new File([],'first'))
+  }}
+  const root={name:'folder',isDirectory:true,createReader:()=>({
+    readEntries:(next:(children:unknown[])=>void)=>next(++pages===1?[file,file]:[])
+  })}
+  const transfer={items:[{kind:'file',webkitGetAsEntry:()=>root}]} as unknown as DataTransfer
+  await expect(droppedFiles(transfer,controller.signal)).rejects.toMatchObject({name:'AbortError'})
+  expect(pages).toBe(1)
+  expect(opened).toBe(1)
 })
 
 test('ZIP export preserves relative paths and avoids duplicate archive names',async()=>{

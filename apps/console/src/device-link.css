@@ -1,0 +1,27 @@
+.wl-link{min-width:0;overflow-wrap:anywhere}
+.wl-link .row{flex-wrap:wrap}
+.wl-security .wl-link{background:#f1fbf8;border-color:#c1e6dc}
+.wl-start{display:flex;gap:16px;align-items:center}
+.wl-start>svg{color:var(--teal);width:30px;height:30px}
+.wl-start button{flex-shrink:0}
+.wl-start p{margin-top:5px;color:#435b5b}
+.wl-link label{display:block;font-weight:500;margin-bottom:6px}
+.wl-link small{display:block;font-size:13px;color:#516176;line-height:1.5;margin-top:10px}
+.wl-link .wl-time{display:inline-flex;align-items:center;gap:5px;font-size:13px;font-variant-numeric:tabular-nums;color:#39655f}
+.wl-link .wl-service{padding:12px 0;border-bottom:1px solid var(--line)}
+.wl-code{display:flex;align-items:center;gap:12px}
+.wl-code button{flex-shrink:0}
+.wl-link textarea{font:16px/1.5 ui-monospace,monospace;min-height:0;resize:none;padding:12px;width:100%;overflow-wrap:anywhere;user-select:all}
+.wl-link input.wl-digits,.wl-link output.wl-digits{font:600 clamp(19px,6vw,28px)/1.4 ui-monospace,monospace;font-variant-numeric:tabular-nums;letter-spacing:.18em;display:block;text-align:center;padding:12px}
+.wl-link input.wl-digits{width:14ch}
+.wl-link input.wl-digits[aria-invalid=true]{border-color:#922f29}
+.wl-link p[role=alert]{margin-top:8px;color:#922f29}
+.wl-link output.wl-digits{color:#07584b;background:#e9f9f4;border-radius:10px;border:1px solid #b4e5d9;margin:0 0 16px}
+.wl-link .wl-error{margin-top:0}
+.wl-welcome .wl-link textarea{display:block;user-select:text}
+.wl-welcome .wl-link .wl-error,.wl-welcome .wl-link textarea~button,.wl-welcome .wl-link .wl-back{margin-top:14px}
+@media(max-width:720px){
+ .wl-start,.wl-code{flex-direction:column;align-items:stretch}
+ .wl-start>svg{display:none}
+ .wl-link .btn{min-height:44px;width:100%;white-space:normal}
+}

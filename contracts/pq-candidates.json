@@ -82,7 +82,7 @@
     },
     {
       "name": "wallet",
-      "implementation": "zweb.candidate.wallet/1#sha256:65a01ad760ce98955a5ac65ad6a3841db49c6459418b36d264440ef11788383f",
+      "implementation": "zweb.candidate.wallet/1#sha256:1eb7e8d88bfbb475647d3b1d247ed4156510af5c38609fbecbf29c77b100755d",
       "files": [
         [
           "apps/console/public/assets/device_signature.js",
@@ -95,6 +95,14 @@
         [
           "apps/console/public/assets/device_worker.js",
           "10cef29c560ca39cde8afe6301c60e44cf4a3e189eb7487c1bd08a1d3d5aed60"
+        ],
+        [
+          "apps/console/src/DeviceLink.tsx",
+          "f5d287bec23b5b5edb746a15d99216e26ce896405db498022423c7690f5ac3c1"
+        ],
+        [
+          "apps/console/src/Wallet.tsx",
+          "bf038efdffa6bb821adc18d406804b57cc4a2713b0512c46f18454af7ef09729"
         ],
         [
           "apps/console/src/WitnessedApproval.tsx",
@@ -110,19 +118,31 @@
         ],
         [
           "apps/console/src/account-recovery.ts",
-          "4e18b6b3dd90777b6356b5abbb26f78c7033b0ed7d647cc5bde674ff8a9e17da"
+          "43e87dd04800e41eff669c5e6ff454a41a78fe2534930680dea8d94d04bd717d"
         ],
         [
           "apps/console/src/device-keys.ts",
-          "306dacb6c4e9d1936f0c212097e97e7c95232d637dc1ffcacdf551d8fe492760"
+          "79ec28b27fd7547eb3ad68f4d8ee76ea27fe09064ac703a5c0788955fef20a8b"
+        ],
+        [
+          "apps/console/src/device-link.ts",
+          "e0ffadf469253860e0420f35d73d3b58b5ee87827a7044761d2f75d7dc053ad8"
         ],
         [
           "apps/console/src/device-signature.ts",
           "94ecd24d753fec91280978490f8e5f273daaae821180882e7a07b8476e4cc076"
         ],
         [
+          "apps/console/src/link-crypto.ts",
+          "02e8f41a2ca036a3601ce0db74fe1bcad85a43a176ed8f1447157c984f93c995"
+        ],
+        [
+          "apps/console/src/main.tsx",
+          "9911ec3e2b4ff8731b0b5c67079c6ee731ce5599910f3ba9b4235af165531ae3"
+        ],
+        [
           "apps/console/src/session.ts",
-          "a61c49af2829bf9dba4253f4be048e0480db53363674808b247bb47a92a4ed6d"
+          "0af1b4ad9ddc39e49ce722c35c11c0b50823fc53695b78a4db509437b4f3dcc2"
         ],
         [
           "apps/console/src/wallet-backup.ts",
@@ -133,8 +153,16 @@
           "93676e69be1c15dff66696ace4a96772519dead53db3f953db6858ed536a78a9"
         ],
         [
+          "apps/verifier/passkey.ts",
+          "36c6e85d1b62f3bd69cb5e822650819b1e046bc366b4aef8674dde0b6bda5eb8"
+        ],
+        [
           "backend/src/auth.rs",
-          "be5e152dc2b4d0ec3fce1d2c606507a61154607c347675a61f0d8659f8062877"
+          "22c870fbff26a49a151d4fafc95e0e44462d7ce22f0604dcc7d0e51da89869ae"
+        ],
+        [
+          "backend/src/auth/link.rs",
+          "7879101e49697ef07ba92e33859f9f5e2fa86df7da76d2b91b63f160580289ec"
         ],
         [
           "backend/src/auth/witnessed.rs",
@@ -181,12 +209,40 @@
           "6c9f32017cefe61ead344e69b74d89743bf06412719ecfa402af786a3a2df366"
         ],
         [
+          "crates/kem/Cargo.lock",
+          "0f8e80672b537156120efda2e792d4b24c214ad8c3d6a394873722fea53ed3c9"
+        ],
+        [
+          "crates/kem/Cargo.toml",
+          "b1b3580d8ea2906f8a85202c1ceabecc4db6a9aaac1b91a96570862805abfaa3"
+        ],
+        [
+          "crates/kem/src/lib.rs",
+          "a9da0835c15cdf3db0076a8fb68a331c300a1f8d963185508d381f23c6af08f5"
+        ],
+        [
           "crates/signature/Cargo.toml",
           "f499a570599f7f0a7341f28a46cec788aa3b1df5a6a97371616714f079d8282d"
         ],
         [
           "crates/signature/src/lib.rs",
           "abb8a8fe1b06bc399976b6956b0a572e827acbf42f22908515ced759d30537df"
+        ],
+        [
+          "packages/kem/asset.ts",
+          "4e50e320eabafbd797b3576b4abdd9f5de25fb19a1ccfaa24bfcb2538c705c55"
+        ],
+        [
+          "packages/kem/index.ts",
+          "4ecfb902216100258bbae1532c03a409bf692e11465948c095ddc0dee4c4c72d"
+        ],
+        [
+          "packages/kem/zweb_kem.js",
+          "b1be7756a560c84413c9ba688bd0281743ca29fb373a508147a2087e83eb1e94"
+        ],
+        [
+          "packages/kem/zweb_kem_bg.wasm",
+          "db4109cacfe745c67a3b75244592da7534f2b2ffe7b3cd22890173c0a635b8b6"
         ],
         [
           "packages/pq/asset.ts",
@@ -203,6 +259,10 @@
         [
           "scripts/device-signature.ts",
           "dca5851204e65f24719f441edf890f41712d1bddc21408d525ecda78545e2a50"
+        ],
+        [
+          "scripts/link-e2e.ts",
+          "f0e2fb0bb1745beb204a977c213db87927a5735576237a3b97e4b765a6297b89"
         ],
         [
           "scripts/pq-wallet.ts",
@@ -372,7 +432,7 @@
     },
     {
       "name": "storage",
-      "implementation": "zweb.candidate.storage/1#sha256:3e6d1c357dac369e598a0aabc41d0a4cc14ed26feed4863205e579198a78413a",
+      "implementation": "zweb.candidate.storage/1#sha256:3e37967bb3b789aa0373ead63491c1adafd57931abd2fa02e75ab12c5fc691b3",
       "files": [
         [
           "apps/console/src/SealedFiles.tsx",
@@ -380,15 +440,23 @@
         ],
         [
           "apps/console/src/Storage.tsx",
-          "0b4aeb29fe7e879b7a069bd819c2f6ef05ed421c966c5f1ea72ea39e90a1a1f9"
+          "84d361a4b8ca4763c0b2e56be2656f9ccb6bd31d730bb8a5e69c0d69f07e160c"
         ],
         [
           "apps/console/src/drive-files.ts",
-          "518f8ab3452fe90460f8b11995b901bc2017d9f11a1dbcfb3ac6d93c1d737865"
+          "2efdd9a19b6caa8d100304abd56337f8038c015f6b2309b164a69ab2c99cc96c"
         ],
         [
           "apps/console/src/drive-sync.ts",
-          "3700ad067196287ec3202678abf8601f7362da2d7fa6fab814e407632211e46e"
+          "76f1e3da67cee652a293f1ad196477ca8f28f2e5c83abfea8ac44ad30898563b"
+        ],
+        [
+          "apps/console/src/drive-transfer.ts",
+          "a970a9f20eb6f77a120d073cf367578ea2595e596029b2241bbc7b49b14a1386"
+        ],
+        [
+          "apps/console/src/drive-zip.ts",
+          "73e356dcf095676368df03d6078147f9e3ea95c8c2d3e50e4b4cfba5461ce1ec"
         ],
         [
           "backend/src/common.rs",
@@ -400,15 +468,43 @@
         ],
         [
           "backend/src/dwn.rs",
-          "f85dd3eeaaa1563d7a229e032637cb694a72b5aa7fa106d3023a8bcfd4cb293d"
+          "fb34bf13fe07b751cc181799ca6c0a1f60d7cd5d7c6fed4e5ddf1d0e4e44f3e0"
         ],
         [
           "backend/src/dwn/batch.rs",
-          "94b044fe1956a46f834e62c8f8ad7e723e116230abbdff27863296ab61da754d"
+          "fee5a35dbbc44294176cfeec162a039516652c90f2afab60cfdd213c80415e24"
+        ],
+        [
+          "backend/src/dwn/objects.rs",
+          "ce0784e547125ded3a855a3050e7dc6431e07e019307d57da6a1b8c55a50bbfd"
         ],
         [
           "backend/src/dwn/signature.rs",
           "161acc16385e8a3ef9acdbc21efac3c6f73bea416c16dc476ce1fb249c77ce5c"
+        ],
+        [
+          "backend/src/dwn/transfer.rs",
+          "792e71c56978b46537a65b8fdc143d59c99683e55d27f4968e4f3811ba76fae7"
+        ],
+        [
+          "backend/src/dwn/transfer_wire.rs",
+          "6aa1bd57111c08c989ce555186f57782ca99b0ab21cbfbdcc245f3d4226a27ec"
+        ],
+        [
+          "backend/src/http.rs",
+          "f46f2c0d05b2664fae4c1c23fe5ccb5ae7d6a6bfdaed0b3108f9371f714d76bc"
+        ],
+        [
+          "backend/src/storage.rs",
+          "6bebd98fb0f1f09dbf14c6c2cda9ff69762c1703670a51007901435125a096dc"
+        ],
+        [
+          "backend/src/storage/archive.rs",
+          "8234b9c769d91904aebd96c396dfe1116b6ef7dfc9d6dfe3626cd5336631b70f"
+        ],
+        [
+          "backend/src/storage/blobs.rs",
+          "194942faee3fd6156d86c162b40efa5a51e7559b4d4d1e62fa6be3936dee6d10"
         ],
         [
           "crates/authority/Cargo.lock",
@@ -439,12 +535,16 @@
           "abb8a8fe1b06bc399976b6956b0a572e827acbf42f22908515ced759d30537df"
         ],
         [
+          "db/migrations/001_realm.sql",
+          "747bd313bd983e7ed057289590edfc5f2b4bc11f1d702cb19696f74e79e37f21"
+        ],
+        [
           "packages/dwn/drive.ts",
-          "b6390c225aa8002dfa421232539d71c2def386439084dadcd73e70de5ccf2195"
+          "0cfca134569189fb0d2b4ef5b90ac405c5774cc2691304340d9d338159ad1c29"
         ],
         [
           "packages/dwn/index.ts",
-          "158824e0cf9c8664bc80a8d3feb802653c4889f19eb294ec8a7571a64e290af4"
+          "0e63a6610cf1744c0c94db5ff2eda8a0223280f0cd0a95e9cc7cab5a5e30ac00"
         ],
         [
           "packages/pq/asset.ts",
@@ -461,6 +561,18 @@
         [
           "scripts/pq-dwn.ts",
           "861acef284ade65167094d571d4d0607ea984193677f03f16e00dff799ddf0c1"
+        ],
+        [
+          "scripts/recovery-wallet-offline.ts",
+          "fc8ae810eda34b07855503ec6d5cf5d3ae95db0ecc9bfb26ba050d3949ee1f03"
+        ],
+        [
+          "scripts/storage-e2e.ts",
+          "d5f16d1ae028316129b61ea0b1039b39b1335dbd6990bf40d4a89a9ded95c076"
+        ],
+        [
+          "scripts/transfer-e2e.ts",
+          "a2e3acd1e865adcb19c6d07e17330a3f6f0e11d7c895fa6341d50023becbf1e4"
         ]
       ]
     },

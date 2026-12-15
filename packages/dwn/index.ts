@@ -11,16 +11,22 @@ export type Receipt={body:Body,publicKeyJwk:StoragePublicKey,signature:string}
 export type Scope={origin:string,account:string,publicKeyJwk:StoragePublicKey}
 function check(ok:unknown,why:string):asserts ok{if(!ok)throw Error(why)}
 function encode(raw:Uint8Array){
+ if(typeof raw.toBase64==='function')return raw.toBase64({alphabet:'base64url',omitPadding:true})
  let ascii=''
  for(let i=0;i<raw.length;i+=8192)ascii+=String.fromCharCode(...raw.subarray(i,i+8192))
  return btoa(ascii).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'')
 }
 function decode(input:string){
  check(typeof input==='string'&&input.length<=699051&&/^[A-Za-z0-9_-]+$/.test(input),'Invalid encoding.')
+ const raw=typeof Uint8Array.fromBase64==='function'
+   ?Uint8Array.fromBase64(input,{alphabet:'base64url'}):decodeBinary(input)
+ check(encode(raw)===input,'Invalid encoding.')
+ return raw
+}
+function decodeBinary(input:string){
  const binary=atob(input.replaceAll('-','+').replaceAll('_','/'))
  const raw=new Uint8Array(binary.length)
  for(let i=0;i<raw.length;i++)raw[i]=binary.charCodeAt(i)
- check(encode(raw)===input,'Invalid encoding.')
  return raw
 }
 export const recordID=(ciphertext:string)=>'sha256:'+bytesToHex(sha256(decode(ciphertext)))

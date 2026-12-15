@@ -14,7 +14,14 @@ const site=Bun.serve({hostname:'127.0.0.1',port:0,fetch(request){
     case '/api/ready': return Response.json({ready:true})
     case '/': return new Response(`<!doctype html><title>Zweb</title>
       <p>Checking desktop WebAuthn availability…</p>
-      <script>fetch("/${challenge}/"+String(window.isSecureContext && typeof PublicKeyCredential!=="undefined"))</script>`,
+      <script>
+        (async () => {
+          let available = false
+          try {
+            available = window.isSecureContext && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()
+          } finally { await fetch("/${challenge}/"+String(available)) }
+        })()
+      </script>`,
       {headers:{'Content-Type':'text/html','Cache-Control':'no-store'}})
     case '/'+challenge+'/true': outcome.resolve(true);return new Response('OK')
     case '/'+challenge+'/false': outcome.resolve(false);return new Response('Unavailable')
@@ -28,8 +35,9 @@ try {
   }})
   const timeout=setTimeout(()=>outcome.resolve(false),30000)
   try {
-    assert(await Promise.race([outcome.promise,child.exited.then(()=>false)]),'Desktop WebAuthn probe failed')
-    console.log('The desktop window opened with WebAuthn available in a secure context.')
+    assert(await Promise.race([outcome.promise,child.exited.then(()=>false)]),
+      'Desktop window did not report a built-in authenticator. Check Mac screen lock and passkey settings.')
+    console.log('The desktop browser reports a built-in user-verifying authenticator on localhost.')
   } finally {
     clearTimeout(timeout)
     if(child.exitCode===null&&!child.signalCode)child.kill('SIGTERM')

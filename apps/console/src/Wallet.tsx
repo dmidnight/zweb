@@ -1,8 +1,10 @@
 import {EnrollKit,RestoreKit} from './WalletRecovery'
+import {LinkSource,LinkTarget} from './DeviceLink'
 import {WitnessedSecurity} from './WitnessedSecurity'
 import type {WitnessedBinding} from './witnessed'
-import {useState} from 'react'
-import {ArrowRight, Fingerprint, KeyRound, LockKeyhole, LogOut, Plus, ShieldCheck} from 'lucide-react'
+import {useEffect,useState} from 'react'
+import {localSignerFingerprints,signerIds} from './device-keys'
+import {ArrowRight, Fingerprint, KeyRound, LockKeyhole, LogOut, MonitorSmartphone, Plus, ShieldCheck} from 'lucide-react'
 import './wallet.css'
 
 function useAction(){
@@ -88,26 +90,52 @@ function WalletArt(){
   </svg>
 }
 
-export default function Welcome({enroll,login}:{enroll:(name:string)=>Promise<void>,login:()=>Promise<void>}){
+export default function Welcome({enroll,login,signedIn}:{enroll:(name:string,attachment:AuthenticatorAttachment)=>Promise<void>,login:()=>Promise<void>,signedIn:()=>Promise<void>}){
   const [name,setName]=useState('')
+  const [external,chooseExternal]=useState(false)
   const [restoring,toggle]=useState(false)
+  const [linking,link]=useState(false)
+  const [profile,setProfile]=useState<'checking'|'empty'|'local'|'unavailable'>('checking')
   const {run,busy,error}=useAction()
   const supported=window.isSecureContext && !!window.PublicKeyCredential
+  useEffect(()=>{
+    if(restoring||linking||!supported)return
+    let stale=false
+    signerIds().then(ids=>{
+      if(!stale)setProfile(ids.size?'local':'empty')
+    },()=>{if(!stale)setProfile('unavailable')})
+    return ()=>{stale=true}
+  },[restoring,linking,supported])
+  const ready=supported&&(profile==='empty'||profile==='local')
+  const local=profile==='local'
+  const access=<>
+    <button type="button" className="btn" disabled={!!busy||!ready} onClick={()=>link(true)}><MonitorSmartphone size={19}/>Link this device</button>
+    <button type="button" className="wl-recover" disabled={!!busy||!ready} onClick={()=>toggle(true)}>Recover with wallet kit</button>
+  </>
   return <main className="wl-welcome">
     <section>
       <div className="wl-logo"><img src="/mark.svg" width="35" height="35" alt=""/> {process.env.ZWEB_BRAND}</div>
-      {restoring?<RestoreKit cancel={()=>toggle(false)}/>:<form onSubmit={e=>{e.preventDefault();if(name.trim())run('create',()=>enroll(name.trim()))}}>
-        <h1>Create your wallet</h1>
-        <p>Use a passkey to sign in, collect credentials and approve work across organizations.</p>
+      {linking?<LinkTarget cancel={()=>link(false)} signedIn={signedIn}/>:restoring?<RestoreKit cancel={()=>toggle(false)}/>:<form onSubmit={e=>{e.preventDefault();if(ready&&name.trim())run('create',()=>enroll(name.trim(),external?'cross-platform':'platform'))}}>
+        <h1>{local?'Open your wallet':'Create your wallet'}</h1>
+        <p>{local?'Choose a passkey you set up in this browser or app.':'Save a passkey on this device. On a Mac, use Touch ID or your screen lock.'}</p>
+        {!supported&&<div className="wl-error" role="alert">Passkeys require a compatible browser on HTTPS or localhost.</div>}
+        {profile==='unavailable'&&<div className="wl-error" role="alert">Allow persistent site storage and reload to use this wallet.</div>}
+        {error&&<div className="wl-error" role="alert">{error}</div>}
+        {local&&<>
+          <button className="btn primary" type="button" disabled={!!busy} onClick={()=>run('login',login)}><Fingerprint size={21}/>{busy==='login'?'Waiting for your passkey…':'Sign in with passkey'}</button>
+          {access}
+          <div className="wl-line">Or create a separate wallet</div>
+        </>}
         <label htmlFor="wl-name">Display name</label>
         <input id="wl-name" placeholder="Your name" value={name} autoComplete="name" maxLength={80} required onChange={e=>setName(e.target.value)}/>
-        {!supported&&<div className="wl-error" role="alert">Passkeys require a compatible browser on HTTPS or localhost.</div>}
-        {error&&<div className="wl-error" role="alert">{error}</div>}
-        <button className="btn primary" disabled={!supported||!name.trim()||!!busy}>{busy==='create'?'Confirm on your device':'Create wallet'}<ArrowRight size={18}/></button>
-        <div className="wl-line">Already have a wallet?</div>
-        <button className="btn" type="button" disabled={!supported||!!busy} onClick={()=>run('login',login)}><Fingerprint size={21}/>{busy==='login'?'Waiting for your passkey…':'Sign in with passkey'}</button>
-        <button type="button" className="btn" disabled={!!busy} onClick={()=>toggle(true)}>Recover with wallet kit</button>
-        <div className="wl-info"><LockKeyhole size={16}/><span>Your passkey unlocks this wallet. This browser holds your ML-DSA signing key and file key. Save a recovery kit before changing browsers or clearing site data. The service can read hosted credentials.</span></div>
+        <label className="wl-external"><input type="checkbox" checked={external} disabled={!!busy} onChange={event=>chooseExternal(event.target.checked)}/>Use a phone or security key instead</label>
+        <button className={local?'btn':'btn primary'} disabled={!ready||!name.trim()||!!busy}>{busy==='create'?'Confirm on your device':'Create wallet'}<ArrowRight size={18}/></button>
+        {!local&&<>
+          <div className="wl-line">Already have a wallet?</div>
+          {profile==='empty'&&<p>Link this browser or app from a device where you’re already signed in. You’ll find the code under <b>Passkeys</b>.</p>}
+          {access}
+        </>}
+        <div className="wl-info"><LockKeyhole size={16}/><span>Your signing and file keys stay on your enrolled devices. The service can read hosted credentials.</span></div>
       </form>}
     </section>
     <aside>
@@ -118,16 +146,31 @@ export default function Welcome({enroll,login}:{enroll:(name:string)=>Promise<vo
 }
 
 type Device={fingerprint:string,bindingFingerprint:string,deviceFingerprint:string,createdAt?:string,deviceType:string,backedUp:boolean,transports?:string[]}
+function passkeyDetails(device:Device){
+  const sync=device.backedUp?'Passkey backed up by provider':device.deviceType==='multiDevice'?'Passkey supports sync':'Device-bound passkey'
+  const transports=(device.transports??[]).map(t=>t==='internal'?'Built-in authenticator':t==='hybrid'?'Nearby device':t.toUpperCase())
+  return [sync,...transports].join(' · ')
+}
 type SecurityProps={
   user:{id:string,name:string,createdAt:string,passkeys:number,devices:Device[],witnessed?:WitnessedBinding}
   addPasskey:()=>Promise<void>
   removePasskey:(fingerprint:string)=>Promise<void>
   logout:()=>Promise<void>
+  refresh:()=>Promise<void>
 }
-export function Security({user,addPasskey,removePasskey,logout}:SecurityProps){
+export function Security({user,addPasskey,removePasskey,logout,refresh}:SecurityProps){
   const {run,busy,error}=useAction()
   const [success,setSuccess]=useState(false)
   const [removing,setRemoving]=useState('')
+  const [linkAttempt,reset]=useState(0)
+  const [signers,identify]=useState<Set<string>|null>()
+  useEffect(()=>{
+    let stale=false
+    localSignerFingerprints().then(keys=>{if(!stale)identify(keys)},()=>{if(!stale)identify(null)})
+    return ()=>{stale=true}
+  },[user.devices])
+  const local=(device:Device)=>signers?.has(device.deviceFingerprint)===true
+  const enrolled=user.devices.filter(local)
   const date=(value:string)=>new Date(value).toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'})
   return <div className="stack wl-security">
     <div className="page-head"><h1>Wallet security</h1>
@@ -138,30 +181,37 @@ export function Security({user,addPasskey,removePasskey,logout}:SecurityProps){
       <div><div className="eyebrow">Wallet ID</div><code>{user.id}</code></div>
       <p className="muted">Created {date(user.createdAt)}</p>
     </section>
+    <LinkSource key={linkAttempt} wallet={user.id} disabled={!!busy||user.passkeys>=10} refresh={refresh} reset={()=>reset(i=>i+1)}/>
     <section className="card stack">
       <div className="page-head"><h2>Passkeys ({user.passkeys})</h2>
-        <button className="btn primary" disabled={!!busy||user.passkeys>=10} onClick={()=>run('add',async()=>{setRemoving('');setSuccess(false);await addPasskey();setSuccess(true)})}><Plus size={16}/>{busy==='add'?'Confirm on your device':'Add passkey'}</button>
+        <button className="btn" disabled={!!busy||user.passkeys>=10} onClick={()=>run('add',async()=>{setRemoving('');setSuccess(false);await addPasskey();setSuccess(true)})}><Plus size={16}/>{busy==='add'?'Confirm on your device':'Add passkey'}</button>
       </div>
-      <p>Each passkey has its own signing key in this browser. A synced passkey alone cannot open your wallet elsewhere. Create a recovery kit to restore access and files on another device.</p>
+      <p>{user.passkeys>=10?'Remove a passkey before setting up another device.':'Add a passkey to sign in another way on this device. A synced passkey alone can’t open the wallet in a different browser or app.'}</p>
       {busy==='add'&&<p role="status">First verify an existing passkey. Then follow the prompt to create another one.</p>}
       {error?<div className="wl-error" role="alert">{error}</div>:success&&<p role="status">Passkey added.</p>}
+      {signers!==undefined&&!enrolled.length&&<p role="alert">Couldn’t identify a local signing key. Check site storage or use another enrolled device.</p>}
       {(user.devices??[]).map((d,i)=><div className="wl-device" key={d.fingerprint}>
-        <KeyRound size={20}/><div><b>Passkey {i+1}</b>{d.createdAt&&' · '+date(d.createdAt)}
-        <p className="muted">{[d.deviceType==='multiDevice'?'Multi-device':'Single-device',d.backedUp?'Passkey backed up':'',...(d.transports??[]).map(t=>t==='hybrid'?'nearby device':t)].filter(Boolean).join(' · ')}</p>
-        <p>ML-DSA-65 · Enrollment fingerprint</p><code>{d.bindingFingerprint}</code>
+        <KeyRound size={20} aria-hidden="true"/><div>
+        <div className="wl-title"><b>Passkey {i+1}</b>
+          {enrolled.length>0&&<span className={'badge'+(local(d)?' wl-current':'')}>{local(d)?'This browser or app':'Another browser or app'}</span>}
+        </div>
+        {d.createdAt&&<p>Added {new Date(d.createdAt).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'})}</p>}
+        <p className="muted">{passkeyDetails(d)}</p>
         <details><summary>Key fingerprints</summary>
+          <p>Enrollment</p><code>{d.bindingFingerprint}</code>
           <p>ML-DSA-65 device key</p><code>{d.deviceFingerprint}</code>
           <p>Passkey</p><code>{d.fingerprint}</code>
         </details>
-        {user.passkeys>1 && (removing===d.fingerprint?
+        {user.passkeys>1 && (local(d)&&enrolled.length===1?
+          <p className="muted">To remove this passkey, sign in on another linked device or add a second passkey here.</p>:removing===d.fingerprint?
           <div className="wl-confirm">
-            <p>Remove passkey {i+1} from this wallet? Confirm with a different passkey. This will sign you out on every device and leave the saved key in your passkey provider.</p>
+            <p>Remove passkey {i+1} from this wallet? Confirm with a different passkey. This signs you out everywhere. The device keeps its local file key, any downloaded files and the saved passkey.</p>
             <div className="row">
               <button className="btn danger" disabled={!!busy} onClick={()=>run('remove',()=>removePasskey(d.fingerprint))}>{busy==='remove'?'Waiting for verification…':'Remove and sign out'}</button>
               <button className="btn" disabled={!!busy} onClick={()=>setRemoving('')}>Cancel</button>
             </div>
           </div>:
-          <div><button className="btn small danger" disabled={!!busy} onClick={()=>{setSuccess(false);setRemoving(d.fingerprint)}}>Remove passkey {i+1}</button></div>)}
+          <div><button className="btn small danger" disabled={!!busy||!enrolled.length} onClick={()=>{setSuccess(false);setRemoving(d.fingerprint)}}>Remove passkey {i+1}</button></div>)}
         </div>
       </div>)}
     </section>
