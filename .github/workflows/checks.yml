@@ -4,10 +4,13 @@ permissions:
   contents: read
 jobs:
   wallet:
-    runs-on: ubuntu-latest
+    # The locked Playwright version supports Ubuntu 24.04.
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
       COMPOSE_PROJECT_NAME: wallet-check
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
