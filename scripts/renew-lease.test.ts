@@ -21,7 +21,7 @@ function scenario(){
   const iso=(offset:number)=>new Date(clock+offset).toISOString()
   const plan={amount:'3000',bytes:50000,days:1,pool:'ironwood',confirmations:10}
   const grant={plan,token:'e'.repeat(43),renewUrl:origin+'/api/lease/renew',cycles:2,maxFee:'15000',expiresAt:iso(day*3)}
-  const state={sends:0,requests:0,pending:false,offline:false,wrongPrice:false,badReceipt:false,ambiguous:false,revoked:false}
+  const state={sends:0,requests:0,pending:false,offline:false,wrongPrice:false,badReceipt:false,ambiguous:false,revoked:false,extra:{},quoteSwap:false,wrongService:false,blockHash:'3'.repeat(64)}
   const tx=()=>String(index+1).repeat(64)
   const request:PaymentRequest=(url,o)=>{
     state.requests++
@@ -31,17 +31,18 @@ function scenario(){
     const id='order-'+index
     const target=origin+'/api/lease/pay/'+id
     const accepted={network:'zcash:mainnet',asset:'ZEC',scheme:'exact-zec',amount:state.wrongPrice?'3100':'3000',
-      payTo:receivers[index],maxTimeoutSeconds:900,extra:{lease:plan,dcxNonce:'9'.repeat(64),minHeight:3800000,confirmations:10}}
-    const required={x402Version:2,resource:{url:target},accepts:[accepted]}
+      payTo:receivers[index],maxTimeoutSeconds:900,extra:{lease:plan,dcxNonce:'9'.repeat(64),minHeight:3800000,confirmations:10,...state.extra}}
+    const required={x402Version:2,resource:{url:target,description:state.wrongService?'Other service':'DWN storage lease',mimeType:'application/json'},accepts:[accepted]}
     if(url===grant.renewUrl)return Response.json({order:{id,status:'open',required,expiresAt:iso(900000)}})
     assert.equal(url,target)
     const sig=o.headers['PAYMENT-SIGNATURE']
+    if(!sig&&state.quoteSwap)accepted.payTo=receivers[1]
     if(!sig)return Response.json(required,{status:402,headers:{'PAYMENT-REQUIRED':encode(required)}})
     assert.deepEqual(JSON.parse(Buffer.from(sig,'base64').toString()),{x402Version:2,accepted,resource:required.resource,payload:{transaction:tx()}})
     if(state.offline)throw Error('response lost')
     if(state.pending)return Response.json({status:'pending'},{status:202})
     const receipt={invoice:id,transaction:tx(),amount:'3000',height:3900000,network:'zcash:mainnet',success:true,
-      confirmations:10,blockHash:'3'.repeat(64),startsAt:iso(0),expiresAt:iso(day),bytes:state.badReceipt?500:50000}
+      confirmations:10,blockHash:state.blockHash,startsAt:iso(0),expiresAt:iso(day),bytes:state.badReceipt?500:50000}
     return Response.json({status:'paid',receipt},{headers:{'PAYMENT-RESPONSE':encode(receipt)}})
   }
   const wallet=(intent:PaymentIntent)=>{
@@ -54,7 +55,7 @@ function scenario(){
   }
   const options={now:()=>clock,directory,request,wallet}
   return {run:()=>renew(grant,options),recover:()=>renew(grant,{...options,wallet:undefined,reconcile:tx()}),
-    grant,state,next:()=>{clock+=day;index++}}
+    grant,state,options,next:()=>{clock+=day;index++}}
 }
 test('lost response, pending, invalid receipt and bounded repeated settlement',async()=>{
   const {run,state,next}=scenario()
@@ -109,4 +110,37 @@ test('foreground renewal loop handles pending and successive terms, stops on unc
   assert.deepEqual(delays,[120000,900000,900000,900000])
   assert.equal(states.length,0)
   await assert.rejects(schedule(async()=>{throw Error('ambiguous')},async()=>assert.fail()),/ambiguous/)
+})
+
+test('refuse unknown grant constraints, changed service, receiver and inconsistent extensions before spending',async()=>{
+  const {grant,state,run}=scenario()
+  Object.assign(grant,{minimumRemainingDays:1})
+  await assert.rejects(run(),/Unknown grant terms/)
+  assert.equal(state.requests,0)
+  Reflect.deleteProperty(grant,'minimumRemainingDays')
+  state.wrongService=true
+  await assert.rejects(run(),/Unsupported lease challenge/)
+  state.wrongService=false
+  state.extra={pool:'other'}
+  await assert.rejects(run(),/Unsupported lease challenge/)
+  state.extra={}
+  state.quoteSwap=true
+  await assert.rejects(run(),/Invoice changed/)
+  assert.equal(state.sends,0)
+})
+
+test('concurrent recovery refuses a conflicting second settlement without sending again',async()=>{
+  const {state,run,grant,options}=scenario()
+  state.offline=true
+  await assert.rejects(run())
+  state.offline=false
+  const concurrent=renew(grant,{...options,request:async(url,o)=>{
+    const first=await options.request(url,o)
+    state.blockHash='4'.repeat(64)
+    assert.equal((await run()).status,'paid')
+    return first
+  }})
+  await assert.rejects(concurrent,/Conflicting settlement receipt/)
+  assert.equal((await run()).status,'waiting')
+  assert.equal(state.sends,1)
 })

@@ -240,7 +240,7 @@ fn tip(node: &impl Rpc) -> Result<i64> {
             && info["headers"] == h
             && digest(best)
             && (h..=h + 10).contains(&estimated)
-            && info["initialblockdownload"] != true
+            && info.get("initialblockdownload").is_none_or(|v| v == false)
             && info["consensus"]["chaintip"] == branch(h)
             && info["consensus"]["nextblock"] == branch(h + 1),
         503,
@@ -374,7 +374,12 @@ fn confirmed(
         confirmations >= depth
             && tx["confirmations"].as_i64().unwrap_or(0) >= confirmations
             && tx["vin"] == json!([])
-            && tx["vout"] == json!([]),
+            && tx["vout"] == json!([])
+            // Zakura v1.10.0 serializes V7 PQ transparent activity separately
+            // from vin/vout. Empty PQ vectors and absent coinbase are omitted.
+            && tx.get("pqvin").is_none_or(|v| v == &json!([]))
+            && tx.get("pqvout").is_none_or(|v| v == &json!([]))
+            && tx.get("coinbase").is_none(),
     )?;
     let raw = node.call("getrawtransaction", json!([transaction, 0]))?;
     let bytes = text(&raw);
@@ -460,6 +465,28 @@ mod tests {
         assert!(verify(&chain, &required, &txid, |_| panic!("rerouted listing")).is_err());
         required["accepts"][0]["extra"]["market"] = json!({"kind":"listing"});
         verify(&chain, &required, &txid, |n| Ok(n.get("vault").is_none())).unwrap();
+    }
+    #[test]
+    fn nu8_transparent_activity_is_rejected_before_inspection() {
+        let (mut chain, required, txid) = fixture(NU8 + 100);
+        for field in ["pqvin", "pqvout"] {
+            chain.0["getrawtransaction"][field] = json!([]);
+        }
+        confirmed(&chain, &txid, IRONWOOD, 10, |_| Ok(())).unwrap();
+        for (field, value) in [
+            ("pqvin", json!([{}])),
+            ("pqvout", json!([{}])),
+            ("pqvin", V::Null),
+            ("pqvout", json!({})),
+            ("coinbase", json!({"height":NU8+91})),
+        ] {
+            let mut changed = Chain(chain.0.clone());
+            changed.0["getrawtransaction"][field] = value;
+            assert!(confirmed(&changed, &txid, IRONWOOD, 10, |_| Ok(())).is_err());
+            assert!(verify(&changed, &required, &txid, |_| panic!("unexpected note inspection")).is_err());
+        }
+        chain.0["getblockchaininfo"]["initialblockdownload"] = json!("false");
+        assert!(tip(&chain).is_err());
     }
     #[test]
     fn outgoing_confirmations_reject_missing_depth_and_reorg() {

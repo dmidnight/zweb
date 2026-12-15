@@ -6,7 +6,8 @@ A renewal grant lets one payment agent ask a DWN to extend a lease for a fixed p
 
 1. Open **Storage lease** and approve the desired plan and cycle limit with your passkey. Copy the grant to an owner-only regular file outside this repository and any synced folder. Remove clipboard copies. The token is a secret.
 2. Independently verify the exact HTTPS provider in `renewUrl`, including its `/api/lease/renew` path. Check `expiresAt`, `cycles` (1–12), prepaid `plan.bytes`, `plan.days`, `plan.confirmations`, `plan.pool` and `plan.amount`. Set `maxFee` to a positive decimal string in zatoshis. Both amount and fee apply per cycle. The maximum anticipated spend in zatoshis is `cycles × (plan.amount + maxFee)`. A grant is supplied by the provider, so the copy alone is insufficient evidence of consent. Approve those limits and the provider separately in the external wallet.
-3. Set grant permissions to 0600. Assign a single payer and a single durable home directory to this lease. Disable parallel human payments. Never allow untrusted content to select the executable, policy or state directory.
+3. Use exactly the grant fields shown by the wallet and the fee cap. Timestamps use UTC with millisecond precision. The agent accepts only the current DWN storage lease challenge, with one approved alternative and the same terms, invoice and receiver across the order and HTTP 402 responses. Unexpected grant or challenge fields stop the tick before spending.
+4. Set grant permissions to 0600. Assign a single payer and a single durable home directory to this lease. Disable parallel human payments. Never allow untrusted content to select the executable, policy or state directory.
 
 A scheduler invokes this command once per check. **With an authorized adapter, this command can spend real mainnet ZEC.** Use absolute paths and a trusted local Bun installation.
 
@@ -41,6 +42,8 @@ Revoke the grant at the node and disable authorization in the wallet to stop fut
 ## Failure recovery
 
 The private journal at `~/.zweb-renewals/leases.sqlite` reserves a period, invoice and recipient before wallet invocation. Preserve this directory. Multiple hosts, snapshots, restoring old state or a replacement grant can bypass local deduplication. The wallet must also deduplicate durably. When an invocation times out without returning a transaction ID, automatic spending halts for that grant. Check the original wallet's history and the DWN invoice first.
+
+A recovery tick checks the saved invoice ID and receiver against the original reservation. If two responses for one transaction disagree, the first stored receipt is preserved and the conflicting response fails. Investigate with the provider and verify the transaction against the canonical chain before continuing. Never delete the journal to clear a conflict.
 
 Only after matching the exact transaction to the interrupted invoice, write the original lowercase 64-character transaction ID alone to an owner-only file and submit it without running the wallet.
 

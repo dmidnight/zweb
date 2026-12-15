@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import {cp,mkdtemp,rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {chromium,type Browser} from 'playwright'
+import {chromium,type APIResponse,type Browser} from 'playwright'
+import {renew} from './renew-lease.ts'
 import {launchLocal,type LocalService} from './local.ts'
 
 type Order={id:string,required:{x402Version:number,resource:{url:string},accepts:{payTo:string,amount:string,network:string,scheme:string}[]}}
@@ -25,11 +26,12 @@ try{
   const rpc=new TextDecoder().decode((await fixture.stdout.getReader().read()).value).trim()
   assert.match(rpc,/^http:\/\/127\.0\.0\.1:\d+$/)
   const dist=join(dir,'console')
-  service=await launchLocal({port:0,build:!prebuilt,dataDir:join(dir,'wallet'),reuse:false,
+  const options={dataDir:join(dir,'wallet'),reuse:false,
     env:{PATH:process.env.PATH,HOME:dir,TMPDIR:dir,WEB5_STATIC_DIR:dist,
       WEB5_ZEBRA_RPC_URL:rpc,WEB5_ZEBRA_COOKIE_FILE:join(dir,'rpc.cookie'),
       WEB5_ORCHARD_SOCKET:join(dir,'orchard.sock'),WEB5_ZEC_ZATS:'10000',ZWEB_LEASE_ZATS:'10000',
-      ZWEB_LEASE_DAYS:'30',ZWEB_LEASE_POOL:'ironwood'}})
+      ZWEB_LEASE_DAYS:'30',ZWEB_LEASE_POOL:'ironwood'}}
+  service=await launchLocal({...options,port:0,build:!prebuilt})
   assert.ok(service.owned)
   await cp(join(root,'apps/console/dist'),dist,{recursive:true})
   const {url}=service
@@ -90,7 +92,8 @@ try{
   await page.getByLabel('Renewal periods',{exact:true}).fill('2')
   const [grant]=await Promise.all([page.waitForResponse('**/api/lease/grant'),click('Authorize agent')])
   assert.equal(grant.status(),200)
-  const {token}=await grant.json() as {token:string}
+  const authorization=await grant.json()
+  const {token}=authorization as {token:string}
   assert.ok(token)
   const renewal=await agent('renew',token)
   assert.equal(renewal.status,200)
@@ -98,6 +101,28 @@ try{
   const address=await challenge(first)
   const firstTx='ba'.repeat(32)
   const firstPayment=proof(first,firstTx)
+  // Run the actual renewal client against the Rust service. Only the
+  // external wallet and chain are fixtures. Lose a committed response once.
+  let walletCalls=0
+  const policy={...authorization,maxFee:'15000'}
+  const renewOptions={directory:join(dir,'renewal'),wallet:(intent:import('../apps/api/pay-agent.ts').PaymentIntent)=>{
+    assert.equal(++walletCalls,1)
+    assert.equal(intent.payTo,address)
+    assert.equal(intent.amount,'10000')
+    return {orchardOnly:true,pool:'ironwood',fee:'10000',transaction:firstTx}
+  }}
+  await assert.rejects(renew(policy,{...renewOptions,request:async (target,init)=>{
+    const response=await fetch(target,init)
+    if(init.headers['PAYMENT-SIGNATURE']){
+      assert.equal(response.status,200)
+      await response.arrayBuffer()
+      throw Error('Dropped paid agent response')
+    }
+    return response
+  }}),/Dropped paid agent response/)
+  assert.equal((await renew(policy,renewOptions)).status,'paid')
+  assert.equal((await renew(policy,renewOptions)).status,'waiting')
+  assert.equal(walletCalls,1)
   const paid=await agent('pay/'+first.id,token,firstPayment)
   assert.equal(paid.status,200)
   assert.ok(paid.headers.get('payment-response'))
@@ -107,8 +132,19 @@ try{
   assert.equal(initial.renewal?.remaining,1)
   assert.equal(initial.quotaBytes,empty.plan.bytes)
   assert.equal((await agent('renew',token)).ok,false,'A renewal agent must wait until the renewal window')
-  assert.equal((await api('pay/'+first.id,firstPayment)).status(),200)
+  const duplicate=await api('pay/'+first.id,firstPayment)
+  assert.equal(duplicate.status(),200)
+  assert.equal(duplicate.headers()['payment-response'],paid.headers.get('payment-response'))
+  const changed=structuredClone(first)
+  changed.required.accepts[0].amount='10001'
+  const wrongTerms=await api('pay/'+first.id,proof(changed,firstTx))
+  assert.equal(wrongTerms.status(),422)
+  assert.equal(wrongTerms.headers()['payment-response'],undefined)
+  const wrongTx=await api('pay/'+first.id,proof(first,'bc'.repeat(32)))
+  assert.equal(wrongTx.status(),409)
+  assert.equal(wrongTx.headers()['payment-response'],undefined)
   assert.equal((await status()).expiresAt,initial.expiresAt)
+  assert.equal((await status()).renewal?.remaining,1)
   await page.reload()
   const [revoked]=await Promise.all([page.waitForResponse('**/api/lease/revoke'),click('Revoke agent')])
   assert.equal(revoked.status(),200)
@@ -124,16 +160,49 @@ try{
   assert.equal((await status()).expiresAt,initial.expiresAt)
   const secondTx='bb'.repeat(32)
   await page.getByLabel('Zcash transaction ID',{exact:true}).fill(secondTx)
-  const [extended]=await Promise.all([page.waitForResponse(res=>res.url()===url+'/api/lease/pay/'+second.id && res.status()!==402),click('Verify payment')])
+  // Forward the real browser submission once, but discard the committed reply
+  // before the wallet receives it. Only the test harness can see that reply.
+  const endpoint=url+'/api/lease/pay/'+second.id
+  const forwarded:APIResponse[]=[]
+  await page.route(endpoint,async route=>{
+    if(!route.request().headers()['payment-signature'])return route.continue()
+    forwarded.push(await route.fetch({maxRedirects:0,maxRetries:0}))
+    await route.abort('connectionreset')
+  })
+  await Promise.all([page.waitForEvent('requestfailed',r=>r.url()===endpoint),click('Verify payment')])
+  assert.equal(forwarded.length,1)
+  const [extended]=forwarded
   assert.equal(extended.status(),200)
-  assert.ok(extended.headers()['payment-response'])
+  const paidHeader=extended.headers()['payment-response']
+  assert.ok(paidHeader)
+  const original=await extended.json()
+  assert.equal(original.status,'paid')
+  assert.equal(original.receipt.invoice,second.id)
+  assert.equal(original.receipt.transaction,secondTx)
+  assert.deepEqual(JSON.parse(Buffer.from(paidHeader,'base64').toString()),original.receipt)
+  // Stop the wallet, custody and witness processes. Keep only the existing
+  // storage directory, browser session and disposable wire fixture.
+  await page.goto('about:blank')
+  await service.close()
+  service=await launchLocal({...options,port:Number(new URL(url).port),build:false})
+  assert.ok(service.owned)
+  assert.equal(service.url,url)
+  await page.goto(url+'/#/lease')
+  await page.getByText('Latest payment receipt',{exact:true}).click()
+  assert.deepEqual(JSON.parse(await page.locator('.lease details pre').innerText()),original.receipt)
+  const retry=await api('pay/'+second.id)
+  assert.equal(retry.status(),200)
+  assert.equal(retry.headers()['payment-response'],paidHeader)
+  assert.deepEqual(await retry.json(),original)
   const final=await status()
   assert.ok(final.expiresAt)
+  assert.equal(final.expiresAt,original.receipt.expiresAt)
+  assert.equal(final.order,null)
   assert.equal(Date.parse(final.expiresAt)-Date.parse(initial.expiresAt),30*86400000)
   assert.equal(final.quotaBytes,initial.quotaBytes)
-  assert.equal((await api('pay/'+second.id,proof(second,secondTx))).status(),200)
-  assert.equal((await status()).expiresAt,final.expiresAt)
+  assert.equal(forwarded.length,1)
   assert.deepEqual(errors,[])
+  console.log('Recovered the original receipt after losing the committed response and restarting services. One proof submission, one extension.')
   console.log('Verified two x402 lease periods, agent grant and revocation, distinct receivers and exactly-once extensions with isolated Rust fixtures.')
 }finally{
   try{await browser?.close()}finally{

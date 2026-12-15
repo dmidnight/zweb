@@ -54,7 +54,7 @@ test('settlement review also needs a recent matching runtime and canonical readb
   expect(check({batchSha256:sha('batch'),checkedAt:new Date((now-86401)*1000).toISOString()})).toBe(false)
 })
 
-import {compareAssets} from './deployment.ts'
+import {compareAssets,waitForHealth} from './deployment.ts'
 test('deployed asset comparison checks exact names and bytes',()=>{
   const entries=['aaa  a','bbb  b']
   compareAssets('bbb  b\naaa  a',entries)
@@ -72,4 +72,16 @@ test('operations accepts signed recovery evidence bound to the qualified build',
   const valid=(evidence:Buffer)=>verifyReview('operations',binding,release.publicKey,reviewer.publicKey,bytes,signature,evidence,150)
   expect(valid(proof)).toBe(true)
   expect(valid(Buffer.from('different report'))).toBe(false)
+})
+
+test('deployment waits only for a healthy restart of the same read-only image',()=>{
+  const states=['id starting true','id starting true','id healthy true']
+  let waits=0
+  waitForHealth(()=>states.shift()!,'id','web',()=>{waits++})
+  expect(waits).toBe(2)
+  for(const bad of ['other starting true','id unhealthy true','id starting false','other healthy true']){
+    expect(()=>waitForHealth(()=>bad,'id','web',()=>{waits++})).toThrow()
+  }
+  expect(waits).toBe(2)
+  expect(()=>waitForHealth(()=>'id starting true','id','web',()=>{})).toThrow('did not become healthy')
 })

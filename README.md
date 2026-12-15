@@ -16,11 +16,12 @@ Open <http://localhost:4180/> and create a passkey. A new installation starts em
 
 ## Production readiness
 
-Run `bun run readiness` to see which [acceptance gates](docs/production-readiness.md) have automated evidence for this checkout and which require independent review. `bun run check:production` exits unsuccessfully until the full release has the required signatures and operational measurements.
+Run `bun run readiness` to see which [acceptance gates](docs/production-readiness.md) have automated evidence for this checkout and which require independent review. `bun run check:production` exits unsuccessfully until the release passes qualification, deployment checks, independent approvals, signature verification and the public launch requirements.
 
 - [Recover a wallet and encrypted records](docs/wallet-recovery.md)
 - [Migrate storage between providers](docs/dwn-replication.md) and [separate signing and witness custody](docs/independent-custody.md)
-- [Verify funded settlement without spending](docs/settlement.md)
+- [Review the Zcash integration and reproduce local tests](docs/zcash-review.md)
+- [Recheck previously funded orders without sending another payment](docs/settlement.md)
 - [Operate the software factory](docs/software-factory.md)
 
 ## How Zweb works
@@ -43,7 +44,7 @@ Visit the [Zweb site](https://dmidnight.github.io/zweb/) or use `bun run site` f
 
 ## Provider treasuries
 
-Open <http://localhost:4180/#/treasuries> to register a vault with your organization. Paid sales settle to a specific provider vault. The marketplace operator collects listing fees separately. [Vault formation](docs/provider-vaults.md), [offline FROST signing](crates/treasury/README.md) and [withdrawal approvals](docs/disbursement.md) describe the custody boundaries and external wallet requirements.
+Open <http://localhost:4180/#/treasuries> to register a vault with your organization. Configured paid sales target a specific provider vault. The marketplace operator collects listing fees separately. [Vault formation](docs/provider-vaults.md), [offline FROST signing](crates/treasury/README.md) and [withdrawal approvals](docs/disbursement.md) describe the custody boundaries and external wallet requirements.
 
 ## Credential marketplace
 
@@ -60,7 +61,7 @@ Open <http://localhost:4180/#/proofs> to enroll with an independent issuer, prov
 
 To run the [combined storage and discovery node](docs/node.md) use **`bun run compose:node`** or **`bun run node`** for a native build. Open **Network** at <http://localhost:4180/#/network>. Both start on loopback. Configure [peer addresses](crates/discovery/README.md) to join other nodes. Publication requires separate approval for each DID.
 
-Each user gets [encrypted storage](docs/dwn.md). Applications can [deliver to multiple providers](packages/dwn/README.md). Operators can offer [recurring x402 storage leases](docs/resource-leases.md). Users can renew manually or authorize a [bounded renewal agent](docs/renew-agent.md) backed by their own shielded wallet.
+Each user gets [encrypted storage](docs/dwn.md). Applications can [deliver to multiple providers](packages/dwn/README.md). Operators can configure [recurring x402 storage leases](docs/resource-leases.md). Users can renew manually or authorize a [bounded renewal agent](docs/renew-agent.md) backed by their own shielded wallet. The project-specific x402 scheme supports Ironwood. Automated tests use isolated fixtures. Funded settlement remains unverified. Tachyon payments are disabled.
 
 Run `docker compose up --build` in this directory and open <http://localhost:4180/>. Compose starts PostgreSQL, the wallet API, an isolated signing service and a separate checkpoint witness. The first run creates empty storage and a random database password. The signer and witness have private storage and no network access. Existing simulation volumes are untouched. Preserve the database, application secrets, vault keys, signing keys, witness ledger and IPC pins across upgrades. Follow the [recovery guide](docs/recovery.md) before moving data. Removing them can permanently destroy access to your wallet and credentials.
 
@@ -75,7 +76,7 @@ Use Bun 1.4.5 and Rust 1.96.0 via rustup for local launchers. They install locke
 
 ### Wallet identity
 
-Open **My wallet → DID & keys** to create, import, rotate or recover a portable `did:keri`. Save the signed public history, encrypted signing key and three separate recovery shares. **Any two shares can take control.** Move them out of Downloads into separate secure locations before relying on the identity. Publishing a mirror is optional. The [offline CLI](docs/identity-cli.md) also works without a passkey account or server.
+Open **My wallet → DID & keys** to create, import, rotate or recover a portable identifier under Zweb’s restricted `did:keri` profile. This identifier is separate from the passkey account. Save the signed public history, encrypted signing key and three separate recovery shares. **Any two shares can take control.** Move them out of Downloads into separate secure locations before relying on the identity. Publishing a mirror is optional. The [offline CLI](docs/identity-cli.md) also works without a passkey account or server.
 
 Read the [identity protocol and limitations](docs/wallet-identity.md), [independent checkpoint policy](docs/identity-witness.md) and [hosted compatibility guide](docs/hosted-identity.md). Existing accounts retain their previous passkeys, credentials and organization memberships.
 
@@ -102,7 +103,7 @@ Read the [identity protocol and limitations](docs/wallet-identity.md), [independ
 
 ### Deployment boundary
 
-This is a wallet and credential issuer with separately operated signing and witnessing processes. The browser uses WebAuthn for enrollment and transaction approvals. The issuer and journal have separate service keys. The service can decrypt stored data. Passkeys protect account access and attest to command digests. They do not encrypt the database or authorize on-chain transfers. A separate shielded Zcash wallet authorizes payments.
+This is a wallet and credential issuer with separately operated signing and witnessing processes. The browser uses WebAuthn for enrollment and transaction approvals. The issuer and journal have separate service keys. The service can decrypt its database, including organization records. Files encrypted in the browser under a separate client-held key remain ciphertext inside that database. Passkeys protect account access and attest to command digests. They do not encrypt the database or authorize on-chain transfers. A separate shielded Zcash wallet authorizes payments.
 
 The default is for local operation. An external deployment requires a fixed HTTPS `WEB5_ORIGIN` without a trailing slash, a TLS proxy preserving the exact Host header, secure key and backup management, and operator review of registration, traffic limits, recovery and payment reconciliation. Keep loopback ports private. See [storage](packages/storage/README.md) and [coverage and outstanding gates](docs/local-coverage.md). The Rust service runs the authoritative evaluator. The console uses strict TypeScript for projections and replay. The independent Rust verifier checks a narrower set of claims independently. A single-host deployment does not protect against a compromised host administrator. A user fingerprint, organization root and witness pin are only as reliable as the independent path used to obtain them. Configure peer trust and [watch-only ZEC receipts](apps/api/X402.md) explicitly. The acceptance matrix distinguishes reproducible tests from real-world qualification.
 
@@ -150,10 +151,16 @@ bunx --bun playwright install chromium webkit
 bun run e2e
 ```
 
-Run `bun run check:release` for the full local check sequence. It requires Docker, Bun 1.4.5, Rust 1.96.0, OpenSSL, Z3, the Playwright browsers and a Unix-like host. It starts disposable services, runs multi-wallet cases and races, tests failover and invokes an independent Rust verifier. The results and private logs go under `.local/qualification/`. The passkey throttling checks take several minutes. An external human team, production traffic over the target interval and a funded payment are outside the automated run.
+Run `bun run check:release --release` for the full local check sequence. It requires Docker, Bun 1.4.5, Rust 1.96.0, OpenSSL, Z3, the Playwright browsers and a Unix-like host. It starts disposable services, runs multi-wallet cases and races, tests failover and invokes an independent Rust verifier. The results and private logs go under `.local/qualification/`. The passkey throttling checks take several minutes. Independent human review and funded payments are outside the automated run.
 
 The [test harness](tools/conformance.test.ts) validates the [compact process](contracts/process.schema.json), [command](contracts/command.schema.json) and [event](contracts/event.schema.json) contracts. It runs a small in-memory oracle over [software release](examples/release.json), [permit](examples/permit.json), [procurement](examples/purchase.json) and [process change](examples/process-change.json) examples. It also runs [parallel execution vectors](examples/execution-vectors.json), [signed continuity scenarios](tools/continuity.test.ts) and [resource ledger examples](tools/ledger.test.ts). These bounded examples use synthetic records. They assume trusted directory and clock inputs and do not implement production evidence verification.
 
 For the optional formal checks run `bun run check:formal` with Z3 available. The [constraint model](formal/continuity.smt2) checks four isolated rules, including a counterexample for each weaker assumption. Lean is not a runtime dependency. The [manifest checks](tools/manifest.test.ts) exercise package binding and required evidence with synthetic artifacts. They do not check Lean proofs or certify compiler correctness.
 
 The [architectural review](reviews/v1.2-design-review.md) records the findings behind this revision. The [earlier Enbox review](enbox-dcx-review.md) is preserved for context.
+
+## License and contributions
+
+The repository owner's original code is available under the [MIT license](LICENSE). Third-party code, dependencies and generated bundles retain their applicable terms. The license grant covers code only. It does not grant rights to names, logos, photography, film or other non-code artwork. Bundled [fonts](apps/site/public/fonts/) have their own license notices.
+
+See [contribution guidelines](CONTRIBUTING.md) and [private security reporting](SECURITY.md).

@@ -9,7 +9,7 @@ import {externalWallet,type PaymentRequest,type Wallet} from '../apps/api/pay-ag
 import {validAddress} from '../apps/console/src/uaddress.ts'
 
 type Obj=Record<string,unknown>
-type Row={invoice:string,terms:string,tx:string|null,until:number|null}
+type Row={invoice:string,receiver:string,terms:string,tx:string|null,until:number|null}
 type Options={wallet?:Wallet,request?:PaymentRequest,now?:()=>number,directory?:string,reconcile?:string}
 const hash=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex')
 const hex=(v:unknown):v is string=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v)
@@ -19,10 +19,13 @@ function check(v:unknown,msg:string):asserts v{if(!v)throw Error(msg)}
 function obj(v:unknown):Obj{check(v&&typeof v==='object'&&!Array.isArray(v),'Invalid response');return v as Obj}
 function time(v:unknown){
   check(typeof v==='string'&&v.endsWith('Z')&&Number.isFinite(Date.parse(v)),'Invalid timestamp')
-  return Date.parse(v)
+  const ms=Date.parse(v)
+  check(new Date(ms).toISOString()===v,'Noncanonical timestamp')
+  return ms
 }
 function policy(raw:unknown){
   const {token,renewUrl,cycles,expiresAt,maxFee,plan}=obj(raw)
+  check(same(raw,{token,renewUrl,cycles,expiresAt,maxFee,plan}),'Unknown grant terms')
   check(typeof renewUrl==='string'&&typeof token==='string'&&/^[\w-]{43}$/.test(token),'Invalid capability')
   const {origin,protocol,hostname}=new URL(renewUrl)
   check(renewUrl===origin+'/api/lease/renew'&&(protocol==='https:'||
@@ -79,7 +82,7 @@ export async function renew(raw:unknown,{wallet,request=fetch,now=Date.now,
     db.query('INSERT OR IGNORE INTO grants VALUES (?,?)').run(id,hash(grant))
     check(db.query<{policy:string},[string]>('SELECT policy FROM grants WHERE id=?').get(id)?.policy===hash(grant),
       'Policy changed. Review the grant.')
-    const rows=db.query<Row,[string]>('SELECT invoice,terms,tx,until FROM orders WHERE grant_id=? ORDER BY cycle').all(id)
+    const rows=db.query<Row,[string]>('SELECT invoice,receiver,terms,tx,until FROM orders WHERE grant_id=? ORDER BY cycle').all(id)
     const last=rows.at(-1)
     let tx=last?.until===null?last.tx:null
     let order:Obj
@@ -109,7 +112,15 @@ export async function renew(raw:unknown,{wallet,request=fetch,now=Date.now,
       amount===terms.amount&&validAddress(payTo)&&payTo.startsWith('u1')&&accepted.maxTimeoutSeconds===900&&
       same(lease,terms)&&confirmations===terms.confirmations&&hex(dcxNonce)&&pos(minHeight)&&minHeight>=3428143,
       'Payment differs from approved lease')
-    if(last?.until!==null){
+    // Check the closed lease profile before presenting an intent.
+    // Repeating unsupported terms in both responses cannot authorize them.
+    const resource={url,description:'DWN storage lease',mimeType:'application/json'}
+    check(same(required,{x402Version:2,resource,accepts:[{scheme,network,amount,asset,payTo,
+      maxTimeoutSeconds:900,extra:{lease,minHeight,confirmations,dcxNonce}}]})&&minHeight<=2147483647,
+      'Unsupported lease challenge')
+    if(last?.until===null){
+      check(last.invoice===invoice&&last.receiver===hash(payTo),'Journal does not match reserved invoice')
+    }else{
       const quote=await post(url)
       check(quote.status===402&&same(header(quote,'PAYMENT-REQUIRED'),required)&&same(await body(quote),required),
         'Invoice changed or no longer open')
@@ -145,8 +156,14 @@ export async function renew(raw:unknown,{wallet,request=fetch,now=Date.now,
       hex(receipt.blockHash)&&pos(receipt.confirmations)&&receipt.confirmations>=confirmations&&
       receipt.bytes===terms.bytes&&until-start===period&&start>=(previous?.until??0)&&start>=time(order.expiresAt)-960000,
       'Invalid lease settlement')
-    db.query('UPDATE orders SET until=?,receipt=? WHERE invoice=? AND tx=? AND until IS NULL')
+    // Another worker may already have recorded this payment. Return success
+    // only for an identical decision, never a different expiry or chain proof.
+    const written=db.query('UPDATE orders SET until=?,receipt=? WHERE invoice=? AND tx=? AND until IS NULL')
       .run(until,JSON.stringify(receipt),invoice,tx)
+    if(written.changes===0){
+      const stored=db.query<{receipt:string},[string,string]>('SELECT receipt FROM orders WHERE invoice=? AND tx=?').get(invoice,tx)
+      check(stored?.receipt&&same(JSON.parse(stored.receipt),receipt),'Conflicting settlement receipt')
+    }
     return {status:'paid',expiresAt:receipt.expiresAt}
   }finally{db.close()}
 }

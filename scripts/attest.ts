@@ -79,7 +79,7 @@ function inventory(){
     components:[...entries.keys()].sort().map(id=>entries.get(id))},null,2)+'\n'
 }
 function paths(){
-  const inputs=files(['package.json','bun.lock','compose.yaml','compose.node.yaml','compose.zec.yaml','compose.zakura.yaml','compose.zebra-external.yaml','compose.age.yaml','compose.vaults.yaml','compose.observer.yaml','Dockerfile','.dockerignore',
+  const inputs=files(['LICENSE','CONTRIBUTING.md','SECURITY.md','docs/zcash-review.md','package.json','bun.lock','compose.yaml','compose.node.yaml','compose.zec.yaml','compose.zakura.yaml','compose.zebra-external.yaml','compose.age.yaml','compose.vaults.yaml','compose.observer.yaml','Dockerfile','.dockerignore',
     ...['tsconfig.json','bunfig.toml'].filter(name=>existsSync(resolve(root,name))),
     ...[...vaultCrates.map(c=>c.dir),'backend','crates/hybrid-signature','crates/hybrid-kem','crates/identity','crates/discovery','crates/proofs','apps','packages','contracts','db','formal','examples','scripts','tools','.github/workflows']
       .filter(dir=>existsSync(resolve(root,dir))).flatMap(list).filter(p=>!p.includes('/dist/'))])

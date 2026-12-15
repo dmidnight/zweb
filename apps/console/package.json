@@ -1,6 +1,7 @@
 {
   "name": "@web5-local/console",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "version": "1.4.0"
 }

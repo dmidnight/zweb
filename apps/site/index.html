@@ -5,9 +5,9 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#060706">
 <meta name="referrer" content="no-referrer">
-<meta name="description" content="Zweb brings the privacy principles of Zcash to your identity, credentials and files. Prove what matters. Keep the rest private.">
+<meta name="description" content="Explore the Zweb pilot. Try private age proofs, portable identity and encrypted files in a local wallet inspired by Zcash.">
 <meta property="og:title" content="Zweb — Prove more. Reveal less.">
-<meta property="og:description" content="A private web for people and their agents.">
+<meta property="og:description" content="An experimental wallet for people and their agents, inspired by Zcash.">
 <meta property="og:image" content="https://dmidnight.github.io/zweb/portrait.png">
 <meta property="og:type" content="website">
 <link rel="icon" href="./mark.svg" type="image/svg+xml">
@@ -36,9 +36,9 @@
 <div class="wrap intro">
 <div class="portrait" aria-hidden="true"><img src="./portrait.png" fetchpriority="high" alt="" width="1536" height="1024"><div class="scan"></div></div>
 <div class="heroText">
-<div class="label eyebrow"><b></b> Privacy by design</div>
+<div class="label eyebrow"><b></b> Private pilot</div>
 <h1>Prove more.<br><em>Reveal less.</em></h1>
-<p>Zweb brings the privacy of Zcash to your digital life. Verify your identity, share credentials and pay privately, on your terms.</p>
+<p>Inspired by Zcash, Zweb lets you prove your age, share credentials and encrypt files in your own wallet.</p>
 <div class="actions"><a href="#how" class="primary">Explore Zweb <svg><use href="#arrow"/></svg></a>
 <button data-film class="watch"><span><svg><use href="#play"/></svg></span>Watch film <small>00:30</small></button></div>
 </div>
@@ -50,7 +50,7 @@
 <div class="label number">01 &nbsp; / &nbsp; Zero-knowledge proofs</div>
 <div class="split"><div>
 <h2>Keep your<br>birthday <em>yours.</em></h2>
-<p class="lead">A site asks if you’re 18. Your wallet can prove the answer using a credential from an issuer the site trusts. Your name, birth date and ID number stay on your device.</p>
+<p class="lead">A site asks if you’re 18 or older. A trusted issuer checks your birth date. Your wallet can then prove you qualify without showing the site your birthday.</p>
 <button class="more" data-film><svg><use href="#play"/></svg> Watch the 30-second film</button>
 </div>
 <div class="demo">
@@ -61,16 +61,16 @@
 <dl><div><dt>Full name</dt><dd>River Chen</dd></div><div><dt>Date of birth</dt><dd>12 APR 1994</dd></div><div><dt>Document ID</dt><dd>DEMO-6702</dd></div></dl>
 <div class="result"><span>Age 18 or older</span><strong>✓ &nbsp;Yes</strong></div>
 </div>
-<p aria-live="polite" id="explanation">Only eligibility and proof information reach the verifier.</p>
+<p aria-live="polite" id="explanation">The proof omits your name, birth date and ID number.</p>
 </div></div>
 </section>
 <section id="network" class="network"><div class="wrap part">
 <div class="label number">02 &nbsp; / &nbsp; The network</div>
 <h2>A web you can <em>own.</em></h2>
 <div class="features">
-<article><svg viewBox="0 0 100 80" class="art" aria-hidden="true" id="rings"></svg><h3>Take your identity with you</h3><p>Create an identity in your wallet. Rotate your keys without changing your identifier. Choose whether other people can discover it.</p><a href="https://github.com/dmidnight/zweb/blob/main/docs/wallet-identity.md">Identity guide <svg><use href="#external"/></svg></a></article>
-<article><svg viewBox="0 0 100 80" class="art" aria-hidden="true" id="stack"></svg><h3>Choose where your files live</h3><p>Encrypt files on your device. Run a storage node yourself, or lease space from someone else. Keep the keys to your files.</p><a href="https://github.com/dmidnight/zweb/blob/main/docs/dwn.md">Private storage <svg><use href="#external"/></svg></a></article>
-<article><svg viewBox="0 0 100 80" class="art" aria-hidden="true" id="waves"></svg><h3>Find a credential</h3><p>Search for issuers directly or let an agent find one within your price limit. Review the terms and pay with shielded ZEC when required.</p><a href="https://github.com/dmidnight/zweb/blob/main/docs/marketplace.md">Credential marketplace <svg><use href="#external"/></svg></a></article>
+<article><svg viewBox="0 0 100 80" class="art" aria-hidden="true" id="rings"></svg><h3>Take your identity with you</h3><p>Create a portable identity in your wallet. Rotate your keys without changing your identifier. Publish it to connected peers only if you choose.</p><a href="https://github.com/dmidnight/zweb/blob/main/docs/wallet-identity.md">Identity guide <svg><use href="#external"/></svg></a></article>
+<article><svg viewBox="0 0 100 80" class="art" aria-hidden="true" id="stack"></svg><h3>Choose where your files live</h3><p>Encrypt files on your device and keep the keys. Host your own storage node for free or explore how a storage lease works.</p><a href="https://github.com/dmidnight/zweb/blob/main/docs/dwn.md">Private storage <svg><use href="#external"/></svg></a></article>
+<article><svg viewBox="0 0 100 80" class="art" aria-hidden="true" id="waves"></svg><h3>Find a credential</h3><p>Search for issuers or let an agent find one within your price limit. Shielded ZEC payments are experimental and off by default.</p><a href="https://github.com/dmidnight/zweb/blob/main/docs/marketplace.md">Credential marketplace <svg><use href="#external"/></svg></a></article>
 </div></div></section>
 <section id="origins" class="wrap part">
 <div class="label number">03 &nbsp; / &nbsp; Origins</div>
@@ -86,7 +86,7 @@
 <div class="terminal"><pre><code id="commands">git clone https://github.com/dmidnight/zweb.git
 cd zweb
 docker compose -f compose.yaml -f compose.node.yaml up --build</code></pre><button id="copy">Copy</button></div>
-<p>Once the services are ready, open <a href="http://localhost:4180/">localhost:4180</a>. This experimental release is for evaluation. Use test data and keep real funds out of unaudited vaults.</p>
+<p>Once the services are ready, open <a href="http://localhost:4180/">localhost:4180</a>. Use test data only. The pilot uses classical cryptography and has not been independently audited. Keep real funds out of the pilot.</p>
 <a class="primary" href="https://github.com/dmidnight/zweb">View on GitHub <svg><use href="#external"/></svg></a>
 </div></section>
 </main>

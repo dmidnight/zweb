@@ -28,13 +28,24 @@ function checkAssets(cmd:string[]){
   })
   compareAssets(docker(...cmd,'find',dir,'-type','f','-exec','sha256sum','{}','+'),assets)
 }
+// After a restart HTTP can respond before Docker has run the first health check.
+// Only wait for that transition. A different image or writable root fails at once.
+export function waitForHealth(state:()=>string,id:string,name:string,wait=()=>Bun.sleepSync(500)){
+  for(let attempt=0;attempt<=120;attempt++){
+    const current=state()
+    if(current===id+' healthy true')return
+    assert.equal(current,id+' starting true',name+' image, health or read-only root mismatch')
+    if(attempt<120)wait()
+  }
+  throw Error(name+' did not become healthy within 60 seconds')
+}
 export function installed(id:string){
   assert(imageId.test(id))
   for(const name of ['web','custody','witness']){
     const container=docker('compose','ps','-q',name)
     assert(/^[0-9a-f]{12,64}$/.test(container),'Expected one running '+name)
     const state=()=>docker('inspect','--format','{{.Image}} {{.State.Health.Status}} {{.HostConfig.ReadonlyRootfs}}',container)
-    assert.equal(state(),id+' healthy true',name+' image, health or read-only root mismatch')
+    waitForHealth(state,id,name)
     checkRuntime(['exec',container])
     if(name==='web')checkAssets(['exec',container])
     assert.equal(state(),id+' healthy true')

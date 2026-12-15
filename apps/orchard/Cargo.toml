@@ -1,4 +1,5 @@
 [package]
+license = "MIT"
 name = "web5-orchard"
 version = "0.1.0"
 edition = "2024"

@@ -115,7 +115,7 @@ fn tip(mut call: impl FnMut(&str, V) -> R<V>) -> R<u64> {
         info["chain"] == "main"
             && info["headers"] == h
             && h >= NU7
-            && info["initialblockdownload"] != true
+            && info.get("initialblockdownload").is_none_or(|v| v == false)
             && h <= u32::MAX as u64
             && info["consensus"]["chaintip"] == branch(h)
             && info["consensus"]["nextblock"] == branch(h + 1)
@@ -148,9 +148,14 @@ fn confirm(mut call: impl FnMut(&str, V) -> R<V>, tx: &str, expiry: u64) -> R<()
     ensure(
         valid(block)
             && t["txid"] == tx
-            && t["in_active_chain"] != false
+            && t.get("in_active_chain").is_none_or(|v| v == true)
             && t["vin"] == json!([])
             && t["vout"] == json!([])
+            // Zakura v1.10.0 serializes V7 PQ transparent activity separately
+            // from vin/vout. Empty PQ vectors and absent coinbase are omitted.
+            && t.get("pqvin").is_none_or(|v| v == &json!([]))
+            && t.get("pqvout").is_none_or(|v| v == &json!([]))
+            && t.get("coinbase").is_none()
             && (3_543_405..=h - 9).contains(&height)
             && height <= expiry
             && t["confirmations"].as_u64().is_some_and(|n| n > h - height),
@@ -514,6 +519,41 @@ mod tests {
         empty["sweeps"] = json!([]);
         close(&dir, &empty, &digest(&empty), rpc).unwrap();
         fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn nu8_pq_transparent_activity_disqualifies_a_sweep() {
+        let tx = "ab".repeat(32);
+        let block = "bb".repeat(32);
+        let check = |entry: V| {
+            confirm(
+                |method, _| {
+                    Ok(match method {
+                        "getblockchaininfo" => info(NU8 + 20),
+                        "getblockheader" => header(NU8 + 20),
+                        "getrawtransaction" => entry.clone(),
+                        "getblock" => json!({"height":NU8,"hash":block,"confirmations":21,"tx":["coinbase",tx]}),
+                        "getblockhash" => json!(block),
+                        _ => V::Null,
+                    })
+                },
+                &tx,
+                NU8 + 40,
+            )
+        };
+        let clean = json!({"height":NU8,"txid":tx,"blockhash":block,"confirmations":21,
+            "vin":[],"vout":[],"pqvin":[],"pqvout":[]});
+        check(clean.clone()).unwrap();
+        for (field, value) in [
+            ("pqvin", json!([{}])),
+            ("pqvout", json!([{}])),
+            ("pqvout", V::Null),
+            ("coinbase", json!({"height":NU8})),
+            ("in_active_chain", json!("true")),
+        ] {
+            let mut changed = clean.clone();
+            changed[field] = value;
+            assert!(check(changed).is_err());
+        }
     }
     #[test]
     fn chain_and_observer() {

@@ -17,6 +17,10 @@ Free storage defaults to 10 MiB. Paid leases are disabled until the operator sup
 
 The node uses a distinct diversified receiver per invoice. Order metadata stays off chain. No memo or transparent payment fallback is needed. Selecting Tachyon disables new quotes until an independent receiver and verification path exists for that pool. Drain outstanding invoices before changing the receiver, origin or pool. If the capacity changes, a tenant with an active lease must wait for its expiry before starting a different capacity.
 
+## Recovery of paid invoices
+
+An authorized empty lookup or identical payment retry returns the original stored receipt. A different transaction for that paid invoice returns 409. Substituted x402 terms return 422. Neither changes the expiry. The [reviewer walkthrough](zcash-review.md) exercises lost responses and restarts without spending funds.
+
 ## Holder and agent protocol
 
 Use POST with JSON. The signed-in holder reads `/api/lease/status`. The node returns quota, expiry, renewal allowance, outstanding invoice, last receipt and a plan or null. The plan contains bytes, days, amount as a decimal string, pool and confirmation depth. Request a manual invoice by approving `/api/lease/order` with the exact plan in the plan field. Retrying while the invoice remains open returns it again.

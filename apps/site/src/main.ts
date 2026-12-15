@@ -21,7 +21,7 @@ function view(id:boolean){
  tabs.forEach(t=>t.setAttribute('aria-pressed',String((t.dataset.view==='id')===id)))
  get('.demo').classList.toggle('exposed',id)
  document.querySelectorAll('dd').forEach(el=>el.setAttribute('aria-hidden',String(!id)))
- get('#explanation').textContent=id?'An ID image can reveal all these personal details.':'Only eligibility and proof information reach the verifier.'
+ get('#explanation').textContent=id?'An ID image can reveal all these personal details.':'The proof omits your name, birth date and ID number.'
 }
 tabs.forEach(t=>t.onclick=()=>view(t.dataset.view==='id'))
 view(false)

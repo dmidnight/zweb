@@ -1,4 +1,5 @@
 [package]
+license = "MIT"
 name = "web5-identity"
 version = "0.1.0"
 edition = "2024"

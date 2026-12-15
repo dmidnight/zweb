@@ -316,6 +316,24 @@ mod tests {
         assert!(process(&key, proof(&data, "12345", &index)).is_none());
     }
     #[test]
+    fn nu8_ironwood_uses_the_encoded_branch_for_txid() {
+        let key = fixture();
+        let index = "00".repeat(11);
+        let mut data = encrypted(&key, 1);
+        let original = Transaction::read(data.as_slice(), BranchId::Nu7).unwrap();
+        // V6 stores its branch immediately after the version and group ID.
+        data[8..12].copy_from_slice(&u32::from(BranchId::Nu8).to_le_bytes());
+        let upgraded = Transaction::read(data.as_slice(), BranchId::Nu8).unwrap();
+        assert_ne!(original.txid(), upgraded.txid());
+        let mut request = proof(&data, "12345", &index);
+        if let Request::Verify { txid, .. } = &mut request {
+            assert_eq!(*txid, upgraded.txid().to_string());
+            *txid = original.txid().to_string();
+        }
+        assert!(process(&key, request).is_none());
+        assert!(process(&key, proof(&data, "12345", &index)).is_some());
+    }
+    #[test]
     fn rejects_transparent_activity_and_invalid_bindings() {
         let key = fixture();
         let index = "00".repeat(11);

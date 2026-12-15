@@ -238,8 +238,8 @@ fn correct(r: &Request) -> Result<V> {
 fn settle(db: &mut V, i: usize, tx: &str, mut receipt: V, time: i64) -> Result<V> {
     let row = db["leaseOrders"][i].clone();
     let order = &row["order"];
-    if order["status"] == "paid" {
-        return Ok(order["receipt"].clone());
+    if let Some(existing) = settled_receipt(order, tx)? {
+        return Ok(existing);
     }
     let terms = &row["plan"];
     check(
@@ -265,14 +265,14 @@ fn settle(db: &mut V, i: usize, tx: &str, mut receipt: V, time: i64) -> Result<V
     receipt["invoice"] = order["id"].clone();
     receipt["bytes"] = terms["bytes"].clone();
     let s = &mut db["leases"][text(&row["owner"])];
-    s["expiresAt"] = json!(end);
-    s["bytes"] = terms["bytes"].clone();
-    s["lastReceipt"] = receipt.clone();
     if !row["grant"].is_null() && s["grant"]["digest"] == row["grant"] {
         let remaining = num(&s["grant"]["remaining"]);
         check(remaining > 0, 409, "Renewal grant exhausted.")?;
         s["grant"]["remaining"] = json!(remaining - 1);
     }
+    s["expiresAt"] = json!(end);
+    s["bytes"] = terms["bytes"].clone();
+    s["lastReceipt"] = receipt.clone();
     db["leaseOrders"][i]["order"]["status"] = json!("paid");
     db["leaseOrders"][i]["order"]["receipt"] = receipt.clone();
     Ok(receipt)
@@ -281,14 +281,57 @@ fn paid(r: &mut Request, receipt: &V) -> Result<V> {
     r.set_header("payment-response", &STANDARD.encode(receipt.to_string()))?;
     Ok(json!({"status":"paid","receipt":receipt}))
 }
+// A poll requests the stored result. A submitted proof must match the
+// original terms even when the wallet is retrying a settled invoice.
+fn payment_tx(order: &V, raw: &str, input: &V) -> Result<String> {
+    let required = &order["required"];
+    let tx = if raw.is_empty() && input["payment"].is_null() {
+        text(&order["transaction"]).to_owned()
+    } else {
+        let p: V = if raw.is_empty() {
+            input["payment"].clone()
+        } else {
+            require(
+                raw.len() <= 16384 && input["payment"].is_null(),
+                "Invalid payment header.",
+            )?;
+            STANDARD
+                .decode(raw)
+                .ok()
+                .and_then(|x| serde_json::from_slice(&x).ok())
+                .ok_or_else(|| err(422, "Malformed x402 payment."))?
+        };
+        let tx = text(&p["payload"]["transaction"]);
+        require(
+            valid_tx(tx)
+                && p == json!({"x402Version":2,"resource":required["resource"],"accepted":required["accepts"][0],"payload":{"transaction":tx}}),
+            "Payment terms mismatch.",
+        )?;
+        tx.to_owned()
+    };
+    Ok(tx)
+}
+
+// A holder may have corrected an earlier transaction while a chain
+// read was in flight. Never acknowledge a different transaction as paid.
+fn settled_receipt(order: &V, tx: &str) -> Result<Option<V>> {
+    if order["status"] != "paid" {
+        return Ok(None);
+    }
+    check(
+        valid_tx(tx) && order["transaction"] == tx && order["receipt"]["transaction"] == tx
+            && order["receipt"]["invoice"] == order["id"],
+        409,
+        "Invoice already settled with different payment details.",
+    )?;
+    Ok(Some(order["receipt"].clone()))
+}
+
 fn pay(r: &mut Request, id: &str) -> Result<V> {
     let db = r.store.read()?;
     let idx = lookup(&db, r, id)?;
     let row = &db["leaseOrders"][idx];
     let order = &row["order"];
-    if order["status"] == "paid" {
-        return paid(r, &order["receipt"]);
-    }
     let required = &order["required"];
     check(
         supported(text(&row["plan"]["pool"]))
@@ -307,32 +350,15 @@ fn pay(r: &mut Request, id: &str) -> Result<V> {
         r.set_header("payment-required", &STANDARD.encode(required.to_string()))?;
         return Ok(required.clone());
     }
-    let tx = if raw.is_empty() && r.input["payment"].is_null() {
-        text(&order["transaction"]).to_owned()
-    } else {
-        let p: V = if raw.is_empty() {
-            r.input["payment"].clone()
-        } else {
-            require(
-                raw.len() <= 16384 && r.input["payment"].is_null(),
-                "Invalid payment header.",
-            )?;
-            STANDARD
-                .decode(raw)
-                .ok()
-                .and_then(|x| serde_json::from_slice(&x).ok())
-                .ok_or_else(|| err(422, "Malformed x402 payment."))?
-        };
-        let tx = text(&p["payload"]["transaction"]);
-        require(
-            valid_tx(tx)
-                && p == json!({"x402Version":2,"resource":required["resource"],"accepted":required["accepts"][0],"payload":{"transaction":tx}}),
-            "Payment terms mismatch.",
-        )?;
-        tx.to_owned()
-    };
-    r.store.update(|db| {
+    let tx = payment_tx(order, raw, &r.input)?;
+    if let Some(existing) = settled_receipt(order, &tx)? {
+        return paid(r, &existing);
+    }
+    let existing = r.store.update(|db| {
         let i = lookup(db, r, id)?;
+        if let Some(existing) = settled_receipt(&db["leaseOrders"][i]["order"], &tx)? {
+            return Ok(Some(existing));
+        }
         unique(db, i, &tx)?;
         let o = &mut db["leaseOrders"][i]["order"];
         if o["status"] == "open" {
@@ -345,12 +371,28 @@ fn pay(r: &mut Request, id: &str) -> Result<V> {
             o["status"] = json!("pending");
         }
         check(
-            o["transaction"] == tx,
+            o["status"] == "pending" && o["transaction"] == tx,
             409,
             "A different transaction is pending.",
-        )
+        )?;
+        Ok(None)
     })?;
+    if let Some(existing) = existing {
+        return paid(r, &existing);
+    }
     let Ok(receipt) = zebra::verify_settlement(required, &tx) else {
+        // Recheck authorization and any concurrent resolution after RPC.
+        let db = r.store.read()?;
+        let i = lookup(&db, r, id)?;
+        let latest = &db["leaseOrders"][i]["order"];
+        if let Some(existing) = settled_receipt(latest, &tx)? {
+            return paid(r, &existing);
+        }
+        check(
+            latest["status"] == "pending" && latest["transaction"] == tx,
+            409,
+            "A different transaction is pending.",
+        )?;
         r.status = 202;
         return Ok(json!({"status":"pending"}));
     };
@@ -447,6 +489,53 @@ mod tests {
         assert_eq!(db["leases"]["u"]["grant"]["remaining"], 0);
         Ok(())
     }
+    #[test]
+    fn paid_retries_bind_exact_transaction_and_terms() -> Result<()> {
+        let tx = "ab".repeat(32);
+        let other = "cd".repeat(32);
+        let mut db = json!({"leaseOrders":[pending("a",&tx)]});
+        let first = settle(&mut db, 0, &tx, receipt(&tx), millis())?;
+        let before = db.clone();
+        let order = &db["leaseOrders"][0]["order"];
+        let mut proof = json!({"x402Version":2,"resource":order["required"]["resource"],
+            "accepted":order["required"]["accepts"][0],"payload":{"transaction":tx}});
+        let header = STANDARD.encode(proof.to_string());
+        for replay in [
+            payment_tx(order, "", &json!({}))?,
+            payment_tx(order, &header, &json!({}))?,
+            payment_tx(order, "", &json!({"payment":proof}))?,
+        ] {
+            assert_eq!(settled_receipt(order, &replay)?.unwrap(), first);
+        }
+        assert!(payment_tx(order, "invalid", &json!({})).is_err());
+        assert!(payment_tx(order, &header, &json!({"payment":proof})).is_err());
+        proof["accepted"]["amount"] = json!("9000");
+        assert!(payment_tx(order, "", &json!({"payment":proof})).is_err());
+        assert_eq!(settled_receipt(order, &other).unwrap_err().status, 409);
+        assert_eq!(
+            settle(&mut db, 0, &other, receipt(&other), millis()).unwrap_err().status,
+            409
+        );
+        assert_eq!(db, before);
+        Ok(())
+    }
+
+    #[test]
+    fn grant_replacement_preserves_holder_recovery_and_exhaustion_is_atomic() -> Result<()> {
+        let tx = "ab".repeat(32);
+        let mut db = json!({"leases":{"u":{"grant":{"digest":"g","remaining":0}}},
+            "leaseOrders":[pending("a",&tx)]});
+        let before = db.clone();
+        assert!(settle(&mut db, 0, &tx, receipt(&tx), millis()).is_err());
+        assert_eq!(db, before);
+        let replacement = json!({"digest":"new","remaining":2});
+        db["leases"]["u"]["grant"] = replacement.clone();
+        let first = settle(&mut db, 0, &tx, receipt(&tx), millis())?;
+        assert_eq!(db["leases"]["u"]["grant"], replacement);
+        assert_eq!(db["leases"]["u"]["lastReceipt"], first);
+        Ok(())
+    }
+
     #[test]
     fn incorrect_receipts_never_credit() {
         let tx = "34".repeat(32);
